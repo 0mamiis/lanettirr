@@ -6,95 +6,67 @@
   <h1>Lanettirr</h1>
 
   <p>
-    Self-hosted, torrent-free VOD hub across <strong>46 languages</strong> for <strong>Nuvio</strong>, <strong>CloudStream</strong>, and <strong>Stremio</strong>.<br />
-    Real <code>ffprobe</code> stream verification, automatic failover, and custom badges.
+    <strong>Self-hosted, torrent-free VOD hub</strong> for <strong>Nuvio</strong>, <strong>CloudStream</strong> &amp; <strong>Stremio</strong>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Languages-46-0284c7?style=flat-square&labelColor=0f172a" alt="46 Languages" />
+    <img src="https://img.shields.io/badge/Repos-125_(43_TR)-d97706?style=flat-square&labelColor=0f172a" alt="125 Repos (43 TR)" />
+    <img src="https://img.shields.io/badge/Sources-449_TR_+_171_EN-7c3aed?style=flat-square&labelColor=0f172a" alt="449 TR + 171 EN Sources" />
+    <img src="https://img.shields.io/badge/Badges-218-e11d48?style=flat-square&labelColor=0f172a" alt="218 Badges" />
+    <img src="https://img.shields.io/badge/Updates-Daily-0d9488?style=flat-square&labelColor=0f172a" alt="Daily Updates" />
+    <img src="https://img.shields.io/badge/MIX_Hub-Experimental-db2777?style=flat-square&logo=ffmpeg&logoColor=white&labelColor=0f172a" alt="MIX Hub Experimental" />
+    <img src="https://img.shields.io/badge/Torrents-None-16a34a?style=flat-square&labelColor=0f172a" alt="Zero Torrents" />
   </p>
 
   <p>
     <a href="https://github.com/0mamiis/lanettirr/releases/latest">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/release/0mamiis/lanettirr.svg?variant=outline&label=Release&logo=lu:Tag&mode=dark" />
-        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/github/release/0mamiis/lanettirr.svg?variant=outline&label=Release&logo=lu:Tag&mode=light" />
-        <img src="https://shieldcn.dev/github/release/0mamiis/lanettirr.svg?variant=outline&label=Release&logo=lu:Tag&mode=dark" alt="Latest Release" height="32" />
-      </picture>
-    </a>&nbsp;
+      <img src="https://img.shields.io/github/v/release/0mamiis/lanettirr?style=for-the-badge&logo=rocket&logoColor=white&label=Release&color=16a34a&labelColor=14532d" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/0mamiis/lanettirr/archive/refs/heads/main.zip">
+      <img src="https://img.shields.io/badge/Download_ZIP-0284c7?style=for-the-badge&logo=files&logoColor=white" alt="Download ZIP" />
+    </a>
     <a href="#quick-start">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Quick%20Start.svg?variant=outline&logo=lu:Zap&mode=dark" />
-        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Quick%20Start.svg?variant=outline&logo=lu:Zap&mode=light" />
-        <img src="https://shieldcn.dev/badge/Quick%20Start.svg?variant=outline&logo=lu:Zap&mode=dark" alt="Quick Start" height="32" />
-      </picture>
-    </a>&nbsp;
+      <img src="https://img.shields.io/badge/Quick_Start-d97706?style=for-the-badge&logo=lightning&logoColor=white" alt="Quick Start" />
+    </a>
     <a href="#client-setup">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Client%20Setup.svg?variant=outline&logo=lu:Tv&mode=dark" />
-        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Client%20Setup.svg?variant=outline&logo=lu:Tv&mode=light" />
-        <img src="https://shieldcn.dev/badge/Client%20Setup.svg?variant=outline&logo=lu:Tv&mode=dark" alt="Client Setup" height="32" />
-      </picture>
-    </a>&nbsp;
+      <img src="https://img.shields.io/badge/Client_Setup-7c3aed?style=for-the-badge&logo=vlcmediaplayer&logoColor=white" alt="Client Setup" />
+    </a>
     <a href="https://discord.gg/FSAVeeGHe">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Discord.svg?variant=outline&logo=discord&logoColor=5865F2&mode=dark" />
-        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Discord.svg?variant=outline&logo=discord&logoColor=5865F2&mode=light" />
-        <img src="https://shieldcn.dev/badge/Discord.svg?variant=outline&logo=discord&logoColor=5865F2&mode=dark" alt="Discord" height="32" />
-      </picture>
-    </a>&nbsp;
+      <img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord" />
+    </a>
     <a href="CONTRIBUTING.md">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Contributing.svg?variant=outline&logo=lu:GitPullRequest&mode=dark" />
-        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Contributing.svg?variant=outline&logo=lu:GitPullRequest&mode=light" />
-        <img src="https://shieldcn.dev/badge/Contributing.svg?variant=outline&logo=lu:GitPullRequest&mode=dark" alt="Contributing" height="32" />
-      </picture>
+      <img src="https://img.shields.io/badge/Contributing-334155?style=for-the-badge&logo=github&logoColor=white" alt="Contributing" />
     </a>
   </p>
 </div>
 
-<br />
-
 <p align="center">
-  <img src="docs/screenshots/nuvio-streams.png" alt="Mix Hub, TR Hub, and EN Hub streams with ffprobe verification and Fusion badges in Nuvio" width="100%" />
+  <img src="docs/screenshots/nuvio-streams.png" alt="Lanettirr Streams in Nuvio" width="100%" />
 </p>
 
-## Features
-
-- **46 Languages, Zero Torrents** — Combines 193+ Turkish sources, 154+ deduplicated English sources, and 122+ multi-language Nuvio & CloudStream repositories focused exclusively on direct VOD streams.
-- **Real `ffprobe` Verification** — Measures actual resolution, bitrate (`Mbps`), latency (`ms`), codecs, HDR/Dolby Vision, container, and verified dub/audio tracks on clean 2-line stream cards.
-- **Auto Failover & Direct Downloads** — Broken or timed-out sources are blacklisted and skipped automatically; the built-in proxy supports `HEAD` and `Range` (`206`) requests for direct downloads.
-- **46-Language Web Panel (`/configure`)** — Drag-and-drop language priority, per-repo/provider toggles, resolution caps, custom sorting (default: **Quality → Bitrate → Speed → Dub**), blacklist management, and one-click updates.
-- **Native App Support** — Ready out of the box for **Nuvio** (with a custom 218-badge `/badges.json`), **CloudStream (CS3)** (dynamic `.cs3` packaging), and **Stremio**.
-
-## Interface
-
 <p align="center">
-  <img src="docs/screenshots/configure-panel.png" alt="Web Config Panel — Languages, Hub Repositories, Install Links, and Auto-Update" width="100%" />
-  <br />
-  <sub>Web Config Panel (<code>/configure</code>) — language priority, repository toggles, auto-update, and one-click install links</sub>
+  <img src="docs/screenshots/configure-panel.png" alt="Lanettirr Web Config Panel" width="100%" />
 </p>
 
 ## Quick Start
 
-### Windows
+![Windows](https://img.shields.io/badge/Windows-0284c7?style=for-the-badge)
 
-1. Download the repository (**Code → Download ZIP**) or clone it, then extract it to a folder.
-2. Run `install.bat` to install Node.js, Java 21, FFmpeg/`ffprobe`, npm packages, and `cs-host-deps.zip`.
-3. Run `start.bat` and wait until all services report `READY`.
+1. Download via [**Download ZIP**](https://github.com/0mamiis/lanettirr/archive/refs/heads/main.zip) or `git clone` and extract.
+2. Run `install.bat` → then `start.bat`.
 
-> [!NOTE]
-> If Windows SmartScreen warns on `.bat` files, click **More info → Run anyway**.
+![Android Termux](https://img.shields.io/badge/Android_Termux-16a34a?style=for-the-badge&logo=android&logoColor=white)
 
-### Android (Termux)
-
-Install [Termux](https://f-droid.org/packages/com.termux/) from F-Droid (and optionally [Termux:Widget](https://f-droid.org/packages/com.termux.widget/) for home-screen shortcuts), then run:
+Install [Termux](https://f-droid.org/packages/com.termux/) from F-Droid, then run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/termux-install.sh | bash
 ```
 
-This installs dependencies into `~/lanettirr`, sets up `cs-host-deps.zip`, creates Termux:Widget shortcuts and CLI commands (`lanettirr-start`, `lanettirr-stop`, `lanettirr-config`, `lanettirr-update`), and starts the hub on `127.0.0.1:17410`.
-
 ## Client Setup
 
-Open `http://127.0.0.1:17410/configure` in your browser, choose your languages, sorting, and filters, then save.
+Open `http://127.0.0.1:17410/configure` to pick languages and save.
 
 | Endpoint | URL |
 | :--- | :--- |
@@ -105,20 +77,20 @@ Open `http://127.0.0.1:17410/configure` in your browser, choose your languages, 
 | **Stremio Manifest** | `http://127.0.0.1:17410/saved/manifest.json` |
 | **Health Check** | `http://127.0.0.1:17410/health` |
 
-### Nuvio
+![Nuvio](https://img.shields.io/badge/Nuvio-7c3aed?style=for-the-badge&logo=vlcmediaplayer&logoColor=white)
 
-1. Open **Settings → Media → Content & Discovery → Plugins** and add `http://127.0.0.1:17410/saved/nuvio-repo/manifest.json`.
-2. Enable **Group plugin providers by repository** on the same screen.
-3. *(Recommended)* Set **Appearance → Layout → Streams → Fusion Badges URL** to `http://127.0.0.1:17410/badges.json` so badges display in **Quality → Language/Dub → Container → HDR → Codec** order.
+1. **Settings → Media → Content & Discovery → Plugins** → add `http://127.0.0.1:17410/saved/nuvio-repo/manifest.json`
+2. Enable **Group plugin providers by repository**
+3. **Appearance → Layout → Streams → Fusion Badges URL** → `http://127.0.0.1:17410/badges.json`
 
-### CloudStream (CS3)
+![CloudStream CS3](https://img.shields.io/badge/CloudStream_CS3-d97706?style=for-the-badge&logo=kotlin&logoColor=white)
 
-1. Open **Settings → Extensions → Add repository** and add `http://127.0.0.1:17410/saved/cs3/repo.json` (or use **Open in CloudStream** inside `/configure`).
-2. Install the **Lanettirr** extension. Changes saved in `/configure` apply automatically without reinstalling.
+1. **Settings → Extensions → Add repository** → add `http://127.0.0.1:17410/saved/cs3/repo.json`
+2. Install **Lanettirr**
 
-### Stremio
+![Stremio](https://img.shields.io/badge/Stremio-6366f1?style=for-the-badge&logo=stremio&logoColor=white)
 
-Add `http://127.0.0.1:17410/saved/manifest.json` as a custom addon URL in Stremio or any compatible client.
+Add `http://127.0.0.1:17410/saved/manifest.json`
 
 ## Commands
 
@@ -128,9 +100,6 @@ Add `http://127.0.0.1:17410/saved/manifest.json` as a custom addon URL in Stremi
 | **Stop** | `stop.bat` | `lanettirr-stop` or `./stop.sh` |
 | **Config UI** | `configure.bat` | `lanettirr-config` or `Lanettirr-Config` widget |
 | **Update** | `update.bat` or UI **Update** button | `lanettirr-update`, `./update.sh`, or UI **Update** button |
-
-> [!TIP]
-> User data (`saved-config.json`, `blacklist.json`, `.env`) is preserved automatically during updates. To start silently on Windows login, place a shortcut to `scripts/start-hidden.vbs` in `shell:startup`.
 
 <details>
 <summary>Optional: Remote access via Cloudflare Tunnel</summary>
@@ -153,15 +122,23 @@ Add `http://127.0.0.1:17410/saved/manifest.json` as a custom addon URL in Stremi
 
 ## Community & Support
 
-- **Discord** — Join [discord.gg/FSAVeeGHe](https://discord.gg/FSAVeeGHe) for updates, support, and discussion.
-- **Contributing** — Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+<p>
+  <a href="https://discord.gg/FSAVeeGHe"><img src="https://img.shields.io/badge/Discord-discord.gg%2FFSAVeeGHe-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=4338ca" alt="Discord" /></a>
+  <a href="https://github.com/0mamiis/lanettirr/releases/latest"><img src="https://img.shields.io/github/v/release/0mamiis/lanettirr?style=for-the-badge&logo=rocket&logoColor=white&label=Release&color=16a34a&labelColor=14532d" alt="Releases" /></a>
+  <a href="https://github.com/0mamiis/lanettirr"><img src="https://img.shields.io/github/stars/0mamiis/lanettirr?style=for-the-badge&logo=github&logoColor=white&color=eab308&labelColor=1e293b" alt="GitHub Stars" /></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/Contributing-Guide-334155?style=for-the-badge&logo=github&logoColor=white&labelColor=0f172a" alt="Contributing" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/0mamiis/lanettirr?style=for-the-badge&logo=gnu&logoColor=white&color=475569&labelColor=1e293b" alt="GPL-3.0 License" /></a>
+</p>
 
-If you find Lanettirr useful, you can support the project via USDT:
+<details>
+<summary>Support via USDT</summary>
 
 | Network | Address |
 | :--- | :--- |
 | **X Layer** | `XKOde2f6fbcdace36d5ceebdf545e992d3036269259` |
 | **Tron (TRC20)** | `TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA` |
+
+</details>
 
 <details>
 <summary>Star History</summary>
@@ -171,13 +148,9 @@ If you find Lanettirr useful, you can support the project via USDT:
 <a href="https://www.star-history.com/#0mamiis/lanettirr&Date">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=0mamiis/lanettirr&type=Date&theme=dark" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=0mamiis/lanettirr&type=Date" />
-    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=0mamiis/lanettirr&type=Date" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=0mamiis/lanettirr&type=Date&theme=light" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=0mamiis/lanettirr&type=Date&theme=light" />
   </picture>
 </a>
 
 </details>
-
-## License
-
-Licensed under [GPL-3.0](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party notices.
