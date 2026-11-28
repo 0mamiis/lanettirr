@@ -11,15 +11,41 @@
   </p>
 
   <p>
-    <a href="https://github.com/0mamiis/lanettirr/releases/latest">Latest Release</a>
-    &nbsp;&middot;&nbsp;
-    <a href="#quick-start">Quick Start</a>
-    &nbsp;&middot;&nbsp;
-    <a href="#client-setup">Client Setup</a>
-    &nbsp;&middot;&nbsp;
-    <a href="https://discord.gg/FSAVeeGHe">Discord</a>
-    &nbsp;&middot;&nbsp;
-    <a href="CONTRIBUTING.md">Contributing</a>
+    <a href="https://github.com/0mamiis/lanettirr/releases/latest">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/release-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/badges/release-light.svg" />
+        <img src="docs/badges/release-dark.svg" alt="Latest Release" height="32" />
+      </picture>
+    </a>&nbsp;
+    <a href="#quick-start">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/quickstart-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/badges/quickstart-light.svg" />
+        <img src="docs/badges/quickstart-dark.svg" alt="Quick Start" height="32" />
+      </picture>
+    </a>&nbsp;
+    <a href="#client-setup">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/clients-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/badges/clients-light.svg" />
+        <img src="docs/badges/clients-dark.svg" alt="Client Setup" height="32" />
+      </picture>
+    </a>&nbsp;
+    <a href="https://discord.gg/FSAVeeGHe">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/discord-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/badges/discord-light.svg" />
+        <img src="docs/badges/discord-dark.svg" alt="Discord" height="32" />
+      </picture>
+    </a>&nbsp;
+    <a href="CONTRIBUTING.md">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/contributing-dark.svg" />
+        <source media="(prefers-color-scheme: light)" srcset="docs/badges/contributing-light.svg" />
+        <img src="docs/badges/contributing-dark.svg" alt="Contributing" height="32" />
+      </picture>
+    </a>
   </p>
 </div>
 

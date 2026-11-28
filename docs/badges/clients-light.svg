@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="122" height="32" viewBox="0 0 122 32" role="img" aria-label="Client Setup">
+  <defs>
+    <linearGradient id="g_clients_light" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#f6f8fa"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="121" height="31" rx="15.5" fill="url(#g_clients_light)" stroke="#d0d7de"/>
+  <g transform="translate(14, 9) scale(0.5833)"><line x1="21" y1="4" x2="14" y2="4" stroke="#8250df" stroke-width="2" stroke-linecap="round"/><line x1="10" y1="4" x2="3" y2="4" stroke="#8250df" stroke-width="2" stroke-linecap="round"/><line x1="21" y1="12" x2="12" y2="12" stroke="#8250df" stroke-width="2" stroke-linecap="round"/><line x1="8" y1="12" x2="3" y2="12" stroke="#8250df" stroke-width="2" stroke-linecap="round"/><line x1="21" y1="20" x2="16" y2="20" stroke="#8250df" stroke-width="2" stroke-linecap="round"/><line x1="12" y1="20" x2="3" y2="20" stroke="#8250df" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="4" r="2" fill="none" stroke="#8250df" stroke-width="2"/><circle cx="10" cy="12" r="2" fill="none" stroke="#8250df" stroke-width="2"/><circle cx="14" cy="20" r="2" fill="none" stroke="#8250df" stroke-width="2"/></g>
+  <text x="35" y="20.2" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">Client Setup</text>
+</svg>
