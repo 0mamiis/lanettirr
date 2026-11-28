@@ -752,13 +752,69 @@ function createLiveModule(deps) {
     return urls;
   }
 
+  function sourceHash(str) {
+    return crypto.createHash('sha1').update(String(str || '')).digest('hex').slice(0, 10);
+  }
+
+  function makeSourceCatalogId(kind, key) {
+    if (kind === 'fta') return 'lanettirr.live.src.fta.' + String(key || '').toLowerCase();
+    return 'lanettirr.live.src.' + kind + '.' + sourceHash(key);
+  }
+
+  function shortM3uLabel(rawUrl, idx) {
+    try {
+      const u = new URL(rawUrl);
+      const base = path.basename(u.pathname || '').replace(/\.(m3u8?|txt)$/i, '');
+      const tag = (base && base.length > 2 && base.length <= 24) ? base : u.hostname;
+      return tag || ('Özel M3U #' + (idx + 1));
+    } catch {
+      return 'Özel M3U #' + (idx + 1);
+    }
+  }
+
+  function listCustomM3uUrls(cfg) {
+    const custom = loadCustomSources();
+    const list = [...custom.m3uUrls];
+    if (cfg && cfg.m3uUrl && /^https?:\/\//i.test(cfg.m3uUrl) && !list.includes(cfg.m3uUrl)) {
+      list.unshift(cfg.m3uUrl);
+    }
+    return list;
+  }
+
+  function resolveSourceCatalogTarget(catalogId, cfg) {
+    const id = String(catalogId || '').trim();
+    if (!id.startsWith('lanettirr.live.src.')) return null;
+    if (id === 'lanettirr.live.src.fta.freetv') {
+      return { kind: 'fta', ftaKey: 'freetv', label: 'Free-TV' };
+    }
+    if (id === 'lanettirr.live.src.fta.iptvorg') {
+      return { kind: 'fta', ftaKey: 'iptvorg', label: 'iptv-org' };
+    }
+    const custom = loadCustomSources();
+    for (const prov of custom.cs3LiveProviders) {
+      if (makeSourceCatalogId('cs3', prov) === id) {
+        return { kind: 'cs3', provName: prov, label: prov };
+      }
+    }
+    const m3us = listCustomM3uUrls(cfg);
+    for (let i = 0; i < m3us.length; i++) {
+      if (makeSourceCatalogId('m3u', m3us[i]) === id) {
+        return { kind: 'm3u', url: m3us[i], label: shortM3uLabel(m3us[i], i), idx: i };
+      }
+    }
+    return null;
+  }
+
   function buildCatalogsForConfig(cfg) {
     if (!hasLiveEnabled(cfg)) return [];
     const tr = isTurkishUi(cfg);
     const hasTr = hasTurkishLang(cfg);
     const hasWorld = hasWorldLangs(cfg);
     const custom = loadCustomSources();
-    const hasCustom = custom.m3uUrls.length > 0 || custom.cs3LiveProviders.length > 0 || Boolean(cfg.m3uUrl);
+    const m3us = listCustomM3uUrls(cfg);
+    const hasCustom = m3us.length > 0 || custom.cs3LiveProviders.length > 0;
+    const bySource = cfg?.liveBySource !== false;
+    const hideDead = cfg?.liveHideDead !== false;
 
     const allGenres = tr
       ? ['Ulusal', 'Spor', 'Haber', 'Belgesel', 'Çocuk', 'Sinema', 'Müzik', 'Yerel & Diğer']
@@ -842,7 +898,61 @@ function createLiveModule(deps) {
       });
     }
 
-    if (hasCustom) {
+    if (bySource) {
+      for (const prov of custom.cs3LiveProviders) {
+        const hs = healthState.cs3[prov]?.status;
+        if (hideDead && (hs === 'dead' || hs === 'empty')) continue;
+        catalogs.push({
+          type: 'tv',
+          id: makeSourceCatalogId('cs3', prov),
+          name: '📡 ' + prov,
+          extra: [
+            { name: 'genre', options: allGenres, isRequired: false },
+            { name: 'search', isRequired: false },
+            { name: 'skip', isRequired: false },
+          ],
+        });
+      }
+      for (let i = 0; i < m3us.length; i++) {
+        catalogs.push({
+          type: 'tv',
+          id: makeSourceCatalogId('m3u', m3us[i]),
+          name: '📋 ' + shortM3uLabel(m3us[i], i),
+          extra: [
+            { name: 'genre', options: allGenres, isRequired: false },
+            { name: 'search', isRequired: false },
+            { name: 'skip', isRequired: false },
+          ],
+        });
+      }
+      if (!cfg || cfg.liveFta !== false) {
+        const ftaList = buildFtaUrls(cfg);
+        if (ftaList.some(f => f.label.startsWith('Free-TV'))) {
+          catalogs.push({
+            type: 'tv',
+            id: 'lanettirr.live.src.fta.freetv',
+            name: '🆓 Free-TV',
+            extra: [
+              { name: 'genre', options: allGenres, isRequired: false },
+              { name: 'search', isRequired: false },
+              { name: 'skip', isRequired: false },
+            ],
+          });
+        }
+        if (ftaList.some(f => f.label.startsWith('iptv-org'))) {
+          catalogs.push({
+            type: 'tv',
+            id: 'lanettirr.live.src.fta.iptvorg',
+            name: '🌐 iptv-org',
+            extra: [
+              { name: 'genre', options: allGenres, isRequired: false },
+              { name: 'search', isRequired: false },
+              { name: 'skip', isRequired: false },
+            ],
+          });
+        }
+      }
+    } else if (hasCustom) {
       catalogs.push({
         type: 'tv',
         id: 'lanettirr.live.custom',
@@ -1031,11 +1141,33 @@ function createLiveModule(deps) {
   async function getCatalogMetas(type, catalogId, extra, cfg, origin) {
     if (type !== 'tv' && type !== 'channel') return [];
     if (!hasLiveEnabled(cfg)) return [];
-    const onlyCustom = catalogId === 'lanettirr.live.custom';
-    const all = await collectMergedChannels(cfg, { onlyCustom });
-    let list = filterByCatalogId(all, catalogId);
-    if (catalogId === 'lanettirr.live.national' && !list.length) {
-      list = all.filter(ch => ch.categoryKey === 'national');
+    const tr = isTurkishUi(cfg);
+    const srcTarget = resolveSourceCatalogTarget(catalogId, cfg);
+    let list = [];
+    if (srcTarget) {
+      let rawList = [];
+      if (srcTarget.kind === 'cs3') {
+        rawList = await fetchCs3ProviderChannels(srcTarget.provName, tr);
+      } else if (srcTarget.kind === 'm3u') {
+        rawList = await fetchM3uList(srcTarget.url, srcTarget.label, true, tr, '');
+      } else if (srcTarget.kind === 'fta') {
+        const ftas = buildFtaUrls(cfg).filter(f =>
+          srcTarget.ftaKey === 'freetv' ? f.label.startsWith('Free-TV') : f.label.startsWith('iptv-org')
+        );
+        const groups = await Promise.all(ftas.map(f => fetchM3uList(f.url, f.label, false, tr, f.country)));
+        for (const g of groups) rawList.push(...g);
+      }
+      const hideDead = cfg?.liveHideDead !== false;
+      const now = Date.now();
+      list = hideDead ? rawList.filter(ch => !isVariantDead(ch, now)) : rawList.slice();
+      list.sort((a, b) => (b.priority - a.priority) || a.name.localeCompare(b.name, tr ? 'tr' : 'en'));
+    } else {
+      const onlyCustom = catalogId === 'lanettirr.live.custom';
+      const all = await collectMergedChannels(cfg, { onlyCustom });
+      list = filterByCatalogId(all, catalogId);
+      if (catalogId === 'lanettirr.live.national' && !list.length) {
+        list = all.filter(ch => ch.categoryKey === 'national');
+      }
     }
 
     const genre = String(extra?.genre || '').trim();

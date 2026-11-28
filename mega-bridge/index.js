@@ -1510,6 +1510,7 @@ function parseConfig(raw) {
     live: true,
     liveFta: true,
     liveHideDead: true,
+    liveBySource: true,
     m3uUrl: "",
     disabledRepos: [],
     disabledProvs: [],
@@ -1565,12 +1566,13 @@ function parseConfig(raw) {
   const live = !(p.get("live") === "0" || p.get("live") === "false");
   const liveFta = !(p.get("fta") === "0" || p.get("fta") === "false");
   const liveHideDead = !(p.get("lh") === "0" || p.get("lh") === "false");
+  const liveBySource = !(p.get("lsrc") === "0" || p.get("lsrc") === "false");
   const m3uRaw = String(p.get("m3u") || "").trim();
   const m3uUrl = /^https?:\/\//i.test(m3uRaw) ? m3uRaw : "";
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, catalogs, live, liveFta, liveHideDead, m3uUrl, disabledRepos, disabledProvs, raw: dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, catalogs, live, liveFta, liveHideDead, liveBySource, m3uUrl, disabledRepos, disabledProvs, raw: dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["tr", "en"]).map(s => s.toLowerCase()))].sort().join(","); }
 async function loadLangProviders(code) {

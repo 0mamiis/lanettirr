@@ -144,6 +144,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const liveOn = cfg.live !== false ? 'checked' : '';
   const liveFtaOn = cfg.liveFta !== false ? 'checked' : '';
   const liveHideDeadOn = cfg.liveHideDead !== false ? 'checked' : '';
+  const liveBySourceOn = cfg.liveBySource !== false ? 'checked' : '';
 
   const perQualLimitCards = allQuals.map((q) => {
     const val = Number.isInteger(qlimMap[q.id]) ? qlimMap[q.id] : qlimAll;
@@ -810,7 +811,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                 '<div class="setting-block"><div class="lim-row"><div class="lim-info"><span class="lim-title" data-i18n="timeoutTitle">' + esc(tr('timeoutTitle')) + '</span><span class="lim-hint" data-i18n="timeoutHint">' + esc(tr('timeoutHint')) + '</span></div><div class="lim-ctrls"><div class="quick-chips" data-qgroup="timeoutSec"><button type="button" class="qchip" data-val="15">15s</button><button type="button" class="qchip" data-val="30">30s</button><button type="button" class="qchip" data-val="45">45s</button><button type="button" class="qchip" data-val="60">60s</button><button type="button" class="qchip" data-val="90">90s</button></div><div class="stepper"><button type="button" class="step-btn" data-step="-5" data-target="timeoutInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button><input type="number" min="10" max="90" class="num-inp" id="timeoutInp" value="' + esc(timeoutSec) + '" /><button type="button" class="step-btn" data-step="5" data-target="timeoutInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button></div></div></div><div class="divider"></div><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="hubSeqOn" ' + hubSeqOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="hubSeqTitle">' + esc(tr('hubSeqTitle')) + '</span></label><span class="lim-hint" data-i18n="hubSeqHint">' + esc(tr('hubSeqHint')) + '</span></div></div>' +
                 '<div class="setting-block"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="failoverOn" ' + failoverOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="failoverTitle">' + esc(tr('failoverTitle')) + '</span></label><span class="lim-hint" data-i18n="failoverHint">' + esc(tr('failoverHint')) + '</span></div><div class="lim-row" id="failoverBox"><div class="lim-info"><span class="lim-title" data-i18n="failoverToTitle">' + esc(tr('failoverToTitle')) + '</span><span class="lim-hint" data-i18n="failoverToHint">' + esc(tr('failoverToHint')) + '</span></div><div class="lim-ctrls"><div class="quick-chips" data-qgroup="failoverSec"><button type="button" class="qchip" data-val="10">10s</button><button type="button" class="qchip" data-val="15">15s</button><button type="button" class="qchip" data-val="20">20s</button><button type="button" class="qchip" data-val="30">30s</button><button type="button" class="qchip" data-val="45">45s</button></div><div class="stepper"><button type="button" class="step-btn" data-step="-5" data-target="failoverInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button><input type="number" min="5" max="45" class="num-inp" id="failoverInp" value="' + esc(failoverSec) + '" /><button type="button" class="step-btn" data-step="5" data-target="failoverInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button></div></div></div></div>' +
                 '<div class="setting-block"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="catalogsOn" ' + catalogsOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="catalogsTitle">' + esc(tr('catalogsTitle')) + '</span></label><span class="lim-hint" data-i18n="catalogsHint">' + esc(tr('catalogsHint')) + '</span></div><div class="lim-row" id="catalogsInfoBox"><div class="lim-info"><span class="lim-hint" data-i18n="catalogsListLbl">' + esc(tr('catalogsListLbl')) + '</span></div></div></div>' +
-                '<div class="setting-block"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveOn" ' + liveOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveTitle">' + esc(tr('liveTitle')) + '</span></label><span class="lim-hint" data-i18n="liveHint">' + esc(tr('liveHint')) + '</span></div><div id="liveFtaBox" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveFtaOn" ' + liveFtaOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveFtaTitle">' + esc(tr('liveFtaTitle')) + '</span></label><span class="lim-hint" data-i18n="liveFtaHint">' + esc(tr('liveFtaHint')) + '</span></div><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveHideDeadOn" ' + liveHideDeadOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveHideDeadTitle">' + esc(tr('liveHideDeadTitle')) + '</span></label><span class="lim-hint" data-i18n="liveHideDeadHint">' + esc(tr('liveHideDeadHint')) + '</span></div></div></div>' +
+                '<div class="setting-block"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveOn" ' + liveOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveTitle">' + esc(tr('liveTitle')) + '</span></label><span class="lim-hint" data-i18n="liveHint">' + esc(tr('liveHint')) + '</span></div><div id="liveFtaBox" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveFtaOn" ' + liveFtaOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveFtaTitle">' + esc(tr('liveFtaTitle')) + '</span></label><span class="lim-hint" data-i18n="liveFtaHint">' + esc(tr('liveFtaHint')) + '</span></div><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveBySourceOn" ' + liveBySourceOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveBySourceTitle">' + esc(tr('liveBySourceTitle')) + '</span></label><span class="lim-hint" data-i18n="liveBySourceHint">' + esc(tr('liveBySourceHint')) + '</span></div><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveHideDeadOn" ' + liveHideDeadOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveHideDeadTitle">' + esc(tr('liveHideDeadTitle')) + '</span></label><span class="lim-hint" data-i18n="liveHideDeadHint">' + esc(tr('liveHideDeadHint')) + '</span></div></div></div>' +
               '</div>' +
             '</div>' +
           '</section>' +
@@ -971,6 +972,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const liveFtaBox = document.getElementById("liveFtaBox");' +
     'const liveFtaOnEl = document.getElementById("liveFtaOn");' +
     'const liveHideDeadOnEl = document.getElementById("liveHideDeadOn");' +
+    'const liveBySourceOnEl = document.getElementById("liveBySourceOn");' +
     'const qMapInputs = [...document.querySelectorAll("input[data-qmap]")];' +
     'function clamp(v, min, max) { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : min; }' +
     'function orderedLangs(ls, mode) {' +
@@ -1353,6 +1355,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  parts.push("live=" + ((liveOnEl && liveOnEl.checked) ? "1" : "0"));' +
     '  parts.push("fta=" + ((liveFtaOnEl && liveFtaOnEl.checked) ? "1" : "0"));' +
     '  parts.push("lh=" + ((liveHideDeadOnEl && liveHideDeadOnEl.checked) ? "1" : "0"));' +
+    '  parts.push("lsrc=" + ((liveBySourceOnEl && liveBySourceOnEl.checked) ? "1" : "0"));' +
     '  const activeRepoIds = new Set(dispLangs.flatMap(c => (REPOS_BY_LANG[c] || []).map(r => r.id)));' +
     '  const offList = [...disabledRepos].filter(id => activeRepoIds.has(id)).sort();' +
     '  if (offList.length) parts.push("off=" + offList.join(","));' +
@@ -1367,7 +1370,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, cat: catalogsOnEl.checked, live: liveOnEl ? liveOnEl.checked : true, fta: liveFtaOnEl ? liveFtaOnEl.checked : true, lh: liveHideDeadOnEl ? liveHideDeadOnEl.checked : true, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, cat: catalogsOnEl.checked, live: liveOnEl ? liveOnEl.checked : true, fta: liveFtaOnEl ? liveFtaOnEl.checked : true, lh: liveHideDeadOnEl ? liveHideDeadOnEl.checked : true, lsrc: liveBySourceOnEl ? liveBySourceOnEl.checked : true, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -1411,6 +1414,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (liveOnEl) liveOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'if (liveFtaOnEl) liveFtaOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'if (liveHideDeadOnEl) liveHideDeadOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
+    'if (liveBySourceOnEl) liveBySourceOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'bindClampedNumber(failoverInp, 5, 45);' +
     'bindClampedNumber(timeoutInp, 10, 90);' +
     'document.querySelectorAll(".step-btn").forEach(btn => btn.addEventListener("click", () => {' +
@@ -1590,6 +1594,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (typeof s.live === "boolean" && liveOnEl) liveOnEl.checked = s.live;' +
     '      if (typeof s.fta === "boolean" && liveFtaOnEl) liveFtaOnEl.checked = s.fta;' +
     '      if (typeof s.lh === "boolean" && liveHideDeadOnEl) liveHideDeadOnEl.checked = s.lh;' +
+    '      if (typeof s.lsrc === "boolean" && liveBySourceOnEl) liveBySourceOnEl.checked = s.lsrc;' +
     '      if (s.fbto !== undefined) failoverInp.value = clamp(s.fbto, 5, 45);' +
     '      if (s.to !== undefined) timeoutInp.value = clamp(s.to, 10, 90);' +
     '      if (Array.isArray(s.off)) disabledRepos = new Set(s.off);' +
