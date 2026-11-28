@@ -6,7 +6,7 @@
   <h1>Lanettirr</h1>
 
   <p>
-    Self-hosted, torrent-free VOD hub across <strong>48 languages</strong> for <strong>Nuvio</strong>, <strong>CloudStream</strong>, and <strong>Stremio</strong>.<br />
+    Self-hosted, torrent-free VOD hub across <strong>46 languages</strong> for <strong>Nuvio</strong>, <strong>CloudStream</strong>, and <strong>Stremio</strong>.<br />
     Real <code>ffprobe</code> stream verification, automatic failover, and custom badges.
   </p>
 
@@ -52,55 +52,24 @@
 <br />
 
 <p align="center">
-  <img src="docs/screenshots/nuvio-streams-4k.png" alt="4K HDR10 streams with ffprobe badges in Nuvio" width="100%" />
+  <img src="docs/screenshots/nuvio-streams.png" alt="Mix Hub, TR Hub, and EN Hub streams with ffprobe verification and Fusion badges in Nuvio" width="100%" />
 </p>
 
 ## Features
 
-- **48 Languages, Zero Torrents** — Combines 193+ Turkish sources, 154+ deduplicated English sources, and 125+ multi-language Nuvio & CloudStream repositories focused exclusively on direct VOD streams.
+- **46 Languages, Zero Torrents** — Combines 193+ Turkish sources, 154+ deduplicated English sources, and 122+ multi-language Nuvio & CloudStream repositories focused exclusively on direct VOD streams.
 - **Real `ffprobe` Verification** — Measures actual resolution, bitrate (`Mbps`), latency (`ms`), codecs, HDR/Dolby Vision, container, and verified dub/audio tracks on clean 2-line stream cards.
 - **Auto Failover & Direct Downloads** — Broken or timed-out sources are blacklisted and skipped automatically; the built-in proxy supports `HEAD` and `Range` (`206`) requests for direct downloads.
-- **48-Language Web Panel (`/configure`)** — Drag-and-drop language priority, per-repo/provider toggles, resolution caps, custom sorting (default: **Quality → Bitrate → Speed → Dub**), blacklist management, and one-click updates.
-- **Native App Support** — Ready out of the box for **Nuvio** (with a custom 220-badge `/badges.json`), **CloudStream (CS3)** (dynamic `.cs3` packaging), and **Stremio**.
+- **46-Language Web Panel (`/configure`)** — Drag-and-drop language priority, per-repo/provider toggles, resolution caps, custom sorting (default: **Quality → Bitrate → Speed → Dub**), blacklist management, and one-click updates.
+- **Native App Support** — Ready out of the box for **Nuvio** (with a custom 218-badge `/badges.json`), **CloudStream (CS3)** (dynamic `.cs3` packaging), and **Stremio**.
 
 ## Interface
 
 <p align="center">
-  <img src="docs/screenshots/configure-languages.png" alt="Web Config Panel — Languages and Install Links" width="100%" />
+  <img src="docs/screenshots/configure-panel.png" alt="Web Config Panel — Languages, Hub Repositories, Install Links, and Auto-Update" width="100%" />
   <br />
-  <sub>Web Config Panel (<code>/configure</code>) — language priority, repository toggles, and one-click install links</sub>
+  <sub>Web Config Panel (<code>/configure</code>) — language priority, repository toggles, auto-update, and one-click install links</sub>
 </p>
-
-<details>
-<summary>More screenshots — Multi-Hub streams, installed plugins, sorting &amp; failover</summary>
-
-<br />
-
-<p align="center">
-  <img src="docs/screenshots/nuvio-streams-multihub.png" alt="Multi-Hub Streams (TR / EN / RU)" width="100%" />
-  <br />
-  <sub>Multi-Hub streams across TR, EN, and RU</sub>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/nuvio-plugins.png" alt="Nuvio Installed Plugins" width="100%" />
-  <br />
-  <sub>Installed Lanettirr hubs in Nuvio</sub>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/configure-sorting.png" alt="Qualities, Limits and Sorting" width="100%" />
-  <br />
-  <sub>Quality limits and custom sorting rules</sub>
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/configure-failover-blacklist.png" alt="Hub Order, Auto-Failover and Blacklist Management" width="100%" />
-  <br />
-  <sub>Hub order, auto-failover, and blacklist management</sub>
-</p>
-
-</details>
 
 ## Quick Start
 
