@@ -13,37 +13,37 @@
   <p>
     <a href="https://github.com/0mamiis/lanettirr/releases/latest">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/release-dark.svg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/badges/release-light.svg" />
-        <img src="docs/badges/release-dark.svg" alt="Latest Release" height="32" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/release/0mamiis/lanettirr.svg?variant=outline&label=Release&logo=lu:Tag&mode=dark" />
+        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/github/release/0mamiis/lanettirr.svg?variant=outline&label=Release&logo=lu:Tag&mode=light" />
+        <img src="https://shieldcn.dev/github/release/0mamiis/lanettirr.svg?variant=outline&label=Release&logo=lu:Tag&mode=dark" alt="Latest Release" height="32" />
       </picture>
     </a>&nbsp;
     <a href="#quick-start">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/quickstart-dark.svg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/badges/quickstart-light.svg" />
-        <img src="docs/badges/quickstart-dark.svg" alt="Quick Start" height="32" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Quick%20Start.svg?variant=outline&logo=lu:Zap&mode=dark" />
+        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Quick%20Start.svg?variant=outline&logo=lu:Zap&mode=light" />
+        <img src="https://shieldcn.dev/badge/Quick%20Start.svg?variant=outline&logo=lu:Zap&mode=dark" alt="Quick Start" height="32" />
       </picture>
     </a>&nbsp;
     <a href="#client-setup">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/clients-dark.svg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/badges/clients-light.svg" />
-        <img src="docs/badges/clients-dark.svg" alt="Client Setup" height="32" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Client%20Setup.svg?variant=outline&logo=lu:Tv&mode=dark" />
+        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Client%20Setup.svg?variant=outline&logo=lu:Tv&mode=light" />
+        <img src="https://shieldcn.dev/badge/Client%20Setup.svg?variant=outline&logo=lu:Tv&mode=dark" alt="Client Setup" height="32" />
       </picture>
     </a>&nbsp;
     <a href="https://discord.gg/FSAVeeGHe">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/discord-dark.svg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/badges/discord-light.svg" />
-        <img src="docs/badges/discord-dark.svg" alt="Discord" height="32" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Discord.svg?variant=outline&logo=discord&logoColor=5865F2&mode=dark" />
+        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Discord.svg?variant=outline&logo=discord&logoColor=5865F2&mode=light" />
+        <img src="https://shieldcn.dev/badge/Discord.svg?variant=outline&logo=discord&logoColor=5865F2&mode=dark" alt="Discord" height="32" />
       </picture>
     </a>&nbsp;
     <a href="CONTRIBUTING.md">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/badges/contributing-dark.svg" />
-        <source media="(prefers-color-scheme: light)" srcset="docs/badges/contributing-light.svg" />
-        <img src="docs/badges/contributing-dark.svg" alt="Contributing" height="32" />
+        <source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/badge/Contributing.svg?variant=outline&logo=lu:GitPullRequest&mode=dark" />
+        <source media="(prefers-color-scheme: light)" srcset="https://shieldcn.dev/badge/Contributing.svg?variant=outline&logo=lu:GitPullRequest&mode=light" />
+        <img src="https://shieldcn.dev/badge/Contributing.svg?variant=outline&logo=lu:GitPullRequest&mode=dark" alt="Contributing" height="32" />
       </picture>
     </a>
   </p>
