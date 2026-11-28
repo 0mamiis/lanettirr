@@ -85,6 +85,7 @@ function Test-IsProtectedRelativePath {
         'cloudflared.exe',
         'mega-bridge/saved-config.json',
         'mega-bridge/blacklist.json',
+        'mega-bridge/custom-sources.json',
         'trhub/speed.json',
         'trhub/provstat.json'
     )

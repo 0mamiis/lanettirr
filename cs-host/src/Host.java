@@ -73,9 +73,10 @@ public class Host {
         boolean adult = false; for (JsonNode t : p.path("tvTypes")) if (t.asText().equalsIgnoreCase("NSFW")) adult = true;
         if (adult || name.matches("(?i).*(porn|xham|spank|hentai|uncut|xnxx|xvideo).*")) { skipped++; continue; }
         String key = (name + "-" + hash.replace("sha256-", "").substring(0, Math.min(10, hash.replace("sha256-", "").length()))).replaceAll("[^A-Za-z0-9._-]", "_");
+        String repoUrl = p.path("_repoUrl").asText("");
         Entry old = REG.get(name);
-        if (old != null && old.key.equals(key) && old.error == null) { old.status = status; old.scope = "core"; continue; }
-        try { loadPlugin(p, name, key, hash, url, status, old, "core", "", null); loaded++; }
+        if (old != null && old.key.equals(key) && old.error == null) { old.status = status; old.scope = "core"; if (!repoUrl.isEmpty()) old.repoUrl = repoUrl; continue; }
+        try { loadPlugin(p, name, key, hash, url, status, old, "core", repoUrl, null); loaded++; }
         catch (Throwable t) { failed++; Entry e = old != null ? old : new Entry(); e.name = name; e.key = key; e.error = String.valueOf(t); e.status = status; e.scope = "core"; REG.putIfAbsent(name, e); log("plugin " + name + " FAILED: " + t); }
       }
       for (String n : new ArrayList<>(REG.keySet())) {
@@ -260,7 +261,12 @@ public class Host {
         List<JsonNode> lists = new ArrayList<>();
         if (root.isArray()) lists.add(root);
         else for (JsonNode pl : root.path("pluginLists")) { try { lists.add(MAPPER.readTree(get(pl.asText().replace("%s", "")))); } catch (Throwable t) { log("pluginList failed " + pl + ": " + t); } }
-        for (JsonNode l : lists) for (JsonNode p : l) if (seenNames.add(p.path("internalName").asText())) merged.add(p);
+        for (JsonNode l : lists) for (JsonNode p : l) {
+          if (seenNames.add(p.path("internalName").asText())) {
+            if (p.isObject()) ((com.fasterxml.jackson.databind.node.ObjectNode) p).put("_repoUrl", u);
+            merged.add(p);
+          }
+        }
       } catch (Throwable t) { log("repo failed " + u + ": " + t); }
     }
     return merged;
@@ -318,9 +324,17 @@ public class Host {
     if (!pr.waitFor(120, TimeUnit.SECONDS) || pr.exitValue() != 0 || !Files.exists(out)) throw new IOException("dex2jar failed: " + outp);
   }
 
+  static URI safeUri(String raw) {
+    try { return URI.create(raw); } catch (Throwable ignored) {}
+    try {
+      URL u = new URL(raw);
+      return new URI(u.getProtocol(), u.getUserInfo(), u.getHost(), u.getPort(), u.getPath(), u.getQuery(), u.getRef());
+    } catch (Throwable ignored) {}
+    return URI.create(raw.replace(" ", "%20"));
+  }
   static String get(String url) throws Exception { return new String(getBytes(url), StandardCharsets.UTF_8); }
   static byte[] getBytes(String url) throws Exception {
-    HttpResponse<byte[]> r = HTTP.send(HttpRequest.newBuilder(URI.create(url)).header("User-Agent", "bb-host").timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofByteArray());
+    HttpResponse<byte[]> r = HTTP.send(HttpRequest.newBuilder(safeUri(url)).header("User-Agent", "bb-host").timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofByteArray());
     if (r.statusCode() != 200) throw new IOException("HTTP " + r.statusCode() + " " + url);
     return r.body();
   }
@@ -352,6 +366,61 @@ public class Host {
   static Object load(Object prov, String url) throws Exception {
     Method m = null; for (Method x : prov.getClass().getMethods()) if (x.getName().equals("load") && x.getParameterCount() == 2 && x.getParameterTypes()[0] == String.class) m = x;
     final Method mm = m; return blocking(c -> invoke(mm, prov, url, c));
+  }
+  @SuppressWarnings("unchecked")
+  static Map<String, Object> mainPage(Object prov, int page, String reqName, String reqData) throws Exception {
+    Class<?> mprCls = Class.forName("com.lagradost.cloudstream3.MainPageRequest");
+    Constructor<?> mprCtor = mprCls.getConstructor(String.class, String.class, boolean.class);
+    Method gm = null;
+    for (Method x : prov.getClass().getMethods()) {
+      if (x.getName().equals("getMainPage") && x.getParameterCount() == 3 && x.getParameterTypes()[0] == int.class && mprCls.isAssignableFrom(x.getParameterTypes()[1])) { gm = x; break; }
+    }
+    final Method gmm = gm;
+    List<Object> tabDefs = new ArrayList<>();
+    try {
+      Object rawTabs = prov.getClass().getMethod("getMainPage").invoke(prov);
+      if (rawTabs instanceof Iterable) for (Object td : (Iterable<?>) rawTabs) tabDefs.add(td);
+    } catch (Throwable ignored) {}
+    List<Map<String, Object>> tabsOut = new ArrayList<>();
+    List<Object[]> targets = new ArrayList<>();
+    for (Object td : tabDefs) {
+      String tn = ""; String da = ""; boolean hz = false;
+      try { tn = String.valueOf(td.getClass().getMethod("getName").invoke(td)); } catch (Throwable ignored) {}
+      try { da = String.valueOf(td.getClass().getMethod("getData").invoke(td)); } catch (Throwable ignored) {}
+      try { hz = Boolean.TRUE.equals(td.getClass().getMethod("getHorizontalImages").invoke(td)); } catch (Throwable ignored) {}
+      Map<String, Object> tm = new LinkedHashMap<>(); tm.put("name", tn); tm.put("data", da); tabsOut.add(tm);
+      if (reqData == null || reqData.isEmpty() || reqData.equals(da)) {
+        if (targets.size() < 20) targets.add(new Object[]{tn, da, hz});
+      }
+    }
+    if (targets.isEmpty() && gmm != null) {
+      targets.add(new Object[]{reqName != null ? reqName : "", reqData != null ? reqData : "", Boolean.FALSE});
+    }
+    List<Object> groupsOut = new ArrayList<>();
+    if (gmm != null) {
+      for (Object[] tgt : targets) {
+        try {
+          Object reqObj = mprCtor.newInstance((String) tgt[0], (String) tgt[1], (Boolean) tgt[2]);
+          Object resp = blocking(c -> invoke(gmm, prov, page, reqObj, c));
+          if (resp != null) {
+            Object items = resp.getClass().getMethod("getItems").invoke(resp);
+            if (items instanceof Iterable) {
+              for (Object hl : (Iterable<?>) items) {
+                Map<String, Object> gmMap = new LinkedHashMap<>();
+                try { gmMap.put("tab", String.valueOf(tgt[0])); } catch (Throwable ignored) {}
+                try { gmMap.put("name", hl.getClass().getMethod("getName").invoke(hl)); } catch (Throwable ignored) {}
+                try { gmMap.put("list", hl.getClass().getMethod("getList").invoke(hl)); } catch (Throwable ignored) {}
+                groupsOut.add(gmMap);
+              }
+            }
+          }
+        } catch (Throwable ignored) {}
+      }
+    }
+    Map<String, Object> out = new LinkedHashMap<>();
+    out.put("tabs", tabsOut);
+    out.put("groups", groupsOut);
+    return out;
   }
   @SuppressWarnings({"rawtypes", "unchecked"})
   static Map<String, Object> links(Entry e, Object prov, String data) throws Exception {
@@ -470,6 +539,7 @@ public class Host {
       Entry en = entryOf(prov);
       try {
         if (path.equals("/search")) reply(ex, 200, json(timed(en, 25000, () -> search(prov, q.get("q")))));
+        else if (path.equals("/mainpage")) reply(ex, 200, json(timed(en, 35000, () -> mainPage(prov, Math.max(1, Integer.parseInt(q.getOrDefault("page", "1"))), q.getOrDefault("name", ""), q.getOrDefault("data", "")))));
         else if (path.equals("/load")) reply(ex, 200, json(timed(en, 30000, () -> load(prov, q.get("url")))));
         else if (path.equals("/links")) reply(ex, 200, json(links(en, prov, q.get("data"))));
         else reply(ex, 404, "{\"error\":\"not found\"}");

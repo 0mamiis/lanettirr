@@ -202,6 +202,7 @@ namespace LanettirrTrayApp
             miLinks.DropDown.ForeColor = Color.FromArgb(240, 240, 245);
             miLinks.DropDown.Renderer = new DarkMenuRenderer();
             miLinks.DropDownItems.Add(new ToolStripMenuItem("Kopyala: Nuvio Addon + Katalog (/saved/manifest.json)", null, (s, e) => CopyUrl("/saved/manifest.json", "Nuvio Addon + Katalog linki")));
+            miLinks.DropDownItems.Add(new ToolStripMenuItem("Kopyala: Canlı TV Addon (/saved/live/manifest.json)", null, (s, e) => CopyUrl("/saved/live/manifest.json", "Canlı TV Addon linki")));
             miLinks.DropDownItems.Add(new ToolStripMenuItem("Kopyala: Nuvio Plugins (/saved/nuvio-repo/manifest.json)", null, (s, e) => CopyUrl("/saved/nuvio-repo/manifest.json", "Nuvio Plugins linki")));
             miLinks.DropDownItems.Add(new ToolStripMenuItem("Kopyala: Nuvio Rozetleri (/badges.json)", null, (s, e) => CopyUrl("/badges.json", "Rozet linki")));
             miLinks.DropDownItems.Add(new ToolStripMenuItem("Kopyala: CloudStream Repo (/saved/cs3/repo.json)", null, (s, e) => CopyUrl("/saved/cs3/repo.json", "CloudStream linki")));
@@ -266,14 +267,22 @@ namespace LanettirrTrayApp
         private void BeginUi(Action act)
         {
             if (_exiting) return;
+            ForceUi(act);
+        }
+
+        private void ForceUi(Action act)
+        {
             try
             {
-                if (_form != null && _form.IsHandleCreated)
+                if (_form != null && _form.IsHandleCreated && !_form.IsDisposed)
                     _form.BeginInvoke(act);
                 else
                     act();
             }
-            catch { }
+            catch
+            {
+                try { act(); } catch { }
+            }
         }
 
         public void ShowMainWindow()
@@ -409,22 +418,27 @@ namespace LanettirrTrayApp
             if (_exiting) return;
             _exiting = true;
             try { _pollTimer.Dispose(); } catch { }
-            BeginUi(() => _form.SetExitingState());
+            ForceUi(() => _form.SetExitingState());
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 try
                 {
-                    RunHiddenScript(Path.Combine(_rootDir, "scripts", "stop-all.ps1"), 30000);
+                    RunHiddenScript(Path.Combine(_rootDir, "scripts", "stop-all.ps1"), 20000);
                 }
                 catch { }
-                BeginUi(() =>
+                ForceUi(() =>
                 {
                     try { _trayIcon.Visible = false; } catch { }
                     try { _trayIcon.Dispose(); } catch { }
                     try { _showEvent.Set(); _showEvent.Dispose(); } catch { }
                     try { _form.ForceClose(); } catch { }
-                    ExitThread();
+                    try { ExitThread(); } catch { }
+                    try { Application.Exit(); } catch { }
+                    Environment.Exit(0);
                 });
+                Thread.Sleep(1500);
+                try { _trayIcon.Visible = false; } catch { }
+                Environment.Exit(0);
             });
         }
 
