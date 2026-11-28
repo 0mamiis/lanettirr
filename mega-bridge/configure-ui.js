@@ -141,6 +141,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const failoverSec = Number.isInteger(cfg.failoverSec) ? cfg.failoverSec : 15;
   const timeoutSec = Number.isInteger(cfg.timeoutSec) ? cfg.timeoutSec : 45;
   const catalogsOn = cfg.catalogs !== false ? 'checked' : '';
+  const liveOn = cfg.live !== false ? 'checked' : '';
+  const liveFtaOn = cfg.liveFta !== false ? 'checked' : '';
+  const liveHideDeadOn = cfg.liveHideDead !== false ? 'checked' : '';
 
   const perQualLimitCards = allQuals.map((q) => {
     const val = Number.isInteger(qlimMap[q.id]) ? qlimMap[q.id] : qlimAll;
@@ -536,6 +539,28 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.dock{height:54px;flex-shrink:0;background:var(--surface);border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 22px}' +
     '.dock-l{display:flex;align-items:center;gap:10px;font-family:"Cascadia Mono",Consolas,monospace;font-size:11px;color:var(--fg-muted);min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}' +
     '.dock-r{display:flex;align-items:center;gap:8px;flex-shrink:0}' +
+    '.csrc-grid{display:flex;flex-direction:column;gap:12px}' +
+    '.csrc-field{display:flex;flex-direction:column;gap:6px}' +
+    '.csrc-ta{width:100%;min-height:56px;resize:vertical;padding:8px 10px;border-radius:4px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;line-height:1.45;outline:none}' +
+    '.csrc-ta.is-tall{min-height:110px}' +
+    '.csrc-ta:focus{border-color:var(--primary)}' +
+    '.csrc-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:178px;overflow-y:auto;padding:8px;border:1px solid var(--border);border-radius:4px;background:var(--bg)}' +
+    '.csrc-adv{border:1px dashed var(--border-strong);border-radius:4px;padding:8px 10px;background:var(--surface-2)}' +
+    '.csrc-adv summary{cursor:pointer;font-size:11.5px;font-weight:700;color:var(--fg-muted);text-transform:uppercase;letter-spacing:.03em;user-select:none}' +
+    '.csrc-adv[open] summary{margin-bottom:10px;color:var(--fg)}' +
+    '.csrc-adv-body{display:flex;flex-direction:column;gap:10px}' +
+    '.cs3-live-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:4px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg-muted);font-size:11px;cursor:pointer}' +
+    '.cs3-live-chip.is-on{border-color:var(--primary);background:var(--primary-soft);color:var(--fg)}' +
+    '.cs3-live-chip.is-ok{border-color:var(--ok)}' +
+    '.cs3-live-chip.is-dead{border-color:var(--danger);opacity:.78}' +
+    '.csrc-health-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 11px;border:1px solid var(--border);border-radius:5px;background:var(--surface-2)}' +
+    '.csrc-health-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}' +
+    '.csrc-health-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap}' +
+    '.csrc-health-rep{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}' +
+    '.csrc-rep-pill{font-family:"Cascadia Mono",Consolas,monospace;font-size:10.5px;padding:3px 7px;border-radius:4px;border:1px solid var(--border);background:var(--surface);color:var(--fg-muted)}' +
+    '.csrc-rep-pill.is-ok{border-color:var(--ok);color:var(--ok)}' +
+    '.csrc-rep-pill.is-dead{border-color:var(--danger);color:var(--danger)}' +
+    '.csrc-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:4px}' +
     '.hidden{display:none!important}' +
     '@media (max-width:959px){' +
       'html,body{height:auto;overflow:auto}' +
@@ -639,6 +664,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '<div class="seg seg-full" role="group" data-i18n-aria="installTypeAria" aria-label="' + esc(tr('installTypeAria')) + '">' +
                     '<button type="button" data-install="nuvio" class="is-active" data-i18n="instNuvio">' + esc(tr('instNuvio')) + '</button>' +
                     '<button type="button" data-install="aio" data-i18n="instAio">' + esc(tr('instAio')) + '</button>' +
+                    '<button type="button" data-install="live" data-i18n="instLive">' + esc(tr('instLive')) + '</button>' +
                     '<button type="button" data-install="cs3" data-i18n="instCs3">' + esc(tr('instCs3')) + '</button>' +
                   '</div>' +
                   '<div class="preview-box">' +
@@ -674,7 +700,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '<span class="svc-ok" id="healthStateBadge">CHECKING</span>' +
                 '</div>' +
                 '<div class="panel-body" style="display:flex;flex-direction:column;gap:7px">' +
-                  '<div class="svc-row"><span>Nuvio Addons (Catalog+Stream)</span><span class="svc-port">/saved/manifest.json</span></div>' +
+                  '<div class="svc-row"><span>Nuvio Addons (All)</span><span class="svc-port">/saved/manifest.json</span></div>' +
+                  '<div class="svc-row"><span>Nuvio Addons (Live TV)</span><span class="svc-port">/saved/live/manifest.json</span></div>' +
                   '<div class="svc-row"><span>Nuvio Plugins (Stream)</span><span class="svc-port">/saved/nuvio-repo/manifest.json</span></div>' +
                   '<div class="svc-row"><span>Nuvio Badges</span><span class="svc-port">/badges.json</span></div>' +
                   '<div class="svc-row"><span>CloudStream (CS3)</span><span class="svc-port">/saved/cs3/repo.json</span></div>' +
@@ -721,6 +748,32 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</div>' +
             '<div class="panel-body"><div class="repo-groups" id="repoGroups"></div></div>' +
           '</section>' +
+          '<section class="panel" id="sec-custom-sources">' +
+            '<div class="panel-head">' +
+              '<div class="panel-title-wrap"><span class="panel-ico" aria-hidden="true"><svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5v11"/><path d="M3.5 9h11"/></svg></span><span class="panel-title" data-i18n="secCustomSources">' + esc(tr('secCustomSources')) + '</span></div>' +
+              '<div class="panel-actions"><button type="button" class="link-btn" id="customSrcRefreshBtn" data-i18n="refresh">' + esc(tr('refresh')) + '</button></div>' +
+            '</div>' +
+            '<div class="panel-body">' +
+              '<p class="lim-hint" style="margin:0 0 12px" data-i18n="customSrcSub">' + esc(tr('customSrcSub')) + '</p>' +
+              '<div class="csrc-grid">' +
+                '<div class="csrc-field"><label class="field-lbl" for="customM3uInp" data-i18n="customM3uLbl">' + esc(tr('customM3uLbl')) + '</label><textarea class="csrc-ta" id="customM3uInp" data-i18n-ph="customM3uPh" placeholder="' + esc(tr('customM3uPh')) + '"></textarea></div>' +
+                '<div class="csrc-field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><span class="field-lbl" data-i18n="customCs3LiveLbl">' + esc(tr('customCs3LiveLbl')) + '</span><div class="panel-actions"><span class="count" id="cs3LiveCount"></span><button type="button" class="link-btn" id="cs3LiveAllOn" data-i18n="allOn">' + esc(tr('allOn')) + '</button><button type="button" class="link-btn" id="cs3LiveAllOff" data-i18n="allOff">' + esc(tr('allOff')) + '</button></div></div><span class="lim-hint" data-i18n="customCs3LiveHint">' + esc(tr('customCs3LiveHint')) + '</span><input type="text" class="bl-inp" id="cs3LiveSearchInp" data-i18n-ph="customCs3SearchPh" placeholder="' + esc(tr('customCs3SearchPh')) + '" /><div class="csrc-chips" id="cs3LiveGrid"><span class="count is-plain" data-i18n="loading">' + esc(tr('loading')) + '</span></div></div>' +
+                '<details class="csrc-adv"><summary data-i18n="customAdvSummary">' + esc(tr('customAdvSummary')) + '</summary><div class="csrc-adv-body">' +
+                  '<div class="csrc-field"><label class="field-lbl" for="customCs3ReposInp" data-i18n="customCs3ReposLbl">' + esc(tr('customCs3ReposLbl')) + '</label><textarea class="csrc-ta is-tall" id="customCs3ReposInp" placeholder="https://raw.githubusercontent.com/.../repo.json"></textarea></div>' +
+                  '<div class="csrc-field"><label class="field-lbl" for="customNuvioReposInp" data-i18n="customNuvioReposLbl">' + esc(tr('customNuvioReposLbl')) + '</label><textarea class="csrc-ta" id="customNuvioReposInp" placeholder="https://raw.githubusercontent.com/.../manifest.json"></textarea></div>' +
+                '</div></details>' +
+                '<div class="csrc-health-bar">' +
+                  '<div class="csrc-health-info"><span class="field-lbl" data-i18n="liveHealthLbl">' + esc(tr('liveHealthLbl')) + '</span><span class="lim-hint" id="liveHealthBadge" data-i18n="liveHealthIdle">' + esc(tr('liveHealthIdle')) + '</span><div class="csrc-health-rep hidden" id="liveHealthReport"></div></div>' +
+                  '<div class="csrc-health-btns">' +
+                    '<button type="button" class="btn btn-flat" id="scanLiveHealthBtn" data-i18n="liveHealthScanBtn">' + esc(tr('liveHealthScanBtn')) + '</button>' +
+                    '<button type="button" class="btn btn-flat" id="pruneLiveHealthBtn" data-i18n="liveHealthPruneBtn">' + esc(tr('liveHealthPruneBtn')) + '</button>' +
+                    '<button type="button" class="link-btn" id="resetLiveHealthBtn" data-i18n="liveHealthResetBtn">' + esc(tr('liveHealthResetBtn')) + '</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="csrc-foot"><span class="status" id="customSrcStatus"></span><button type="button" class="btn btn-primary" id="saveCustomSrcBtn" data-i18n="saveCustomSrcBtn">' + esc(tr('saveCustomSrcBtn')) + '</button></div>' +
+              '</div>' +
+            '</div>' +
+          '</section>' +
         '</section>' +
         '<!-- 04 QUALS & LIMITS -->' +
         '<section class="view" data-view="quals">' +
@@ -757,6 +810,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                 '<div class="setting-block"><div class="lim-row"><div class="lim-info"><span class="lim-title" data-i18n="timeoutTitle">' + esc(tr('timeoutTitle')) + '</span><span class="lim-hint" data-i18n="timeoutHint">' + esc(tr('timeoutHint')) + '</span></div><div class="lim-ctrls"><div class="quick-chips" data-qgroup="timeoutSec"><button type="button" class="qchip" data-val="15">15s</button><button type="button" class="qchip" data-val="30">30s</button><button type="button" class="qchip" data-val="45">45s</button><button type="button" class="qchip" data-val="60">60s</button><button type="button" class="qchip" data-val="90">90s</button></div><div class="stepper"><button type="button" class="step-btn" data-step="-5" data-target="timeoutInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button><input type="number" min="10" max="90" class="num-inp" id="timeoutInp" value="' + esc(timeoutSec) + '" /><button type="button" class="step-btn" data-step="5" data-target="timeoutInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button></div></div></div><div class="divider"></div><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="hubSeqOn" ' + hubSeqOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="hubSeqTitle">' + esc(tr('hubSeqTitle')) + '</span></label><span class="lim-hint" data-i18n="hubSeqHint">' + esc(tr('hubSeqHint')) + '</span></div></div>' +
                 '<div class="setting-block"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="failoverOn" ' + failoverOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="failoverTitle">' + esc(tr('failoverTitle')) + '</span></label><span class="lim-hint" data-i18n="failoverHint">' + esc(tr('failoverHint')) + '</span></div><div class="lim-row" id="failoverBox"><div class="lim-info"><span class="lim-title" data-i18n="failoverToTitle">' + esc(tr('failoverToTitle')) + '</span><span class="lim-hint" data-i18n="failoverToHint">' + esc(tr('failoverToHint')) + '</span></div><div class="lim-ctrls"><div class="quick-chips" data-qgroup="failoverSec"><button type="button" class="qchip" data-val="10">10s</button><button type="button" class="qchip" data-val="15">15s</button><button type="button" class="qchip" data-val="20">20s</button><button type="button" class="qchip" data-val="30">30s</button><button type="button" class="qchip" data-val="45">45s</button></div><div class="stepper"><button type="button" class="step-btn" data-step="-5" data-target="failoverInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button><input type="number" min="5" max="45" class="num-inp" id="failoverInp" value="' + esc(failoverSec) + '" /><button type="button" class="step-btn" data-step="5" data-target="failoverInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button></div></div></div></div>' +
                 '<div class="setting-block"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="catalogsOn" ' + catalogsOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="catalogsTitle">' + esc(tr('catalogsTitle')) + '</span></label><span class="lim-hint" data-i18n="catalogsHint">' + esc(tr('catalogsHint')) + '</span></div><div class="lim-row" id="catalogsInfoBox"><div class="lim-info"><span class="lim-hint" data-i18n="catalogsListLbl">' + esc(tr('catalogsListLbl')) + '</span></div></div></div>' +
+                '<div class="setting-block"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveOn" ' + liveOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveTitle">' + esc(tr('liveTitle')) + '</span></label><span class="lim-hint" data-i18n="liveHint">' + esc(tr('liveHint')) + '</span></div><div id="liveFtaBox" style="display:flex;flex-direction:column;gap:8px;margin-top:8px"><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveFtaOn" ' + liveFtaOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveFtaTitle">' + esc(tr('liveFtaTitle')) + '</span></label><span class="lim-hint" data-i18n="liveFtaHint">' + esc(tr('liveFtaHint')) + '</span></div><div class="ctrl-row"><label class="switch-wrap"><input class="sr" type="checkbox" id="liveHideDeadOn" ' + liveHideDeadOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span><span data-i18n="liveHideDeadTitle">' + esc(tr('liveHideDeadTitle')) + '</span></label><span class="lim-hint" data-i18n="liveHideDeadHint">' + esc(tr('liveHideDeadHint')) + '</span></div></div></div>' +
               '</div>' +
             '</div>' +
           '</section>' +
@@ -913,6 +967,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const timeoutInp = document.getElementById("timeoutInp");' +
     'const catalogsOnEl = document.getElementById("catalogsOn");' +
     'const catalogsInfoBox = document.getElementById("catalogsInfoBox");' +
+    'const liveOnEl = document.getElementById("liveOn");' +
+    'const liveFtaBox = document.getElementById("liveFtaBox");' +
+    'const liveFtaOnEl = document.getElementById("liveFtaOn");' +
+    'const liveHideDeadOnEl = document.getElementById("liveHideDeadOn");' +
     'const qMapInputs = [...document.querySelectorAll("input[data-qmap]")];' +
     'function clamp(v, min, max) { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : min; }' +
     'function orderedLangs(ls, mode) {' +
@@ -1008,6 +1066,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (typeof filterLangCards === "function") filterLangCards();' +
     '  if (typeof renderUpdateBar === "function") renderUpdateBar();' +
     '  if (typeof syncHeroSelects === "function") syncHeroSelects();' +
+    '  if (typeof renderLiveHealthUi === "function" && lastLiveHealthData) renderLiveHealthUi(lastLiveHealthData);' +
     '}' +
     'function getSortString() {' +
     '  const activeSort = sortState.filter(x => x.on);' +
@@ -1037,16 +1096,17 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  failoverBox.classList.toggle("hidden", !failoverOnEl.checked);' +
     '  syncQuickChips("failoverSec", clamp(failoverInp.value, 5, 45));' +
     '  catalogsInfoBox.classList.toggle("hidden", !catalogsOnEl.checked);' +
+    '  if (liveFtaBox && liveOnEl) liveFtaBox.classList.toggle("hidden", !liveOnEl.checked);' +
     '  const ls = langOrder.length ? langOrder : ["tr", "en"];' +
     '  const navL = document.getElementById("navLangTag"); if (navL) navL.textContent = String(ls.length).padStart(2, "0");' +
     '  const navQ = document.getElementById("navQualTag"); if (navQ) navQ.textContent = String(qs.length).padStart(2, "0");' +
-    '  const navC = document.getElementById("navCatTag"); if (navC) navC.textContent = catalogsOnEl.checked ? "ON" : "OFF";' +
+    '  const navC = document.getElementById("navCatTag"); if (navC) navC.textContent = (catalogsOnEl.checked || (liveOnEl && liveOnEl.checked)) ? "ON" : "OFF";' +
     '  const sl = document.getElementById("statLangs"); if (sl) sl.textContent = ls.slice(0, 3).map(c => c.toUpperCase()).join("+") + (ls.length > 3 ? "+" : "");' +
     '  const sls = document.getElementById("statLangSub"); if (sls) sls.textContent = ls.length + " HUB";' +
-    '  const sc = document.getElementById("statCatalog"); if (sc) sc.textContent = catalogsOnEl.checked ? (ls.includes("tr") ? "10" : "8") : t("offLabel");' +
+    '  const sc = document.getElementById("statCatalog"); if (sc) sc.textContent = catalogsOnEl.checked ? ((ls.includes("tr") ? 10 : 8) + (liveOnEl && liveOnEl.checked ? 1 : 0)) : (liveOnEl && liveOnEl.checked ? "TV" : t("offLabel"));' +
     '  const sq = document.getElementById("statQuals"); if (sq) sq.textContent = qs[0] ? qs[0].toUpperCase() : "-";' +
     '  const sqs = document.getElementById("statQualSub"); if (sqs) sqs.textContent = qs.join(" · ");' +
-    '  const ds = document.getElementById("dockSummary"); if (ds) ds.textContent = ls.map(c => c.toUpperCase()).join("+") + " // " + qs.join(",").toUpperCase() + " // CAT:" + (catalogsOnEl.checked ? "ON" : "OFF") + " // FB:" + (failoverOnEl.checked ? "ON" : "OFF");' +
+    '  const ds = document.getElementById("dockSummary"); if (ds) ds.textContent = ls.map(c => c.toUpperCase()).join("+") + " // " + qs.join(",").toUpperCase() + " // CAT:" + (catalogsOnEl.checked ? "ON" : "OFF") + " // TV:" + (liveOnEl && liveOnEl.checked ? "ON" : "OFF") + " // FB:" + (failoverOnEl.checked ? "ON" : "OFF");' +
     '}' +
     'function renderSortList() {' +
     '  const ssort = getSortString();' +
@@ -1233,6 +1293,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    dispLangs.forEach(code => {' +
     '      const c = document.createElement("span"); c.className = "p-chip"; c.textContent = code.toUpperCase() + " Hub"; previewChips.appendChild(c);' +
     '    });' +
+    '  } else if (installMode === "live") {' +
+    '    if (navI) navI.textContent = "LIVE TV";' +
+    '    previewHint.textContent = t("previewLive");' +
+    '    const c = document.createElement("span"); c.className = "p-chip"; c.textContent = t("instLive") + " (" + dispLangs.map(x => x.toUpperCase()).join("+") + ")"; previewChips.appendChild(c);' +
+    '    const c2 = document.createElement("span"); c2.className = "p-chip"; c2.textContent = t("liveChipOn"); previewChips.appendChild(c2);' +
     '  } else if (installMode === "cs3") {' +
     '    if (navI) navI.textContent = "CS3";' +
     '    previewHint.textContent = t("previewCs3");' +
@@ -1256,6 +1321,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      installGuideList.appendChild(li);' +
     '    };' +
     '    if (installMode === "nuvio") { addStep(t("guideNuvio1")); addStep(t("guideNuvio2")); addStep(t("guideNuvio3"), ORIGIN + "/badges.json"); }' +
+    '    else if (installMode === "live") { addStep(t("guideLive1")); addStep(t("guideLive2")); }' +
     '    else if (installMode === "cs3") { addStep(t("guideCs31")); addStep(t("guideCs32")); }' +
     '    else { addStep(t("guideAio1")); addStep(t("guideAio2")); addStep(t("guideAio3")); }' +
     '  }' +
@@ -1284,6 +1350,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (hubSeqOnEl.checked) parts.push("hseq=1");' +
     '  if (fbOn) { parts.push("fb=1"); parts.push("fbto=" + fbVal); }' +
     '  parts.push("cat=" + (catalogsOnEl.checked ? "1" : "0"));' +
+    '  parts.push("live=" + ((liveOnEl && liveOnEl.checked) ? "1" : "0"));' +
+    '  parts.push("fta=" + ((liveFtaOnEl && liveFtaOnEl.checked) ? "1" : "0"));' +
+    '  parts.push("lh=" + ((liveHideDeadOnEl && liveHideDeadOnEl.checked) ? "1" : "0"));' +
     '  const activeRepoIds = new Set(dispLangs.flatMap(c => (REPOS_BY_LANG[c] || []).map(r => r.id)));' +
     '  const offList = [...disabledRepos].filter(id => activeRepoIds.has(id)).sort();' +
     '  if (offList.length) parts.push("off=" + offList.join(","));' +
@@ -1298,7 +1367,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, cat: catalogsOnEl.checked, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, cat: catalogsOnEl.checked, live: liveOnEl ? liveOnEl.checked : true, fta: liveFtaOnEl ? liveFtaOnEl.checked : true, lh: liveHideDeadOnEl ? liveHideDeadOnEl.checked : true, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -1308,7 +1377,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const isDirty = savedCfgSnapshot !== cfg;' +
     '  const sb = document.getElementById("saveBtn"); if (sb) sb.classList.toggle("is-dirty", isDirty);' +
     '  const dd = document.getElementById("dirtyDot"); if (dd) dd.classList.toggle("is-show", isDirty);' +
-    '  const url = linkMode === "saved" ? (installMode === "nuvio" ? (ORIGIN + "/saved/nuvio-repo/manifest.json") : (installMode === "cs3" ? (ORIGIN + "/saved/cs3/repo.json") : (ORIGIN + "/saved/manifest.json"))) : (installMode === "nuvio" ? (ORIGIN + "/c/" + encodeURIComponent(cfg) + "/nuvio-repo/manifest.json") : (installMode === "cs3" ? (ORIGIN + "/c/" + encodeURIComponent(cfg) + "/cs3/repo.json") : (ORIGIN + "/c/" + encodeURIComponent(cfg + "&mode=direct") + "/manifest.json")));' +
+    '  const url = linkMode === "saved" ? (installMode === "nuvio" ? (ORIGIN + "/saved/nuvio-repo/manifest.json") : (installMode === "live" ? (ORIGIN + "/saved/live/manifest.json") : (installMode === "cs3" ? (ORIGIN + "/saved/cs3/repo.json") : (ORIGIN + "/saved/manifest.json")))) : (installMode === "nuvio" ? (ORIGIN + "/c/" + encodeURIComponent(cfg) + "/nuvio-repo/manifest.json") : (installMode === "live" ? (ORIGIN + "/c/" + encodeURIComponent(cfg) + "/live/manifest.json") : (installMode === "cs3" ? (ORIGIN + "/c/" + encodeURIComponent(cfg) + "/cs3/repo.json") : (ORIGIN + "/c/" + encodeURIComponent(cfg + "&mode=direct") + "/manifest.json"))));' +
     '  out.textContent = url;' +
     '  sbtn.classList.toggle("hidden", installMode === "nuvio");' +
     '  const sbtnLbl = document.getElementById("stremioBtnLbl");' +
@@ -1339,6 +1408,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'hubSeqOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'failoverOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'catalogsOnEl.addEventListener("change", () => { renderPreview(); syncControlStates(); syncOutputUrl(true); });' +
+    'if (liveOnEl) liveOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
+    'if (liveFtaOnEl) liveFtaOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
+    'if (liveHideDeadOnEl) liveHideDeadOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'bindClampedNumber(failoverInp, 5, 45);' +
     'bindClampedNumber(timeoutInp, 10, 90);' +
     'document.querySelectorAll(".step-btn").forEach(btn => btn.addEventListener("click", () => {' +
@@ -1493,7 +1565,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const uiRaw = localStorage.getItem(UI_PREFS_KEY);' +
     '  const uiSrc = uiRaw ? JSON.parse(uiRaw) : JSON.parse(localStorage.getItem(STORAGE_KEY) || "null");' +
     '  if (uiSrc && typeof uiSrc === "object") {' +
-    '    if (uiSrc.installMode === "nuvio" || uiSrc.installMode === "aio" || uiSrc.installMode === "cs3") { installMode = uiSrc.installMode; document.querySelectorAll(".seg button[data-install]").forEach(x => x.classList.toggle("is-active", x.dataset.install === installMode)); }' +
+    '    if (uiSrc.installMode === "nuvio" || uiSrc.installMode === "aio" || uiSrc.installMode === "live" || uiSrc.installMode === "cs3") { installMode = uiSrc.installMode; document.querySelectorAll(".seg button[data-install]").forEach(x => x.classList.toggle("is-active", x.dataset.install === installMode)); }' +
     '    if (uiSrc.linkMode === "saved" || uiSrc.linkMode === "inline") { linkMode = uiSrc.linkMode; document.querySelectorAll(".seg button[data-linkmode]").forEach(x => x.classList.toggle("is-active", x.dataset.linkmode === linkMode)); }' +
     '    if (typeof uiSrc.uiLang === "string") uiLangPref = uiSrc.uiLang;' +
     '    if (typeof uiSrc.palette === "string" && PALETTES.some(p => p.id === uiSrc.palette)) palettePref = uiSrc.palette;' +
@@ -1515,6 +1587,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (typeof s.hseq === "boolean") hubSeqOnEl.checked = s.hseq;' +
     '      if (typeof s.fb === "boolean") failoverOnEl.checked = s.fb;' +
     '      if (typeof s.cat === "boolean") catalogsOnEl.checked = s.cat;' +
+    '      if (typeof s.live === "boolean" && liveOnEl) liveOnEl.checked = s.live;' +
+    '      if (typeof s.fta === "boolean" && liveFtaOnEl) liveFtaOnEl.checked = s.fta;' +
+    '      if (typeof s.lh === "boolean" && liveHideDeadOnEl) liveHideDeadOnEl.checked = s.lh;' +
     '      if (s.fbto !== undefined) failoverInp.value = clamp(s.fbto, 5, 45);' +
     '      if (s.to !== undefined) timeoutInp.value = clamp(s.to, 10, 90);' +
     '      if (Array.isArray(s.off)) disabledRepos = new Set(s.off);' +
@@ -1652,11 +1727,171 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const hb = document.getElementById("healthStateBadge"); if (hb) hb.textContent = "OFFLINE";' +
     '  }' +
     '}' +
+    'const customM3uInp = document.getElementById("customM3uInp");' +
+    'const customCs3ReposInp = document.getElementById("customCs3ReposInp");' +
+    'const customNuvioReposInp = document.getElementById("customNuvioReposInp");' +
+    'const cs3LiveGridEl = document.getElementById("cs3LiveGrid");' +
+    'const cs3LiveCountEl = document.getElementById("cs3LiveCount");' +
+    'const cs3LiveAllOnBtn = document.getElementById("cs3LiveAllOn");' +
+    'const cs3LiveAllOffBtn = document.getElementById("cs3LiveAllOff");' +
+    'const cs3LiveSearchInp = document.getElementById("cs3LiveSearchInp");' +
+    'const saveCustomSrcBtn = document.getElementById("saveCustomSrcBtn");' +
+    'const customSrcRefreshBtn = document.getElementById("customSrcRefreshBtn");' +
+    'const customSrcStatusEl = document.getElementById("customSrcStatus");' +
+    'const scanLiveHealthBtn = document.getElementById("scanLiveHealthBtn");' +
+    'const pruneLiveHealthBtn = document.getElementById("pruneLiveHealthBtn");' +
+    'const resetLiveHealthBtn = document.getElementById("resetLiveHealthBtn");' +
+    'const liveHealthBadgeEl = document.getElementById("liveHealthBadge");' +
+    'const liveHealthReportEl = document.getElementById("liveHealthReport");' +
+    'let liveHealthPollTimer = null;' +
+    'let lastLiveHealthData = null;' +
+    'let cs3LiveSelectedSet = new Set();' +
+    'let lastCs3LiveAvail = [];' +
+    'function getFilteredCs3Live() {' +
+    '  const q = cs3LiveSearchInp ? cs3LiveSearchInp.value.trim().toLowerCase() : "";' +
+    '  if (!q) return lastCs3LiveAvail;' +
+    '  return lastCs3LiveAvail.filter(p => (String(p.name || "") + " " + String(p.repoLabel || "") + " " + String(p.lang || "")).toLowerCase().includes(q));' +
+    '}' +
+    'function renderCs3LiveGrid(avail) {' +
+    '  if (avail !== undefined) lastCs3LiveAvail = Array.isArray(avail) ? avail : [];' +
+    '  if (cs3LiveCountEl) cs3LiveCountEl.textContent = cs3LiveSelectedSet.size + " / " + lastCs3LiveAvail.length;' +
+    '  if (!cs3LiveGridEl) return;' +
+    '  cs3LiveGridEl.innerHTML = "";' +
+    '  const list = getFilteredCs3Live();' +
+    '  if (!lastCs3LiveAvail.length) {' +
+    '    const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("customCs3LiveEmpty"); cs3LiveGridEl.appendChild(sp);' +
+    '    return;' +
+    '  }' +
+    '  if (!list.length) {' +
+    '    const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("srcEmpty"); cs3LiveGridEl.appendChild(sp);' +
+    '    return;' +
+    '  }' +
+    '  list.forEach(p => {' +
+    '    const on = cs3LiveSelectedSet.has(p.name);' +
+    '    const hs = p.health && p.health.status;' +
+    '    const hCls = hs === "ok" ? " is-ok" : ((hs === "dead" || hs === "empty") ? " is-dead" : "");' +
+    '    const hMark = hs === "ok" ? "✓ " : ((hs === "dead" || hs === "empty") ? "✕ " : "");' +
+    '    const btn = document.createElement("button"); btn.type = "button"; btn.className = "cs3-live-chip" + (on ? " is-on" : "") + hCls;' +
+    '    const sub = [p.lang ? p.lang.toUpperCase() : "", p.repoLabel ? p.repoLabel.split("/").pop() : ""].filter(Boolean).join(" · ");' +
+    '    btn.textContent = hMark + p.name + (sub ? (" · " + sub) : "");' +
+    '    if (p.repoLabel || hs) btn.title = [p.repoLabel || "", hs ? ("Durum: " + hs + " (" + (p.health.items || 0) + " icerik)") : ""].filter(Boolean).join(" | ");' +
+    '    btn.addEventListener("click", () => { if (cs3LiveSelectedSet.has(p.name)) cs3LiveSelectedSet.delete(p.name); else cs3LiveSelectedSet.add(p.name); renderCs3LiveGrid(); });' +
+    '    cs3LiveGridEl.appendChild(btn);' +
+    '  });' +
+    '}' +
+    'if (cs3LiveSearchInp) cs3LiveSearchInp.addEventListener("input", () => renderCs3LiveGrid());' +
+    'if (cs3LiveAllOnBtn) cs3LiveAllOnBtn.addEventListener("click", () => { getFilteredCs3Live().forEach(p => cs3LiveSelectedSet.add(p.name)); renderCs3LiveGrid(); });' +
+    'if (cs3LiveAllOffBtn) cs3LiveAllOffBtn.addEventListener("click", () => { getFilteredCs3Live().forEach(p => cs3LiveSelectedSet.delete(p.name)); renderCs3LiveGrid(); });' +
+    'function renderLiveHealthUi(j) {' +
+    '  if (!j) return;' +
+    '  lastLiveHealthData = j;' +
+    '  const sc = j.scan || {}; const st = j.stats || {};' +
+    '  if (scanLiveHealthBtn) { scanLiveHealthBtn.disabled = Boolean(sc.running); scanLiveHealthBtn.textContent = sc.running ? t("liveHealthScanningBtn") : t("liveHealthScanBtn"); }' +
+    '  if (liveHealthBadgeEl) {' +
+    '    if (sc.running) liveHealthBadgeEl.textContent = tf("liveHealthScanning", { done: sc.done || 0, total: sc.total || 0, ok: (sc.okUrls || 0) + (sc.okCs3 || 0), dead: (sc.deadUrls || 0) + (sc.deadCs3 || 0) });' +
+    '    else if (st.totalUrls || st.cs3Ok || st.cs3Dead) liveHealthBadgeEl.textContent = tf("liveHealthDone", { ok: st.okUrls || 0, dead: st.deadUrls || 0, cs3Ok: st.cs3Ok || 0, cs3Dead: st.cs3Dead || 0 });' +
+    '    else liveHealthBadgeEl.textContent = t("liveHealthIdle");' +
+    '  }' +
+    '  if (liveHealthReportEl) {' +
+    '    const srcs = Array.isArray(j.sources) ? j.sources : [];' +
+    '    liveHealthReportEl.innerHTML = "";' +
+    '    liveHealthReportEl.classList.toggle("hidden", !srcs.length);' +
+    '    srcs.forEach(s => {' +
+    '      const pill = document.createElement("span");' +
+    '      const ok = s.status === "ok";' +
+    '      pill.className = "csrc-rep-pill " + (ok ? "is-ok" : "is-dead");' +
+    '      const cnt = s.testedItems ? (s.okItems + "/" + s.testedItems) : (s.items + "");' +
+    '      pill.textContent = (ok ? "✓ " : "✕ ") + s.name + " (" + cnt + ")";' +
+    '      liveHealthReportEl.appendChild(pill);' +
+    '    });' +
+    '  }' +
+    '  if (j.cs3 && lastCs3LiveAvail.length) {' +
+    '    lastCs3LiveAvail = lastCs3LiveAvail.map(p => ({ ...p, health: j.cs3[p.name] || null }));' +
+    '    renderCs3LiveGrid();' +
+    '  }' +
+    '}' +
+    'async function loadLiveHealthUi() {' +
+    '  try {' +
+    '    const r = await fetch(ORIGIN + "/api/live-health", { cache: "no-store" });' +
+    '    if (!r.ok) return;' +
+    '    const j = await r.json();' +
+    '    renderLiveHealthUi(j);' +
+    '    clearTimeout(liveHealthPollTimer);' +
+    '    if (j.scan && j.scan.running) liveHealthPollTimer = setTimeout(loadLiveHealthUi, 1200);' +
+    '  } catch {}' +
+    '}' +
+    'if (scanLiveHealthBtn) scanLiveHealthBtn.addEventListener("click", async () => {' +
+    '  scanLiveHealthBtn.disabled = true;' +
+    '  try {' +
+    '    const r = await fetch(ORIGIN + "/api/live-health/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });' +
+    '    if (!r.ok) throw new Error();' +
+    '    const j = await r.json();' +
+    '    renderLiveHealthUi(j);' +
+    '    clearTimeout(liveHealthPollTimer);' +
+    '    liveHealthPollTimer = setTimeout(loadLiveHealthUi, 1000);' +
+    '  } catch { scanLiveHealthBtn.disabled = false; if (customSrcStatusEl) { customSrcStatusEl.textContent = t("liveHealthErr"); customSrcStatusEl.style.color = "var(--danger)"; } }' +
+    '});' +
+    'if (pruneLiveHealthBtn) pruneLiveHealthBtn.addEventListener("click", async () => {' +
+    '  pruneLiveHealthBtn.disabled = true;' +
+    '  try {' +
+    '    const r = await fetch(ORIGIN + "/api/live-health/prune", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });' +
+    '    if (!r.ok) throw new Error();' +
+    '    const j = await r.json();' +
+    '    await loadCustomSourcesUi();' +
+    '    renderLiveHealthUi(j);' +
+    '    const remC = (j.removedCs3 || []).length; const remM = (j.removedM3u || []).length;' +
+    '    if (customSrcStatusEl) { customSrcStatusEl.textContent = (remC || remM) ? tf("liveHealthPruned", { cs3: remC, m3u: remM, hidden: j.hiddenChannels || 0 }) : tf("liveHealthNothingPruned", { hidden: j.hiddenChannels || 0 }); customSrcStatusEl.style.color = "var(--ok)"; }' +
+    '  } catch { if (customSrcStatusEl) { customSrcStatusEl.textContent = t("liveHealthErr"); customSrcStatusEl.style.color = "var(--danger)"; } } finally { pruneLiveHealthBtn.disabled = false; }' +
+    '});' +
+    'if (resetLiveHealthBtn) resetLiveHealthBtn.addEventListener("click", async () => {' +
+    '  try {' +
+    '    const r = await fetch(ORIGIN + "/api/live-health/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });' +
+    '    if (!r.ok) throw new Error();' +
+    '    const j = await r.json();' +
+    '    await loadCustomSourcesUi();' +
+    '    renderLiveHealthUi(j);' +
+    '  } catch {}' +
+    '});' +
+    'async function loadCustomSourcesUi() {' +
+    '  try {' +
+    '    const r = await fetch(ORIGIN + "/api/custom-sources", { cache: "no-store" });' +
+    '    if (!r.ok) throw new Error();' +
+    '    const j = await r.json();' +
+    '    if (customM3uInp) customM3uInp.value = (j.m3uUrls || []).join("\\n");' +
+    '    if (customCs3ReposInp) customCs3ReposInp.value = j.cs3ReposText || "";' +
+    '    if (customNuvioReposInp) customNuvioReposInp.value = (j.extraNuvioRepos || []).join("\\n");' +
+    '    cs3LiveSelectedSet = new Set(j.cs3LiveSelected || []);' +
+    '    renderCs3LiveGrid(j.cs3LiveAvailable || []);' +
+    '  } catch { renderCs3LiveGrid([]); }' +
+    '}' +
+    'if (customSrcRefreshBtn) customSrcRefreshBtn.addEventListener("click", loadCustomSourcesUi);' +
+    'if (saveCustomSrcBtn) saveCustomSrcBtn.addEventListener("click", async () => {' +
+    '  saveCustomSrcBtn.disabled = true;' +
+    '  try {' +
+    '    const payload = {' +
+    '      m3uUrls: customM3uInp ? customM3uInp.value : "",' +
+    '      cs3LiveSelected: [...cs3LiveSelectedSet],' +
+    '      cs3ReposText: customCs3ReposInp ? customCs3ReposInp.value : "",' +
+    '      extraNuvioRepos: customNuvioReposInp ? customNuvioReposInp.value : "",' +
+    '    };' +
+    '    const r = await fetch(ORIGIN + "/api/custom-sources", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });' +
+    '    if (!r.ok) throw new Error("HTTP " + r.status);' +
+    '    const j = await r.json();' +
+    '    if (customM3uInp) customM3uInp.value = (j.m3uUrls || []).join("\\n");' +
+    '    if (customCs3ReposInp) customCs3ReposInp.value = j.cs3ReposText || "";' +
+    '    if (customNuvioReposInp) customNuvioReposInp.value = (j.extraNuvioRepos || []).join("\\n");' +
+    '    cs3LiveSelectedSet = new Set(j.cs3LiveSelected || []);' +
+    '    renderCs3LiveGrid(j.cs3LiveAvailable || []);' +
+    '    if (customSrcStatusEl) { customSrcStatusEl.textContent = t("customSrcSaved"); customSrcStatusEl.style.color = "var(--ok)"; }' +
+    '    if (j.cs3SyncTriggered) setTimeout(loadCustomSourcesUi, 4000);' +
+    '  } catch { if (customSrcStatusEl) { customSrcStatusEl.textContent = t("customSrcSaveErr"); customSrcStatusEl.style.color = "var(--danger)"; } } finally { saveCustomSrcBtn.disabled = false; }' +
+    '});' +
     'applyPalette(palettePref);' +
     'applyUiLang(uiLangPref, false);' +
     'syncHeroSelects();' +
     'renderAll(false);' +
     'loadBlacklistUi();' +
+    'loadCustomSourcesUi().then(loadLiveHealthUi);' +
     'pollHealthBadge();' +
     'setInterval(pollHealthBadge, 15000);' +
     '(async () => {' +
