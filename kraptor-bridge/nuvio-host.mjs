@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 6 * 1024 * 1024;
+const IS_TERMUX = Boolean(process.env.IS_TERMUX === "1" || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes("com.termux")));
 
 function privateIp(ip) {
 	if (net.isIPv4(ip)) {
@@ -31,7 +32,7 @@ async function assertPublic(host) {
 	if (!answers.length || answers.some((a) => privateIp(a.address))) throw new Error("blocked private address");
 }
 
-async function nodeFetch(p, ua) {
+async function nodeFetch(p, ua, ctx) {
 	let url = new URL(String(p.url));
 	if (!/^https?:$/.test(url.protocol)) throw new Error("unsupported scheme");
 	const method = (p.method || "GET").toUpperCase();
@@ -43,35 +44,49 @@ async function nodeFetch(p, ua) {
 	else if (p.bodyKind === "base64" && p.bodyBase64) body = Buffer.from(String(p.bodyBase64), "base64");
 	let curMethod = method, curBody = body;
 	for (let hop = 0; hop < 8; hop++) {
+		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		await assertPublic(url.hostname);
-		const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 25000);
-		let res;
-		try { res = await fetch(url, { method: curMethod, headers, body: curBody, redirect: "manual", signal: ctrl.signal }); }
-		finally { clearTimeout(t); }
-		if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
-			url = new URL(res.headers.get("location"), url);
-			if (!/^https?:$/.test(url.protocol)) throw new Error("bad redirect");
-			if (res.status === 303 || ((res.status === 301 || res.status === 302) && curMethod === "POST")) { curMethod = "GET"; curBody = undefined; }
-			continue;
+		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+		const ctrl = new AbortController();
+		ctx?.activeFetches?.add(ctrl);
+		const t = setTimeout(() => ctrl.abort(), 25000);
+		const fetchSig = ctx?.signal ? AbortSignal.any([ctrl.signal, ctx.signal]) : ctrl.signal;
+		try {
+			const res = await fetch(url, { method: curMethod, headers, body: curBody, redirect: "manual", signal: fetchSig });
+			if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
+				try { await res.body?.cancel(); } catch {}
+				url = new URL(res.headers.get("location"), url);
+				if (!/^https?:$/.test(url.protocol)) throw new Error("bad redirect");
+				if (res.status === 303 || ((res.status === 301 || res.status === 302) && curMethod === "POST")) { curMethod = "GET"; curBody = undefined; }
+				continue;
+			}
+			let buf = Buffer.from(await res.arrayBuffer());
+			if (buf.length > MAX_BODY) buf = buf.subarray(0, MAX_BODY);
+			const h = {}; res.headers.forEach((v, k) => { h[k.toLowerCase()] = v; });
+			return { returnValue: true, ok: res.status >= 200 && res.status < 300, status: res.status, statusText: res.statusText || "", url: url.toString(), headers: h, body: buf.toString("utf8"), bodyBase64: buf.toString("base64") };
+		} finally {
+			clearTimeout(t);
+			ctx?.activeFetches?.delete(ctrl);
 		}
-		let buf = Buffer.from(await res.arrayBuffer());
-		if (buf.length > MAX_BODY) buf = buf.subarray(0, MAX_BODY);
-		const h = {}; res.headers.forEach((v, k) => { h[k.toLowerCase()] = v; });
-		return { returnValue: true, ok: res.status >= 200 && res.status < 300, status: res.status, statusText: res.statusText || "", url: url.toString(), headers: h, body: buf.toString("utf8"), bodyBase64: buf.toString("base64") };
 	}
 	throw new Error("too many redirects");
 }
 
 let counter = 0;
-export async function hostFetch(p, ua) {
+export async function hostFetch(p, ua, ctx) {
+	if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 	try {
-		const r = await nodeFetch(p, ua);
+		const r = await nodeFetch(p, ua, ctx);
 		const blocked = (r.status === 403 || r.status === 429 || r.status === 503 || r.status === 521 || r.status === 522) && (/cloudflare/i.test(r.headers.server || "") || /just a moment|cf-chl|attention required/i.test(r.body.slice(0, 2000)));
 		if (!blocked) return r;
-	} catch (e) { if (/blocked private/.test(String(e.message))) throw e; }
-	return curlFetch(p, ua);
+	} catch (e) {
+		if (ctx?.signal?.aborted || ctx?.isDone?.() || String(e?.message || "") === "aborted") throw new Error("aborted");
+		if (/blocked private/.test(String(e.message))) throw e;
+	}
+	if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+	return curlFetch(p, ua, ctx);
 }
-async function curlFetch(p, ua) {
+async function curlFetch(p, ua, ctx) {
 	let curUrl = new URL(String(p.url));
 	let curMethod = String(p.method || "GET").toUpperCase();
 	if (!/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(curMethod)) curMethod = "GET";
@@ -79,8 +94,10 @@ async function curlFetch(p, ua) {
 	if (p.bodyKind === "text" && p.body) curInput = Buffer.from(String(p.body), "utf8");
 	else if (p.bodyKind === "base64" && p.bodyBase64) curInput = Buffer.from(String(p.bodyBase64), "base64");
 	for (let hop = 0; hop < 8; hop++) {
+		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		if (!/^https?:$/.test(curUrl.protocol)) throw new Error("unsupported scheme");
 		await assertPublic(curUrl.hostname);
+		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		const id = process.pid + "-" + Date.now() + "-" + ++counter;
 		const hdr = path.join(os.tmpdir(), "nvh-" + id + ".hdr"), out = path.join(os.tmpdir(), "nvh-" + id + ".bin");
 		const args = ["-s", "-m", "30", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-X", curMethod, "-D", hdr, "-o", out, "--max-filesize", String(MAX_BODY), "-w", "%{http_code}|%{redirect_url}"];
@@ -98,7 +115,24 @@ async function curlFetch(p, ua) {
 		let wout = "", body = Buffer.alloc(0), headersText = "";
 		try {
 			wout = await new Promise((resolve, reject) => {
-				const cp = execFile(process.platform === "win32" ? "curl.exe" : "curl", args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => (stdout ? resolve(stdout) : reject(err || new Error("curl failed"))));
+				if (ctx?.signal?.aborted || ctx?.isDone?.()) return reject(new Error("aborted"));
+				let settled = false;
+				const cp = execFile(process.platform === "win32" ? "curl.exe" : "curl", args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => {
+					ctx?.activeProcs?.delete(cp);
+					if (settled) return;
+					settled = true;
+					if (ctx?.signal?.aborted || ctx?.isDone?.()) return reject(new Error("aborted"));
+					return stdout ? resolve(stdout) : reject(err || new Error("curl failed"));
+				});
+				ctx?.activeProcs?.add(cp);
+				cp.once("exit", () => ctx?.activeProcs?.delete(cp));
+				cp.once("close", () => ctx?.activeProcs?.delete(cp));
+				if (ctx?.signal?.aborted || ctx?.isDone?.()) {
+					ctx?.activeProcs?.delete(cp);
+					try { cp.kill("SIGKILL"); } catch {}
+					if (!settled) { settled = true; reject(new Error("aborted")); }
+					return;
+				}
 				if (curInput) { cp.stdin.write(curInput); } cp.stdin.end();
 			});
 			try { body = fs.readFileSync(out); } catch {}
@@ -129,16 +163,40 @@ const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 const TIMER_SHIM = "(function(){ var g = globalThis; if (typeof g.setTimeout === 'undefined') { g.setTimeout = function(fn, ms){ if (typeof fn === 'function' && (ms || 0) <= 60) { Promise.resolve().then(function(){ try { fn(); } catch (e) {} }); } return 0; }; g.clearTimeout = function(){}; g.setInterval = function(){ return 0; }; g.clearInterval = function(){}; } if (typeof g.queueMicrotask === 'undefined') g.queueMicrotask = function(fn){ Promise.resolve().then(fn); }; })();\n";
 
-export function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000 }) {
+export function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000, signal }) {
+	if (signal?.aborted) return Promise.reject(Object.assign(new Error("aborted"), { logs: [] }));
 	return new Promise((resolve, reject) => {
 		code = TIMER_SHIM + code;
-		const w = new Worker(path.join(dir, "nvwrk.mjs"), { resourceLimits: { maxOldGenerationSizeMb: 256 } });
+		const resourceLimits = IS_TERMUX
+			? { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 32 }
+			: { maxOldGenerationSizeMb: 256 };
+		const w = new Worker(path.join(dir, "nvwrk.mjs"), { resourceLimits });
 		const logs = [];
+		const activeFetches = new Set();
+		const activeProcs = new Set();
 		let done = false;
-		const finish = (err, val) => { if (done) return; done = true; clearTimeout(t); w.terminate().catch(() => {}); err ? reject(Object.assign(err, { logs })) : resolve({ results: val, logs }); };
-		const t = setTimeout(() => finish(new Error("timeout")), timeoutMs);
+		const fetchCtx = { signal, activeFetches, activeProcs, isDone: () => done };
+		let t = null;
+		const onAbort = () => finish(new Error("aborted"));
+		const cleanup = () => {
+			if (t) { clearTimeout(t); t = null; }
+			if (signal) { try { signal.removeEventListener("abort", onAbort); } catch {} }
+			for (const ctrl of activeFetches) { try { ctrl.abort(); } catch {} }
+			activeFetches.clear();
+			for (const cp of activeProcs) { try { cp.kill("SIGKILL"); } catch {} }
+			activeProcs.clear();
+			w.terminate().catch(() => {});
+		};
+		const finish = (err, val) => { if (done) return; done = true; cleanup(); err ? reject(Object.assign(err, { logs })) : resolve({ results: val, logs }); };
+		if (signal) {
+			if (signal.aborted) { finish(new Error("aborted")); return; }
+			signal.addEventListener("abort", onAbort, { once: true });
+		}
+		t = setTimeout(() => finish(new Error("timeout")), timeoutMs);
 		w.on("error", (e) => finish(e));
+		w.on("exit", (exitCode) => { if (!done) finish(new Error("worker exited (" + exitCode + ")")); });
 		w.on("message", async (m) => {
+			if (done) return;
 			if (m.type === "ready") {
 				w.postMessage({ type: "execute", executionId: "x" + Date.now(), code, filename, scraperId, settings, profileId: "", repositoryId: "", tmdbApiKey,
 					args: { tmdbId: String(args.tmdbId), mediaType: args.mediaType, season: args.season ?? null, episode: args.episode ?? null },
@@ -146,7 +204,7 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 					timeoutMs, deadline: Date.now() + timeoutMs });
 			} else if (m.type === "fetch") {
 				const rid = m.requestId;
-				try { const payload = await hostFetch(m.payload || {}, DEFAULT_UA); if (!done) w.postMessage({ type: "fetchResult", requestId: rid, payload }); }
+				try { const payload = await hostFetch(m.payload || {}, DEFAULT_UA, fetchCtx); if (!done) w.postMessage({ type: "fetchResult", requestId: rid, payload }); }
 				catch (e) { if (!done) w.postMessage({ type: "fetchResult", requestId: rid, error: String(e.message || e) }); }
 			} else if (m.type === "pluginLog") { logs.push(String(m.message || "").slice(0, 1800)); }
 			else if (m.type === "result") finish(null, Array.isArray(m.results) ? m.results : []);

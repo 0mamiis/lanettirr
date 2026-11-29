@@ -44,13 +44,18 @@ export HUB_HOST="127.0.0.1"
 export UNIFIED_PORT="$HUB_PORT"
 IS_TERMUX=0
 if [ -n "${PREFIX:-}" ] && printf '%s' "$PREFIX" | grep -q "com.termux"; then IS_TERMUX=1; fi
+export IS_TERMUX
 if [ "$IS_TERMUX" -eq 1 ]; then
-  export NU_CONC="${NU_CONC:-6}"
-  export EGRESS_CACHE_MB="${EGRESS_CACHE_MB:-24}"
-  export EGRESS_PREFETCH="${EGRESS_PREFETCH:-1}"
-  export MEGA_FFPROBE_CONC="${MEGA_FFPROBE_CONC:-2}"
-  export CS_HOST_XMX="${CS_HOST_XMX:-256m}"
-  export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=256}"
+  export NU_CONC="${NU_CONC:-4}"
+  export BB_CONC="${BB_CONC:-4}"
+  export BB_THREADS="${BB_THREADS:-4}"
+  export BB_HTTP_THREADS="${BB_HTTP_THREADS:-6}"
+  export MEGA_PROV_CONC="${MEGA_PROV_CONC:-12}"
+  export MEGA_HTTP_CONC="${MEGA_HTTP_CONC:-14}"
+  export MEGA_FFPROBE_CONC="${MEGA_FFPROBE_CONC:-1}"
+  export EGRESS_CACHE_MB="${EGRESS_CACHE_MB:-20}"
+  export EGRESS_PREFETCH="${EGRESS_PREFETCH:-0}"
+  export CS_HOST_XMX="${CS_HOST_XMX:-192m}"
 else
   export NU_CONC="${NU_CONC:-12}"
   export EGRESS_CACHE_MB="${EGRESS_CACHE_MB:-64}"
@@ -95,18 +100,76 @@ wait_port() {
   return 1
 }
 
+svc_node_options() {
+  local name="$1"
+  if [ -n "${NODE_OPTIONS:-}" ]; then
+    printf '%s' "$NODE_OPTIONS"
+    return 0
+  fi
+  if [ "$IS_TERMUX" -ne 1 ]; then
+    return 0
+  fi
+  case "$name" in
+    egress) printf '%s' "${EGRESS_NODE_OPTIONS:---max-old-space-size=96}" ;;
+    kraptor-bridge) printf '%s' "${KRAPTOR_NODE_OPTIONS:---max-old-space-size=128}" ;;
+    trhub) printf '%s' "${TRHUB_NODE_OPTIONS:---max-old-space-size=192}" ;;
+    mega-bridge) printf '%s' "${MEGA_NODE_OPTIONS:---max-old-space-size=320}" ;;
+  esac
+}
+
+svc_proc_pattern() {
+  case "$1" in
+    cs-host) printf '%s' 'cs-app\.jar.*Host|cs-host/run-host\.sh' ;;
+    egress) printf '%s' 'egress/egress\.mjs' ;;
+    kraptor-bridge) printf '%s' 'kraptor-bridge/server\.mjs' ;;
+    trhub) printf '%s' 'trhub/hub\.mjs' ;;
+    mega-bridge) printf '%s' 'mega-bridge/index\.js' ;;
+    *) printf '%s' '' ;;
+  esac
+}
+
+svc_owned_running() {
+  local name="$1" pat="" uid="" rc=0
+  pat="$(svc_proc_pattern "$name")"
+  [ -n "$pat" ] || return 0
+  command -v pgrep >/dev/null 2>&1 || return 0
+  uid="$(id -u 2>/dev/null || true)"
+  if [ -n "$uid" ]; then
+    pgrep -u "$uid" -f "$pat" >/dev/null 2>&1 || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      return 0
+    elif [ "$rc" -eq 1 ]; then
+      return 1
+    fi
+  fi
+  pgrep -f "$pat" >/dev/null 2>&1
+}
+
 start_svc() {
   local name="$1" port="$2" workdir="$3"
   shift 3
   if [ "$port" -gt 0 ] && port_open "$port"; then
-    echo "[SKIP] $name already listening on port $port"
+    if ! svc_owned_running "$name"; then
+      echo "[WARN] $name port $port is occupied by an old/other-UID process (for example from a previously uninstalled Termux). Reboot the phone once and run lanettirr-start again."
+    else
+      echo "[SKIP] $name already listening on port $port"
+    fi
     return 0
   fi
   if [ -f "$PID_FILE" ]; then
     grep -v "^$name " "$PID_FILE" > "$PID_FILE.tmp" 2>/dev/null || true
     mv -f "$PID_FILE.tmp" "$PID_FILE"
   fi
-  (cd "$workdir" && nohup "$@" >"$LOG_DIR/$name.out.log" 2>"$LOG_DIR/$name.err.log" </dev/null & echo "$name $!" >> "$PID_FILE")
+  local svc_nopts=""
+  svc_nopts="$(svc_node_options "$name")"
+  (
+    cd "$workdir"
+    if [ -n "$svc_nopts" ]; then
+      export NODE_OPTIONS="$svc_nopts"
+    fi
+    nohup "$@" >"$LOG_DIR/$name.out.log" 2>"$LOG_DIR/$name.err.log" </dev/null &
+    echo "$name $!" >> "$PID_FILE"
+  )
   echo "[START] $name (port $port)"
 }
 

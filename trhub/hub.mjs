@@ -12,7 +12,8 @@ import * as bb from '../kraptor-bridge/bigbull.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.HUB_PORT || 7100);
 const HOST = process.env.HUB_HOST || '127.0.0.1';
-const NU_CONC = Number(process.env.NU_CONC || 0); let nuActive = 0; const nuQ = [];
+const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
+const NU_CONC = Number(process.env.NU_CONC || (IS_TERMUX ? 4 : 0)); let nuActive = 0; const nuQ = [];
 const limitRun = (fn) => NU_CONC <= 0 ? fn() : new Promise((res, rej) => { const go = () => { nuActive++; fn().then(res, rej).finally(() => { nuActive--; const n = nuQ.shift(); if (n) n(); }); }; if (nuActive < NU_CONC) go(); else nuQ.push(go); });
 const BRIDGE_ORIGIN = process.env.BRIDGE_ORIGIN || 'http://127.0.0.1:7000';
 const SETTINGS = path.join(HERE, 'settings.json');
@@ -132,35 +133,59 @@ function makeHiddenMatcher(st) {
   return { plain, scoped, isScopedHidden, isHidden };
 }
 
-async function csStreams(type, m, season, episode, st, sink) {
+async function csStreams(type, m, season, episode, st, sink, runOpts = null) {
+  if (runOpts?.signal?.aborted) return;
   const { isHidden } = makeHiddenMatcher(st);
-  const all = await bb.providers().catch(() => []);
+  const all = await bb.providers(runOpts ? { deadlineAt: runOpts.deadlineAt, signal: runOpts.signal } : undefined).catch(() => []);
+  if (runOpts?.signal?.aborted) return;
   const only = all.filter((p) => !isHidden({ name: p.name, kind: 'cs3' })).map((p) => p.name);
   if (!only.length) return;
   const tmp = [];
   tmp.push = (...a) => { for (const s of a) sink.push({ provider: providerOf(s), kind: 'cs3', s }); return a.length; };   // gelenler hemen listeye girer
-  await bb.get({ type, titles: [...new Set([m.tr, m.name].filter(Boolean))], year: m.year, season, episode, out: tmp, pxUrl: pxExtra, log, only });
+  await bb.get({ type, titles: [...new Set([m.tr, m.name].filter(Boolean))], year: m.year, season, episode, out: tmp, pxUrl: pxExtra, log, only, deadlineAt: runOpts?.deadlineAt, signal: runOpts?.signal });
 }
 const providerOf = (s) => { const parts = String(s.name || '').split(' · '); return parts[parts.length - 1]; };
 
 const PROV_FILE = 'provstat.json';
 const provStat = new Map((() => { try { return Object.entries(JSON.parse(fs.readFileSync(PROV_FILE, 'utf8'))); } catch { return []; } })());
-const provSave = () => { try { fs.writeFileSync(PROV_FILE, JSON.stringify(Object.fromEntries(provStat))); } catch {} };
+let provSaveTimer = null;
+const provSave = () => {
+  if (provSaveTimer) return;
+  provSaveTimer = setTimeout(() => {
+    provSaveTimer = null;
+    try { fs.writeFileSync(PROV_FILE, JSON.stringify(Object.fromEntries(provStat))); } catch {}
+  }, 2000);
+  provSaveTimer.unref?.();
+};
 const provSkip = (n) => { const x = provStat.get(n); if (!x) return false; if (x.until > Date.now()) return true; return (x.runs || 0) >= 6 && !(x.hits) && Date.now() - (x.last0 || 0) < 24 * 3600e3; };   // 6 farkli bolumde hic kaynak getirmeyen: 1 gun atla
 const provScore = (n) => { const x = provStat.get(n) || {}; return (x.hits || 0) / Math.max(1, x.runs || 0) * 100 - Math.min(30, (x.ms || 0) / 1000); };
 const provHit = (n, cnt, ms) => { const x = provStat.get(n) || { fail: 0, until: 0 }; x.runs = Math.min(50, (x.runs || 0) + 1); if (cnt > 0) x.hits = Math.min(50, (x.hits || 0) + 1); else x.last0 = Date.now(); x.ms = Math.round(((x.ms || ms) * 3 + ms) / 4); provStat.set(n, x); provSave(); };
 const provMark = (n, ok) => { const x = provStat.get(n) || { fail: 0, until: 0 }; if (ok) { x.fail = 0; x.until = 0; } else if (++x.fail >= 3 && !x.hits) { x.until = Date.now() + 2 * 3600e3; log('saglayici 2 saat atlaniyor', n); } provStat.set(n, x); provSave(); };
-async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone) {
+async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, runOpts = null) {
+  const signal = runOpts?.signal;
+  const deadlineAt = runOpts?.deadlineAt;
+  if (signal?.aborted) return;
   const { isHidden } = makeHiddenMatcher(st);
   const list = nuvioScrapers(st).filter((s) => !isHidden(s) && !provSkip(s.name) && (!s.types.length || s.types.some((t) => (type === 'series' ? /tv|series|anime/i : /movie/i).test(t))));
   if (!list.length || !m.tmdbId) return;
   const args = type === 'series' ? { tmdbId: String(m.tmdbId), mediaType: 'tv', season, episode } : { tmdbId: String(m.tmdbId), mediaType: 'movie' };
   list.sort((a, b) => provScore(b.name) - provScore(a.name));   // kaynak getirenler once calisir
+  const baseTo = Number(process.env.SCRAPER_TIMEOUT || 20000);
   await Promise.all(list.map(async (sc) => {
-    const t0 = Date.now(); let cnt = 0;
+    if (signal?.aborted) { if (onDone) onDone(sc.name); return; }
+    const t0 = Date.now(); let cnt = 0; let truncated = false;
     try {
       const code = cachedText(sc.codeUrl);
-      const { results } = await limitRun(() => runScraper({ code, filename: sc.filename, scraperId: sc.id, args, timeoutMs: Number(process.env.SCRAPER_TIMEOUT || 20000) }));
+      let skipped = false;
+      const out = await limitRun(async () => {
+        const remMs = deadlineAt ? (deadlineAt - Date.now()) : baseTo;
+        if (signal?.aborted || remMs < 1200) { skipped = true; return null; }
+        const effTo = Math.min(baseTo, remMs);
+        truncated = Boolean(deadlineAt && effTo < baseTo);
+        return runScraper({ code, filename: sc.filename, scraperId: sc.id, args, timeoutMs: effTo, signal });
+      });
+      if (skipped || !out || signal?.aborted) return;
+      const { results } = out;
       for (const r of results || []) {
         if (!r || !r.url || r.infoHash || !/^https?:/.test(r.url)) continue;
         if (/m3u\b|canl[ıi]|live ?tv|iptv/i.test([sc.name, r.name, r.title].join(' '))) continue;
@@ -169,7 +194,11 @@ async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone) {
         sink.push({ provider: sc.name, kind: 'nuvio', s: { name: sc.name, title: [r.title, r.name, r.quality].filter(Boolean).join(' · '), url: px(r.url, h) + (isHls ? '#.m3u8' : ''), subtitles: [], _res: resOf(r.quality || r.title || r.name) } });
       }
       provMark(sc.name, true); cnt = (results || []).length; provHit(sc.name, cnt, Date.now() - t0);
-    } catch (e) { provMark(sc.name, false); log('nuvio', sc.name, e.message); }
+    } catch (e) {
+      if (signal?.aborted || String(e?.message || '') === 'aborted') return;
+      if (truncated && /timeout/i.test(String(e?.message || e))) { log('nuvio', sc.name, e.message); return; }
+      provMark(sc.name, false); log('nuvio', sc.name, e.message);
+    }
     finally { if (onDone) onDone(sc.name); }
   }));
 }
@@ -323,7 +352,8 @@ function order(items, st) {
 }
 
 const LIST_WAIT = Number(process.env.LIST_WAIT || 22000);
-function getCollectRun(type, id, st, kind) {
+const activeCollectWaves = new Map();
+function getCollectRun(type, id, st, kind, hardMs = Number(process.env.HARD_WAIT || 55000)) {
   const [imdb, se, ep] = id.split(':');
   const season = +se || 1, episode = +ep || 1;
   const key = type + '|' + id + '|' + kind + '|' + JSON.stringify([st.hidden, st.nuvioRepos, st.csRepos]);
@@ -332,30 +362,51 @@ function getCollectRun(type, id, st, kind) {
   let run = inflight.get(key);
   const wasInflight = !!run;
   if (!run) {
+    const episodeKey = type + '|' + id;
+    if (IS_TERMUX) {
+      const prev = activeCollectWaves.get(kind);
+      if (prev && !prev.fin && prev.episodeKey !== episodeKey) {
+        try { prev.ac.abort(); } catch {}
+      }
+    }
+    const ac = new AbortController();
+    const runBudget = Math.min(60000, Math.max(Number(hardMs) || 0, 20000));
+    const deadlineAt = Date.now() + runBudget;
     const sink = [];
-    run = { sink, done: null, fin: false };
+    run = { sink, done: null, fin: false, ac, deadlineAt, episodeKey };
+    if (IS_TERMUX) activeCollectWaves.set(kind, run);
     run.done = (async () => {
       const m = await metaFor(type, imdb);
-      await Promise.allSettled([kind !== 'nu' ? csStreams(type, m, season, episode, st, sink) : null, kind !== 'cs' ? nuvioStreams(type, imdb, m, season, episode, st, sink) : null]);
+      if (ac.signal.aborted) return;
+      const runOpts = { deadlineAt, signal: ac.signal };
+      await Promise.allSettled([
+        kind !== 'nu' ? csStreams(type, m, season, episode, st, sink, runOpts) : null,
+        kind !== 'cs' ? nuvioStreams(type, imdb, m, season, episode, st, sink, null, runOpts) : null,
+      ]);
+      if (ac.signal.aborted) return;
       const items = sink.map(describe);
-      cache.set(key, { t: Date.now(), ttl: items.length > 0 ? TTL : 15000, items });
+      cache.set(key, { t: Date.now(), ttl: items.length > 0 ? TTL : 3000, items });
       capMap(cache, 80);
       if (TRHUB_SPEED_PROBE) setTimeout(() => probeSpeeds(items).catch(() => {}), 1000);
-    })().catch((e) => log('collect', e.message)).finally(() => { run.fin = true; inflight.delete(key); });
+    })().catch((e) => log('collect', e.message)).finally(() => {
+      run.fin = true;
+      inflight.delete(key);
+      if (activeCollectWaves.get(kind) === run) activeCollectWaves.delete(kind);
+    });
     inflight.set(key, run);
   }
   return { key, cached: null, run, wasInflight };
 }
 async function collect(type, id, st, kinds = 'all', maxWait = LIST_WAIT, hardWait = null) {
   const kindList = kinds === 'all' ? ['cs', 'nu'] : [kinds];
-  const slots = kindList.map((k) => getCollectRun(type, id, st, k));
+  const soft = Math.max(1000, Number(maxWait) || LIST_WAIT);
+  const defHard = Math.max(soft, Number(process.env.HARD_WAIT || 55000));
+  const hard = Number.isFinite(Number(hardWait)) && Number(hardWait) > 0 ? Math.max(soft, Math.min(60000, Number(hardWait))) : defHard;
+  const slots = kindList.map((k) => getCollectRun(type, id, st, k, hard));
   const pending = slots.filter((s) => !s.cached && s.run);
   if (pending.length) {
     const t0 = Date.now();
     const MIN_SRC = Number(process.env.MIN_SRC || 10);
-    const soft = Math.max(1000, Number(maxWait) || LIST_WAIT);
-    const defHard = Math.max(soft, Number(process.env.HARD_WAIT || 55000));
-    const hard = Number.isFinite(Number(hardWait)) && Number(hardWait) > 0 ? Math.max(soft, Math.min(60000, Number(hardWait))) : defHard;
     const allWereInflight = pending.every((s) => s.wasInflight);
     while (pending.some((s) => !s.run.fin)) {
       const el = Date.now() - t0;
@@ -428,7 +479,17 @@ export async function mxStreams(type, id) {
   });
 }
 
-function prefetchNext(type, id, st) { if (!TRHUB_PREFETCH || type !== 'series') return; const [imdb, se, ep] = id.split(':'); if (!ep) return; const next = imdb + ':' + se + ':' + (Number(ep) + 1); const go = () => collect(type, next, st, 'all', 1).catch(() => {}); setTimeout(go, 5000); }
+function prefetchNext(type, id, st) {
+  if (!TRHUB_PREFETCH || type !== 'series') return;
+  const [imdb, se, ep] = id.split(':');
+  if (!ep) return;
+  const next = imdb + ':' + se + ':' + (Number(ep) + 1);
+  const go = () => {
+    if (IS_TERMUX && inflight.size > 0) return;
+    collect(type, next, st, 'all', 1, 12000).catch(() => {});
+  };
+  setTimeout(go, 5000).unref?.();
+}
 export async function streamsFor(type, id, st, group = 'all', waitOpts = null) {
   const maxWait = waitOpts && Number.isFinite(waitOpts.maxWait) ? waitOpts.maxWait : LIST_WAIT;
   const hardWait = waitOpts && Number.isFinite(waitOpts.hardWait) ? waitOpts.hardWait : null;
@@ -517,7 +578,7 @@ function getProvSession(type, id, st) {
   const cKeyCs = type + '|' + id + '|cs|' + JSON.stringify([st.hidden, st.nuvioRepos, st.csRepos]);
   const cKeyNu = type + '|' + id + '|nu|' + JSON.stringify([st.hidden, st.nuvioRepos, st.csRepos]);
   const hitCs = cache.get(cKeyCs), hitNu = cache.get(cKeyNu);
-  if (hitCs && Date.now() - hitCs.t < TTL && hitNu && Date.now() - hitNu.t < TTL) {
+  if (hitCs && Date.now() - hitCs.t < (hitCs.ttl || TTL) && hitNu && Date.now() - hitNu.t < (hitNu.ttl || TTL)) {
     for (const it of [...hitCs.items, ...hitNu.items]) { const sl = slugOf(it.provider); let arr = bySlug.get(sl); if (!arr) { arr = []; bySlug.set(sl, arr); } arr.push(it); }
     sess.csDone = true; sess.nuDone = true; sess.done = true;
   } else {
@@ -531,8 +592,8 @@ function getProvSession(type, id, st) {
         nuvioStreams(type, imdb, m, season, episode, st, nuProxy, (name) => sess.doneNuSlugs.add(slugOf(name))).finally(() => { sess.nuDone = true; }),
       ]);
       const csItems = csSink.map(describe), nuItems = nuSink.map(describe);
-      cache.set(cKeyCs, { t: Date.now(), items: csItems });
-      cache.set(cKeyNu, { t: Date.now(), items: nuItems });
+      cache.set(cKeyCs, { t: Date.now(), ttl: csItems.length > 0 ? TTL : 3000, items: csItems });
+      cache.set(cKeyNu, { t: Date.now(), ttl: nuItems.length > 0 ? TTL : 3000, items: nuItems });
       capMap(cache, 80);
       if (TRHUB_SPEED_PROBE) setTimeout(() => probeSpeeds([...csItems, ...nuItems]).catch(() => {}), 1000);
     })().catch((e) => log('provCollect', e.message)).finally(() => { sess.csDone = true; sess.nuDone = true; sess.done = true; });

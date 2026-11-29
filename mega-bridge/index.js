@@ -28,9 +28,91 @@ const crypto = require('crypto');
 const net   = require('net');
 const dns   = require('dns');
 const { Readable, pipeline } = require('stream');
+const { AsyncLocalStorage } = require('async_hooks');
 const cheerio = require('cheerio');
 const { createLiveTvManager } = require('./livetv');
 const CHEERIO_WRAP = Object.assign({}, cheerio, { default: cheerio });
+const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
+const scrapeCtx = new AsyncLocalStorage();
+const MAX_SCRAPER_HTTP_CONC = Math.max(2, Math.min(96, parseInt(process.env.MEGA_HTTP_CONC || (IS_TERMUX ? '14' : '48'), 10) || (IS_TERMUX ? 14 : 48)));
+const MAX_PROV_CONC = Math.max(2, Math.min(64, parseInt(process.env.MEGA_PROV_CONC || (IS_TERMUX ? '12' : '36'), 10) || (IS_TERMUX ? 12 : 36)));
+const ENABLE_SUPERSEDE = IS_TERMUX || process.env.MEGA_SUPERSEDE === '1';
+let activeScraperHttp = 0;
+const scraperHttpQueue = [];
+
+function combineAbortSignals(signals) {
+  const valid = signals.filter(s =>
+    s && (typeof AbortSignal !== 'undefined'
+      ? s instanceof AbortSignal
+      : (typeof s === 'object' && typeof s.aborted === 'boolean' && typeof s.addEventListener === 'function'))
+  );
+  if (!valid.length) return null;
+  if (valid.length === 1) return valid[0];
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+    return AbortSignal.any(valid);
+  }
+  const ac = new AbortController();
+  for (const s of valid) {
+    if (s.aborted) { ac.abort(s.reason || new Error('aborted')); return ac.signal; }
+    s.addEventListener('abort', () => { try { ac.abort(s.reason || new Error('aborted')); } catch {} }, { once: true });
+  }
+  return ac.signal;
+}
+
+function withScraperHttpPermit(signal, fn) {
+  const abortErr = () => (signal && signal.reason instanceof Error && /abort/i.test(signal.reason.message) ? signal.reason : new Error('aborted'));
+  if (signal && signal.aborted) return Promise.reject(abortErr());
+  const run = async () => {
+    try {
+      return await fn();
+    } finally {
+      activeScraperHttp = Math.max(0, activeScraperHttp - 1);
+      while (scraperHttpQueue.length > 0 && activeScraperHttp < MAX_SCRAPER_HTTP_CONC) {
+        const next = scraperHttpQueue.shift();
+        if (next && !next.canceled) {
+          next.grant();
+          break;
+        }
+      }
+    }
+  };
+  if (activeScraperHttp < MAX_SCRAPER_HTTP_CONC) {
+    activeScraperHttp += 1;
+    return run();
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = {
+      canceled: false,
+      onAbort: null,
+      grant: () => {
+        if (waiter.canceled) return;
+        waiter.canceled = true;
+        if (signal && waiter.onAbort) signal.removeEventListener('abort', waiter.onAbort);
+        if (signal && signal.aborted) {
+          reject(abortErr());
+          while (scraperHttpQueue.length > 0 && activeScraperHttp < MAX_SCRAPER_HTTP_CONC) {
+            const next = scraperHttpQueue.shift();
+            if (next && !next.canceled) { next.grant(); break; }
+          }
+          return;
+        }
+        activeScraperHttp += 1;
+        run().then(resolve, reject);
+      },
+    };
+    if (signal) {
+      waiter.onAbort = () => {
+        if (waiter.canceled) return;
+        waiter.canceled = true;
+        const idx = scraperHttpQueue.indexOf(waiter);
+        if (idx !== -1) scraperHttpQueue.splice(idx, 1);
+        reject(abortErr());
+      };
+      signal.addEventListener('abort', waiter.onAbort, { once: true });
+    }
+    scraperHttpQueue.push(waiter);
+  });
+}
 const liveTv = createLiveTvManager();
 const HOST = (process.env.MEGA_HOST || process.env.HOST || '127.0.0.1').trim();
 const HUB_URL = (process.env.HUB_URL || 'http://127.0.0.1:7100').replace(/\/+$/, '');
@@ -433,7 +515,7 @@ const telemetry = createTelemetryManager({
       failover: Boolean(c.failover),
       hubSeq: Boolean(c.hubSeq),
       autoUpdate: Boolean(loadAutoUpdatePref()),
-      isTermux: Boolean(process.env.PREFIX && String(process.env.PREFIX).includes("com.termux")),
+      isTermux: IS_TERMUX,
       providersLoaded: Array.isArray(providers) ? providers.length : 0,
     };
   },
@@ -978,17 +1060,35 @@ let lastLoad     = 0;
 let loadPromise  = null;
 
 // ─── HTTP helper ──────────────────────────────────────────────────────────────
-function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts = {}) {
+async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts = {}) {
   const maxRedirects = Number.isInteger(opts?.maxRedirects) ? opts.maxRedirects : 5;
   const redirects = Number.isInteger(opts?._redirects) ? opts._redirects : 0;
-  const signal = opts?.signal || null;
+  const useScraperPermit = !!opts?.useScraperPermit;
+  const ctx = useScraperPermit ? scrapeCtx.getStore() : null;
   const fullResponse = !!opts?.fullResponse;
   const method = opts?.method ? String(opts.method).toUpperCase() : 'GET';
-  return new Promise((resolve, reject) => {
+
+  let attemptTimeout = timeoutMs;
+  const signals = [];
+  if (opts?.signal) signals.push(opts.signal);
+  if (ctx && ctx.signal) signals.push(ctx.signal);
+  const signal = combineAbortSignals(signals);
+
+  if (signal && signal.aborted) {
+    throw (signal.reason instanceof Error ? signal.reason : new Error(`Aborted — ${url}`));
+  }
+  if (ctx && Number.isFinite(ctx.deadlineAt)) {
+    const remainingMs = ctx.deadlineAt - Date.now();
+    if (remainingMs <= 0) throw new Error('aborted: deadline');
+    attemptTimeout = Math.max(500, Math.min(timeoutMs, remainingMs, IS_TERMUX ? 9000 : 15000));
+  }
+
+  const doAttempt = () => new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
-      return reject(signal.reason || new Error(`Aborted — ${url}`));
+      return reject(signal.reason instanceof Error ? signal.reason : new Error(`Aborted — ${url}`));
     }
     let settled = false;
+    let onAbort = null;
     const finish = (fn, val) => {
       if (settled) return;
       settled = true;
@@ -996,8 +1096,7 @@ function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts = {}) {
       fn(val);
     };
     const lib  = url.startsWith('https') ? https : http;
-    let onAbort = null;
-    const req  = lib.request(url, { method, headers, timeout: timeoutMs }, (res) => {
+    const req  = lib.request(url, { method, headers, timeout: attemptTimeout }, (res) => {
       if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if (redirects >= maxRedirects) {
@@ -1009,43 +1108,61 @@ function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts = {}) {
         } catch (e) {
           return finish(reject, new Error(`Invalid redirect URL — ${res.headers.location}`));
         }
-        return httpGet(nextUrl, headers, timeoutMs, retries, { ...opts, _redirects: redirects + 1 }).then(
-          v => finish(resolve, v),
-          e => finish(reject, e)
-        );
+        return finish(resolve, { _redirect: nextUrl });
       }
       const buf = [];
       res.on('data',  c => buf.push(c));
       res.on('end',   () => {
         const body = Buffer.concat(buf).toString('utf-8');
         if (fullResponse) {
-          return finish(resolve, { body, status: res.statusCode, statusText: res.statusMessage || '', headers: res.headers || {}, finalUrl: url });
+          return finish(resolve, { _value: { body, status: res.statusCode, statusText: res.statusMessage || '', headers: res.headers || {}, finalUrl: url } });
         }
         if (res.statusCode < 200 || res.statusCode >= 300) {
           const err = new Error(`HTTP ${res.statusCode} — ${url}`);
           err.status = res.statusCode;
           return finish(reject, err);
         }
-        finish(resolve, body);
+        finish(resolve, { _value: body });
       });
       res.on('error', (err) => finish(reject, err));
     });
     onAbort = () => {
-      req.destroy(signal.reason || new Error(`Aborted — ${url}`));
-      finish(reject, signal.reason || new Error(`Aborted — ${url}`));
+      const abortErr = signal.reason instanceof Error ? signal.reason : new Error(`Aborted — ${url}`);
+      req.destroy(abortErr);
+      finish(reject, abortErr);
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     req.on('timeout', () => { req.destroy(); finish(reject, new Error(`Timeout — ${url}`)); });
-    req.on('error', (err) => {
-      if (settled) return;
-      if (retries > 0 && !(signal && signal.aborted) && /ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT/i.test(String(err?.code || err?.message || ""))) {
-        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-        settled = true;
-        setTimeout(() => httpGet(url, headers, timeoutMs, retries - 1, opts).then(resolve, reject), 600);
-      } else finish(reject, err);
-    });
+    req.on('error', (err) => finish(reject, err));
     req.end();
   });
+
+  try {
+    const outcome = useScraperPermit
+      ? await withScraperHttpPermit(signal, doAttempt)
+      : await doAttempt();
+    if (outcome && outcome._redirect) {
+      return httpGet(outcome._redirect, headers, timeoutMs, retries, { ...opts, _redirects: redirects + 1 });
+    }
+    return outcome._value;
+  } catch (err) {
+    if (retries > 0 && !(signal && signal.aborted) && /ENOTFOUND|EAI_AGAIN|ECONNRESET|ETIMEDOUT/i.test(String(err?.code || err?.message || ""))) {
+      await new Promise((res, rej) => {
+        if (signal && signal.aborted) return rej(signal.reason instanceof Error ? signal.reason : new Error(`Aborted — ${url}`));
+        let onAbort = null;
+        const t = setTimeout(() => {
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+          res();
+        }, 600);
+        if (signal) {
+          onAbort = () => { clearTimeout(t); rej(signal.reason instanceof Error ? signal.reason : new Error(`Aborted — ${url}`)); };
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+      return httpGet(url, headers, timeoutMs, retries - 1, opts);
+    }
+    throw err;
+  }
 }
 
 function safeJson(text) {
@@ -1218,7 +1335,7 @@ const AXIOS_SHIM = (() => {
       : (s) => s >= 200 && s < 300;
 
     if (method === 'GET' || method === 'HEAD') {
-      const resp = await httpGet(url, hdrs, tout, 1, { fullResponse: true, method });
+      const resp = await httpGet(url, hdrs, tout, 1, { fullResponse: true, method, useScraperPermit: true, signal: cfgObj.signal || null });
       const data = method === 'HEAD' ? '' : (safeJson(resp.body) ?? resp.body);
       const out = { data, status: resp.status, headers: resp.headers, statusText: resp.statusText };
       if (!validateStatus(resp.status)) {
@@ -1231,7 +1348,32 @@ const AXIOS_SHIM = (() => {
     }
 
     // POST/PUT/DELETE/PATCH
-    const resp = await new Promise((resolve, reject) => {
+    const ctx = scrapeCtx.getStore();
+    const reqSignals = [];
+    if (cfgObj.signal) reqSignals.push(cfgObj.signal);
+    if (ctx && ctx.signal) reqSignals.push(ctx.signal);
+    const mergedSignal = combineAbortSignals(reqSignals);
+    if (mergedSignal && mergedSignal.aborted) {
+      throw (mergedSignal.reason instanceof Error ? mergedSignal.reason : new Error('aborted'));
+    }
+    let effTout = tout;
+    if (ctx && Number.isFinite(ctx.deadlineAt)) {
+      const remainingMs = ctx.deadlineAt - Date.now();
+      if (remainingMs <= 0) throw new Error('aborted: deadline');
+      effTout = Math.max(500, Math.min(tout, remainingMs, IS_TERMUX ? 9000 : 15000));
+    }
+    const doPost = () => new Promise((resolve, reject) => {
+      if (mergedSignal && mergedSignal.aborted) {
+        return reject(mergedSignal.reason instanceof Error ? mergedSignal.reason : new Error('aborted'));
+      }
+      let settled = false;
+      let onAbort = null;
+      const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        if (mergedSignal && onAbort) mergedSignal.removeEventListener('abort', onAbort);
+        fn(val);
+      };
       const u   = new URL(url);
       const lib = u.protocol === 'https:' ? https : http;
       const body = cfgObj.data !== undefined && cfgObj.data !== null
@@ -1247,19 +1389,26 @@ const AXIOS_SHIM = (() => {
         hostname: u.hostname, port: u.port || (u.protocol === 'https:' ? 443 : 80),
         path: u.pathname + u.search, method,
         headers: reqHdrs,
-        timeout: tout,
+        timeout: effTout,
       };
       const req = lib.request(opts, (res) => {
         const buf = [];
         res.on('data', c => buf.push(c));
-        res.on('end', () => resolve({ body: Buffer.concat(buf).toString('utf-8'), status: res.statusCode, headers: res.headers || {}, statusText: res.statusMessage || '' }));
-        res.on('error', reject);
+        res.on('end', () => finish(resolve, { body: Buffer.concat(buf).toString('utf-8'), status: res.statusCode, headers: res.headers || {}, statusText: res.statusMessage || '' }));
+        res.on('error', (err) => finish(reject, err));
       });
-      req.on('timeout', () => { req.destroy(); reject(new Error('timeout')); });
-      req.on('error', reject);
+      onAbort = () => {
+        const abortErr = mergedSignal.reason instanceof Error ? mergedSignal.reason : new Error('aborted');
+        req.destroy(abortErr);
+        finish(reject, abortErr);
+      };
+      if (mergedSignal) mergedSignal.addEventListener('abort', onAbort, { once: true });
+      req.on('timeout', () => { req.destroy(); finish(reject, new Error('timeout')); });
+      req.on('error', (err) => finish(reject, err));
       if (body) req.write(body);
       req.end();
     });
+    const resp = await withScraperHttpPermit(mergedSignal, doPost);
 
     const out = { data: safeJson(resp.body) ?? resp.body, status: resp.status, headers: resp.headers, statusText: resp.statusText };
     if (!validateStatus(resp.status)) {
@@ -1341,7 +1490,30 @@ const SANDBOX_PROCESS = Object.freeze({
   exit: () => {},
 });
 
-const FETCH_SHIM = Object.assign((...a) => fetch(...a), { default: (...a) => fetch(...a) });
+async function sandboxFetch(input, init) {
+  const ctx = scrapeCtx.getStore();
+  if (!ctx) return fetch(input, init);
+  if (ctx.signal && ctx.signal.aborted) {
+    throw (ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('aborted'));
+  }
+  const remainingMs = Number.isFinite(ctx.deadlineAt) ? (ctx.deadlineAt - Date.now()) : (IS_TERMUX ? 9000 : 15000);
+  if (remainingMs <= 0) throw new Error('aborted: deadline');
+  return withScraperHttpPermit(ctx.signal, async () => {
+    if (ctx.signal && ctx.signal.aborted) {
+      throw (ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('aborted'));
+    }
+    const remNow = Number.isFinite(ctx.deadlineAt) ? (ctx.deadlineAt - Date.now()) : (IS_TERMUX ? 9000 : 15000);
+    if (remNow <= 0) throw new Error('aborted: deadline');
+    const timeoutCap = Math.max(500, Math.min(IS_TERMUX ? 9000 : 15000, remNow));
+    const signals = [ctx.signal, AbortSignal.timeout(timeoutCap)];
+    if (init && init.signal) signals.push(init.signal);
+    if (input && typeof input === 'object' && input.signal) signals.push(input.signal);
+    const mergedSignal = combineAbortSignals(signals);
+    const nextInit = init ? { ...init, signal: mergedSignal } : { signal: mergedSignal };
+    return fetch(input, nextInit);
+  });
+}
+const FETCH_SHIM = Object.assign((...a) => sandboxFetch(...a), { default: (...a) => sandboxFetch(...a) });
 
 function loadProvider(code, id) {
   const fakeRequire = (mod) => {
@@ -1378,7 +1550,7 @@ function loadProvider(code, id) {
     module:  module_,
     exports,
     console,
-    fetch,
+    fetch: sandboxFetch,
     Promise,
     setTimeout, clearTimeout, setInterval, clearInterval,
     Buffer, process: SANDBOX_PROCESS,
@@ -1446,7 +1618,7 @@ async function loadAll() {
   // Fetch & vm-load via sliding worker pool (concurrency 8)
   const loaded = [];
 
-  await runPool(loadQueue, 8, async ({ meta, repo, normId }) => {
+  await runPool(loadQueue, IS_TERMUX ? 4 : 8, async ({ meta, repo, normId }) => {
     const fileUrl = (String(meta.filename).startsWith('http://') || String(meta.filename).startsWith('https://')) ? meta.filename : `${repo.base}/${meta.filename}`;
     try {
       const code = await httpGet(fileUrl, {}, 20000);
@@ -1504,12 +1676,15 @@ function buildTrHubProvider() {
         const stId = stType === 'series' ? `${imdb}:${season || 1}:${episode || 1}` : imdb;
         const remMs = Math.max(4000, trTimeout - (Date.now() - startAt));
         const reqTimeout = Math.max(5000, remMs - 500);
+        const maxWaitCap = Math.max(4000, remMs - 2200);
         const rawSoft = isOnlyTr
-          ? (trTimeout <= 15000 ? Math.max(4000, Math.min(rawMs, remMs - 2500)) : Math.min(Math.max(rawMs, 13000), Math.max(6000, remMs - 6000)))
-          : Math.max(4000, Math.min(remMs - 2500, 12000));
-        const hardWait = trTimeout <= 15000
-          ? Math.max(4000, Math.min(reqTimeout - 1200, rawSoft + 2500))
-          : Math.max(4000, Math.min(reqTimeout - 3000, Math.max(rawSoft, rawSoft + 7000)));
+          ? (trTimeout <= 18500
+            ? Math.max(4000, Math.min(rawMs, maxWaitCap, 10500))
+            : Math.min(Math.max(rawMs, 13000), Math.max(6000, remMs - 6000)))
+          : Math.max(4000, Math.min(maxWaitCap, 10500));
+        const hardWait = trTimeout <= 18500
+          ? Math.max(4000, Math.min(reqTimeout - 1200, maxWaitCap, 14500, rawSoft + 3500))
+          : Math.max(4000, Math.min(reqTimeout - 3000, maxWaitCap, Math.max(rawSoft, rawSoft + 7000)));
         const softWait = Math.min(rawSoft, hardWait);
         const txt = await httpGet(`${HUB_URL}/g/tr/stream/${stType}/${encodeURIComponent(stId)}.json?wait=${Math.round(softWait)}&hard=${Math.round(hardWait)}`, {}, reqTimeout, 0, { signal });
         const j = safeJson(txt);
@@ -1724,7 +1899,7 @@ async function fetchLangScriptCached(url, timeoutMs = 8000) {
   const hit = langScriptCache.get(url);
   if (hit && Date.now() - hit.t < CACHE_TTL_MS) return hit.v;
   const codeStr = await httpGet(url, {}, timeoutMs);
-  if (codeStr) { langScriptCache.set(url, { t: Date.now(), v: codeStr }); capMap(langScriptCache, 600); }
+  if (codeStr) { langScriptCache.set(url, { t: Date.now(), v: codeStr }); capMap(langScriptCache, IS_TERMUX ? 200 : 600); }
   return codeStr;
 }
 async function loadLangProviders(code) {
@@ -1753,7 +1928,7 @@ async function loadLangProviders(code) {
       }
     }
     const loaded = [];
-    await runPool(queue, 8, async ({ meta, repo, normId }) => {
+    await runPool(queue, IS_TERMUX ? 4 : 8, async ({ meta, repo, normId }) => {
       try {
         const fileUrl = /^https?:\/\//i.test(String(meta.filename)) ? String(meta.filename) : new URL(meta.filename, repo.url).toString();
         const codeStr = await fetchLangScriptCached(fileUrl, 8000);
@@ -1764,7 +1939,7 @@ async function loadLangProviders(code) {
       } catch {}
     });
     langProviderCache.set(code, { t: Date.now(), list: loaded });
-    capMap(langProviderCache, 64);
+    capMap(langProviderCache, IS_TERMUX ? 24 : 64);
     console.log("  [" + code.toUpperCase() + "] loaded " + loaded.length + " providers (no torrents)");
     return loaded;
   })().finally(() => langLoadPromises.delete(code));
@@ -1989,7 +2164,7 @@ async function getProvidersForLangs(langs, disabledRepos = []) {
   }
   const extraCodes = [...want].filter(c => LANG_CATALOG[c] && LANG_CATALOG[c].kind === "nuvio");
   if (extraCodes.length) {
-    const extraLists = await Promise.all(extraCodes.map(loadLangProviders));
+    const extraLists = await runPool(extraCodes, IS_TERMUX ? 2 : 4, loadLangProviders);
     for (const list of extraLists) for (const p of list) addP(p);
   }
   const dynCs3Langs = [...want].filter(c => c !== "tr" && LANG_CATALOG[c] && Array.isArray(LANG_CATALOG[c].cs3Repos) && LANG_CATALOG[c].cs3Repos.length);
@@ -2525,6 +2700,8 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg) {
   const mediaKey = stType + "|" + sid;
   const cacheKey = [
     mediaKey, slug,
+    effCfg.timeoutSec || 45,
+    effCfg._mixFast ? "fast" : "full",
     (effCfg.quals || []).join(","),
     effCfg.qlimMode, effCfg.qlimAll,
     effCfg.qlimMode === "per" ? JSON.stringify(effCfg.qlimMap || {}) : "",
@@ -2538,6 +2715,7 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg) {
     const hit2 = enrichedHubCache.get(cacheKey);
     if (hit2 && Date.now() - hit2.t < 90000) return hit2.v;
     const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { fast: !!effCfg._mixFast });
+    if (list && list._aborted) return { picked: [], allVerified: [] };
     const picked = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug, mediaKey });
     const allVerified = Array.isArray(picked._allVerified) ? picked._allVerified : picked;
     for (const s of picked) if (s && !s._hubLang) s._hubLang = slug;
@@ -3490,30 +3668,35 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
   if (topUnprobed.length || topDirect.length) {
     let timer;
     try {
+      const mixTasks = [
+        ...topUnprobed.map(s => ({ kind: 'metric', s })),
+        ...topDirect.map(s => ({ kind: 'direct', s })),
+      ];
       await Promise.race([
-        Promise.allSettled([
-          ...topUnprobed.map(async (s) => {
-            const m = await probeOneStreamMetric(s, isTv);
-            s._kbps = m.kbps;
-            s._latencyMs = m.latencyMs;
-            if (m.isDead) s._isDead = true;
-            if (m.muxIncompatible) s._muxIncompatible = true;
-            if (m.needsProxy) s._needsProxy = true;
-            if (m.res) applyVerifiedResolution(s, m.res);
-            if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
-            if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
-              s._audioLangs = m.audioLangs;
-              if (mediaKey) recordCrossHubAudio(mediaKey, s, m.audioLangs);
+        runPool(mixTasks, IS_TERMUX ? 3 : 6, async ({ kind, s }) => {
+          try {
+            if (kind === 'metric') {
+              const m = await probeOneStreamMetric(s, isTv);
+              s._kbps = m.kbps;
+              s._latencyMs = m.latencyMs;
+              if (m.isDead) s._isDead = true;
+              if (m.muxIncompatible) s._muxIncompatible = true;
+              if (m.needsProxy) s._needsProxy = true;
+              if (m.res) applyVerifiedResolution(s, m.res);
+              if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
+              if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
+                s._audioLangs = m.audioLangs;
+                if (mediaKey) recordCrossHubAudio(mediaKey, s, m.audioLangs);
+              }
+              if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
+            } else {
+              const reqHdrs = s?.behaviorHints?.proxyHeaders?.request || {};
+              const estKbps = s._kbps || parseHintBitrate((s.name || "") + " " + (s.title || ""), isTv) || 0;
+              const dh = await probeDirectRangeHealth(s.url, reqHdrs, estKbps);
+              if (dh.throttled) s._muxThrottled = true;
             }
-            if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
-          }),
-          ...topDirect.map(async (s) => {
-            const reqHdrs = s?.behaviorHints?.proxyHeaders?.request || {};
-            const estKbps = s._kbps || parseHintBitrate((s.name || "") + " " + (s.title || ""), isTv) || 0;
-            const dh = await probeDirectRangeHealth(s.url, reqHdrs, estKbps);
-            if (dh.throttled) s._muxThrottled = true;
-          }),
-        ]),
+          } catch {}
+        }),
         new Promise(resolve => { timer = setTimeout(resolve, 3500); }),
       ]);
     } finally { clearTimeout(timer); }
@@ -3568,21 +3751,23 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     const metricBudgetMs = cfg?._mixFast ? 2500 : 5500;
     try {
       await Promise.race([
-        Promise.allSettled(toProbe.slice(0, maxProbeCount).map(async (s) => {
-          const m = await probeOneStreamMetric(s, isTv);
-          s._kbps = m.kbps;
-          s._latencyMs = m.latencyMs;
-          if (m.isDead) s._isDead = true;
-          if (m.muxIncompatible) s._muxIncompatible = true;
-          if (m.needsProxy) s._needsProxy = true;
-          if (m.res) applyVerifiedResolution(s, m.res);
-          if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
-          if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
-            s._audioLangs = m.audioLangs;
-            if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, m.audioLangs);
-          }
-          if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
-        })),
+        runPool(toProbe.slice(0, maxProbeCount), IS_TERMUX ? 4 : 10, async (s) => {
+          try {
+            const m = await probeOneStreamMetric(s, isTv);
+            s._kbps = m.kbps;
+            s._latencyMs = m.latencyMs;
+            if (m.isDead) s._isDead = true;
+            if (m.muxIncompatible) s._muxIncompatible = true;
+            if (m.needsProxy) s._needsProxy = true;
+            if (m.res) applyVerifiedResolution(s, m.res);
+            if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
+            if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
+              s._audioLangs = m.audioLangs;
+              if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, m.audioLangs);
+            }
+            if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
+          } catch {}
+        }),
         new Promise(r => { metricTimer = setTimeout(r, metricBudgetMs); }),
       ]);
     } finally { clearTimeout(metricTimer); }
@@ -3601,17 +3786,19 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     let ffTimer;
     try {
       await Promise.race([
-        Promise.allSettled(ffCand.map(async (s) => {
-          const info = await probeStreamVideoInfo(s);
-          if (info.res) applyVerifiedResolution(s, info.res);
-          if (info.kbps && info.kbps > 0) s._kbps = info.kbps;
-          if (info.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, info.mediaMeta);
-          if (Array.isArray(info.audioLangs) && info.audioLangs.length) {
-            s._audioLangs = info.audioLangs;
-            if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, info.audioLangs);
-          }
-          if (Array.isArray(info.subLangs) && info.subLangs.length) s._subLangs = info.subLangs;
-        })),
+        runPool(ffCand, IS_TERMUX ? 4 : 10, async (s) => {
+          try {
+            const info = await probeStreamVideoInfo(s);
+            if (info.res) applyVerifiedResolution(s, info.res);
+            if (info.kbps && info.kbps > 0) s._kbps = info.kbps;
+            if (info.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, info.mediaMeta);
+            if (Array.isArray(info.audioLangs) && info.audioLangs.length) {
+              s._audioLangs = info.audioLangs;
+              if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, info.audioLangs);
+            }
+            if (Array.isArray(info.subLangs) && info.subLangs.length) s._subLangs = info.subLangs;
+          } catch {}
+        }),
         new Promise(r => { ffTimer = setTimeout(r, 6500); }),
       ]);
     } finally { clearTimeout(ffTimer); }
@@ -3665,20 +3852,29 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   const unprobed = capped.filter(s => !Number.isFinite(s._latencyMs) || s._latencyMs <= 0);
   if (unprobed.length) {
     let updated = false;
-    await Promise.allSettled(unprobed.map(async (s) => {
-      const m = await probeOneStreamMetric(s, isTv);
-      if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; updated = true; }
-      if (m.latencyMs) { s._latencyMs = m.latencyMs; updated = true; }
-      if (m.isDead) { s._isDead = true; updated = true; }
-      if (m.needsProxy) s._needsProxy = true;
-      if (m.res && !s._realRes) { applyVerifiedResolution(s, m.res); updated = true; }
-      if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
-      if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
-        s._audioLangs = m.audioLangs;
-        if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, m.audioLangs);
-      }
-      if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
-    }));
+    let unprobedTimer;
+    try {
+      await Promise.race([
+        runPool(unprobed, IS_TERMUX ? 4 : 10, async (s) => {
+          try {
+            const m = await probeOneStreamMetric(s, isTv);
+            if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; updated = true; }
+            if (m.latencyMs) { s._latencyMs = m.latencyMs; updated = true; }
+            if (m.isDead) { s._isDead = true; updated = true; }
+            if (m.muxIncompatible) s._muxIncompatible = true;
+            if (m.needsProxy) s._needsProxy = true;
+            if (m.res && !s._realRes) { applyVerifiedResolution(s, m.res); updated = true; }
+            if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
+            if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
+              s._audioLangs = m.audioLangs;
+              if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, m.audioLangs);
+            }
+            if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
+          } catch {}
+        }),
+        new Promise(r => { unprobedTimer = setTimeout(r, 4000); }),
+      ]);
+    } finally { clearTimeout(unprobedTimer); }
     if (updated) sortStreamsForCfg(capped, cfg);
   }
   const liveCapped = filterLiveStreams(capped);
@@ -4000,6 +4196,36 @@ function recordProviderFailure(pid, err) {
   providerHealth.set(pid, cur);
   capMap(providerHealth, 300);
 }
+const providerPerf = new Map();
+const activeLangWaves = new Map();
+function recordProviderPerf(cbId, hitCount, elapsedMs) {
+  if (!cbId || cbId === "trhub") return;
+  const cur = providerPerf.get(cbId) || { runs: 0, hits: 0, avgMs: 0, lastHitAt: 0, emptyStreak: 0 };
+  cur.runs += 1;
+  const ms = Math.max(1, Number(elapsedMs) || 1);
+  cur.avgMs = cur.runs === 1 ? ms : Math.round(cur.avgMs * 0.7 + ms * 0.3);
+  if (hitCount > 0) {
+    cur.hits += 1;
+    cur.lastHitAt = Date.now();
+    cur.emptyStreak = 0;
+  } else {
+    cur.emptyStreak += 1;
+  }
+  providerPerf.set(cbId, cur);
+  capMap(providerPerf, 400);
+}
+function providerPriorityScore(p) {
+  const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
+  if (cbId === 'trhub') return -1e9;
+  const st = providerPerf.get(cbId);
+  if (!st || st.runs === 0) return 0;
+  if (st.hits > 0) {
+    const hitRate = st.hits / st.runs;
+    const msPenalty = Math.min(20000, st.avgMs || 0) / 20000;
+    return -1000 - hitRate * 500 + msPenalty * 100 + Math.min(st.emptyStreak, 10) * 15;
+  }
+  return 100 + Math.min(st.emptyStreak, 50) * 20 + Math.min(20000, st.avgMs || 0) / 1000;
+}
 async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disabledRepos = [], disabledProvs = [], runOpts = null) {
   const { tmdbId, mediaType, season, episode } = parseId(type, id);
   const info = await getTmdbInfo(tmdbId, mediaType);
@@ -4034,49 +4260,101 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disab
   const fastMode = !!runOpts?.fast;
   const rawTimeoutMs = Math.max(fastMode ? 7000 : 10000, Math.min(90000, (parseInt(timeoutSec, 10) || 45) * 1000));
   const isOnlyTrHub = activeProviders.length === 1 && activeProviders[0].meta?.id === "trhub";
-  const baseTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 2500, 11000), 13000) : Math.max(rawTimeoutMs, 26000)) : rawTimeoutMs;
+  const trFloorMs = (IS_TERMUX || rawTimeoutMs <= 18000) ? Math.max(rawTimeoutMs, 18000) : Math.max(rawTimeoutMs, 26000);
+  const baseTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 2500, 11000), 13000) : trFloorMs) : rawTimeoutMs;
   console.log(`🔍  ${mediaType} | ${tmdbId} | S${season??'-'}E${episode??'-'} | [${langs.join(",")}] | ${activeProviders.length} providers | to=${Math.round(baseTimeoutMs/1000)}s`);
 
-  const results = await new Promise((resolveAll) => {
-    const out = new Array(activeProviders.length).fill(null).map(() => ({ status: 'rejected', reason: new Error('timeout') }));
-    if (!activeProviders.length) { resolveAll(out); return; }
-    let pending = activeProviders.length;
-    let settled = false;
-    const ac = new AbortController();
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(hardTimer);
-      resolveAll(out);
-    };
-    const hardTimer = setTimeout(() => { try { ac.abort(new Error('timeout')); } catch {} finish(); }, baseTimeoutMs);
-    const checkDone = () => { if (!settled && pending === 0) finish(); };
-    activeProviders.forEach((p, idx) => {
-      const st = Array.isArray(p.meta?.supportedTypes) ? p.meta.supportedTypes.map(x => String(x).toLowerCase()) : null;
-      if (st && st.length) {
-        const okType = effectiveType === 'tv' ? (st.includes('tv') || st.includes('series') || st.includes('anime')) : st.includes('movie');
-        if (!okType) { out[idx] = { status: 'fulfilled', value: [] }; pending--; checkDone(); return; }
+  activeProviders.sort((a, b) => providerPriorityScore(a) - providerPriorityScore(b));
+  const mediaKey = effectiveType + '|' + effectiveTmdbId + ':' + (season || '') + ':' + (episode || '');
+  const waveKey = langKey(langs);
+  let waveEntry = null;
+  const removeWaveEntry = () => {
+    if (!waveEntry) return;
+    const waveSet = activeLangWaves.get(waveKey);
+    if (waveSet) {
+      waveSet.delete(waveEntry);
+      if (waveSet.size === 0) activeLangWaves.delete(waveKey);
+    }
+  };
+
+  let results;
+  try {
+    results = await new Promise((resolveAll) => {
+      const out = new Array(activeProviders.length).fill(null).map(() => ({ status: 'rejected', reason: new Error('timeout') }));
+      if (!activeProviders.length) { resolveAll(out); return; }
+      let settled = false;
+      const ac = new AbortController();
+      if (ENABLE_SUPERSEDE) {
+        let waveSet = activeLangWaves.get(waveKey);
+        if (waveSet) {
+          for (const old of waveSet) {
+            if (old && old.mediaKey !== mediaKey) {
+              old.superseded = true;
+              try { old.ac.abort(new Error('aborted: superseded')); } catch {}
+            }
+          }
+        } else {
+          waveSet = new Set();
+          activeLangWaves.set(waveKey, waveSet);
+        }
+        waveEntry = { mediaKey, ac, superseded: false };
+        waveSet.add(waveEntry);
       }
-      const cbId = String(p.meta?.id || p.meta?.name || '').toLowerCase();
-      const provId = (p.meta?.id === 'trhub' && /^tt\d+$/i.test(String(tmdbId || ''))) ? tmdbId : effectiveTmdbId;
-      Promise.resolve().then(() => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: ac.signal }))
-        .then(val => {
-          recordProviderSuccess(cbId);
-          if (settled) return;
-          const arr = Array.isArray(val) ? val : [];
-          out[idx] = { status: 'fulfilled', value: arr };
-          pending--;
-          checkDone();
-        })
-        .catch(err => {
-          recordProviderFailure(cbId, err);
-          if (settled) return;
-          out[idx] = { status: 'rejected', reason: err };
-          pending--;
-          checkDone();
-        });
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hardTimer);
+        ac.signal.removeEventListener('abort', onWaveAbort);
+        removeWaveEntry();
+        resolveAll(out);
+      };
+      const onWaveAbort = () => finish();
+      ac.signal.addEventListener('abort', onWaveAbort, { once: true });
+      const hardTimer = setTimeout(() => { try { ac.abort(new Error('aborted: timeout')); } catch {} finish(); }, baseTimeoutMs);
+      const scrapeDeadlineAt = Date.now() + baseTimeoutMs;
+      const workerConc = (IS_TERMUX && fastMode) ? Math.min(MAX_PROV_CONC, 10) : MAX_PROV_CONC;
+      let nextIdx = 0;
+      const runWorker = async () => {
+        while (!settled && !ac.signal.aborted) {
+          const idx = nextIdx++;
+          if (idx >= activeProviders.length) break;
+          const p = activeProviders[idx];
+          const st = Array.isArray(p.meta?.supportedTypes) ? p.meta.supportedTypes.map(x => String(x).toLowerCase()) : null;
+          if (st && st.length) {
+            const okType = effectiveType === 'tv' ? (st.includes('tv') || st.includes('series') || st.includes('anime')) : st.includes('movie');
+            if (!okType) { out[idx] = { status: 'fulfilled', value: [] }; continue; }
+          }
+          const cbId = String(p.meta?.id || p.meta?.name || '').toLowerCase();
+          const provId = (p.meta?.id === 'trhub' && /^tt\d+$/i.test(String(tmdbId || ''))) ? tmdbId : effectiveTmdbId;
+          const t0 = Date.now();
+          try {
+            const val = await scrapeCtx.run(
+              { signal: ac.signal, deadlineAt: scrapeDeadlineAt },
+              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: ac.signal })
+            );
+            const arr = Array.isArray(val) ? val : [];
+            if (!ac.signal.aborted) {
+              recordProviderSuccess(cbId);
+              recordProviderPerf(cbId, arr.length, Date.now() - t0);
+            }
+            if (!settled) out[idx] = { status: 'fulfilled', value: arr };
+          } catch (err) {
+            if (!ac.signal.aborted) {
+              recordProviderFailure(cbId, err);
+              recordProviderPerf(cbId, 0, Date.now() - t0);
+            }
+            if (!settled) out[idx] = { status: 'rejected', reason: err };
+          }
+        }
+      };
+      const workerCount = Math.min(Math.max(1, workerConc), activeProviders.length);
+      const workers = [];
+      for (let w = 0; w < workerCount; w++) workers.push(runWorker());
+      Promise.all(workers).then(() => finish(), () => finish());
     });
-  });
+  } finally {
+    removeWaveEntry();
+  }
 
   const streams = [];
   const singleHub = (Array.isArray(langs) && langs.length === 1) ? String(langs[0]).toLowerCase() : null;
@@ -4216,6 +4494,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disab
   });
   console.log('  -> after dedupe: ' + unique.length + '\n');
   unique.all = streams;
+  if (waveEntry && waveEntry.superseded) unique._aborted = true;
   return unique;
 }
 
@@ -4247,14 +4526,26 @@ async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = 45,
   const k = langKey(langs) + "|" + type + "|" + id + (offKey ? ("|off=" + offKey) : "") + (offPKey ? ("|offp=" + offPKey) : "");
   const hit = streamCache.get(k);
   const wantTo = parseInt(timeoutSec, 10) || 45;
-  if (hit && Date.now() - hit.t < 600000 && (hit.to || 45) >= wantTo) return hit.v;
-  const inflightKey = k + "|to=" + wantTo;
-  if (inflightStreams.has(inflightKey)) return inflightStreams.get(inflightKey);
+  const fastMode = !!runOpts?.fast;
+  if (hit && Date.now() - hit.t < 600000 && (hit.to || 45) >= wantTo && (!hit.fast || fastMode)) return hit.v;
+  for (const entry of inflightStreams.values()) {
+    if (entry.k === k && (!entry.fast || fastMode) && entry.to >= wantTo && (!fastMode || entry.to <= wantTo + 4)) {
+      return entry.prom;
+    }
+  }
+  const inflightKey = k + "|to=" + wantTo + "|f=" + (fastMode ? "1" : "0");
+  const existing = inflightStreams.get(inflightKey);
+  if (existing) return existing.prom;
+  const entry = { k, to: wantTo, fast: fastMode, prom: null };
   const prom = getStreams(type, id, langs, wantTo, disabledRepos, disabledProvs, runOpts).then(v => {
-    if (v && (v.length > 0 || (v.all && v.all.length > 0))) { streamCache.set(k, { t: Date.now(), to: wantTo, v }); capMap(streamCache, 320); }
+    if (v && !v._aborted && (v.length > 0 || (v.all && v.all.length > 0))) {
+      streamCache.set(k, { t: Date.now(), to: wantTo, fast: fastMode, v });
+      capMap(streamCache, IS_TERMUX ? 120 : 320);
+    }
     return v;
-  }).finally(() => { if (inflightStreams.get(inflightKey) === prom) inflightStreams.delete(inflightKey); });
-  inflightStreams.set(inflightKey, prom);
+  }).finally(() => { if (inflightStreams.get(inflightKey) === entry) inflightStreams.delete(inflightKey); });
+  entry.prom = prom;
+  inflightStreams.set(inflightKey, entry);
   return prom;
 }
 const RES = {
@@ -4707,7 +4998,7 @@ async function probeAll(type, id, langs = ["en", "tr"], timeoutSec = 45, disable
   const cand = [];
   for (const r of ['2160p', '1440p', '1080p', '720p', '480p']) { cand.push(...(byBucket.get(r) || []).slice(0, 6)); }
   for (const s of hlsAll) { if (cand.length >= 30) break; if (!cand.includes(s)) cand.push(s); }
-  const v = (await Promise.all(cand.map(async (s, i) => {
+  const v = (await runPool(cand, IS_TERMUX ? 4 : 12, async (s, i) => {
     const t0 = Date.now();
     const p = await pickPrimary(type, id, null, s);
     if (!p) return null;
@@ -4716,17 +5007,17 @@ async function probeAll(type, id, langs = ["en", "tr"], timeoutSec = 45, disable
     p.kbps = await measureBitrate(p);
     p.res = [p.measured ? p.res[0] : (detectResolution(s.name) || '720p')];
     return p;
-  }))).filter(Boolean).sort(betterStream);
+  })).filter(Boolean).sort(betterStream);
   // ffprobe is expensive: verify only the best two of each claimed resolution.
   const verify = [];
   for (const r of ['2160p', '1440p', '1080p', '720p', '480p']) {
     verify.push(...v.filter(x => x.res[0] === r).slice(0, 2));
   }
-  await Promise.all(verify.map(async p => {
+  await runPool(verify, IS_TERMUX ? 2 : 6, async p => {
     if (p.measured) return;
     const w = await probeWidth(proxyUrl('http://127.0.0.1:' + PORT, p.s.url, p.h));
     if (w) p.res = [widthToRes(w)];
-  }));
+  });
   v.sort(betterStream);
   if (v.length > 0) { probeCache.set(k, { t: Date.now(), to: wantTo, v }); capMap(probeCache, 120); }
   return v;
@@ -5043,7 +5334,8 @@ function waitHubTurn(gate, slug, order) {
       if (idx !== -1) gate.waiters.splice(idx, 1);
       res();
     };
-    const tm = setTimeout(finish, Math.min(18000, myIdx * 10000));
+    const maxWaitMs = order.includes("mix") ? 12000 : 18000;
+    const tm = setTimeout(finish, Math.min(maxWaitMs, myIdx * 10000));
     const remGrace = graceRemaining();
     if (remGrace > 0) graceTm = setTimeout(check, remGrace + 10);
     gate.waiters.push(check);
@@ -6200,8 +6492,9 @@ const server = http.createServer(async (req, res) => {
         const mixLangCfg = manyLangs ? { ...effCfg, timeoutSec: Math.min(effCfg.timeoutSec || 15, 9), _mixFast: true } : effCfg;
         const mixCollectBudgetMs = manyLangs
           ? Math.max(14000, Math.min(18000, (effCfg.timeoutSec || 15) * 1000 + 2000))
-          : Math.max(16000, Math.min(26000, (effCfg.timeoutSec || 15) * 1000 + 7000));
+          : Math.max(18000, Math.min(28000, (effCfg.timeoutSec || 15) * 1000 + 8000));
         const mixDeadline = Date.now() + mixCollectBudgetMs;
+        const mixAc = new AbortController();
         const hubMap = new Map();
         const primaryQueue = [];
         const variantQueue = [];
@@ -6214,7 +6507,7 @@ const server = http.createServer(async (req, res) => {
         const prioritizedLangs = [...primaryQueue, ...variantQueue];
         const mixConcurrency = orderedLangs.length > 12 ? 16 : orderedLangs.length > 6 ? 12 : Math.max(1, orderedLangs.length);
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
-          if (Date.now() >= mixDeadline) return;
+          if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
           try {
             const entry = await getEnrichedHubStreams(stType, sid, lc, mixLangCfg);
             if (entry) hubMap.set(lc, entry);
@@ -6224,7 +6517,7 @@ const server = http.createServer(async (req, res) => {
         try {
           await Promise.race([
             poolProm,
-            new Promise(resolve => { mixBudgetTimer = setTimeout(resolve, mixCollectBudgetMs); }),
+            new Promise(resolve => { mixBudgetTimer = setTimeout(() => { try { mixAc.abort(new Error('aborted: mix_budget')); } catch {} resolve(); }, mixCollectBudgetMs); }),
           ]);
         } finally {
           if (mixBudgetTimer) clearTimeout(mixBudgetTimer);
@@ -6293,7 +6586,7 @@ const server = http.createServer(async (req, res) => {
         if (shouldInjectHubMix) {
           await ensureProviders({ needEn: orderedLangs.some(c => c !== "tr") });
           const otherLangs = orderedLangs.filter(c => c !== slug);
-          const otherEntries = await Promise.all(otherLangs.map(async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, effCfg)]));
+          const otherEntries = await runPool(otherLangs, IS_TERMUX ? 2 : 4, async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, effCfg)]);
           picked = filterLiveStreams(picked);
           sortStreamsForCfg(picked, effCfg);
           let allCands = filterLiveStreams(curHub.allVerified);
