@@ -2102,6 +2102,7 @@ function parseConfig(raw) {
     liveTv: true,
     trCat: true,
     trCatList: [],
+    dubOnly: false,
     disabledRepos: [],
     disabledProvs: [],
     raw: "",
@@ -2170,10 +2171,11 @@ function parseConfig(raw) {
   const trCatRaw = p.get("trcat");
   const trCatEnabled = trCatRaw === null ? true : !(trCatRaw === "0" || trCatRaw === "false");
   const trCatList = (p.get("trcatl") || "").split(",").map(s => s.trim()).filter(Boolean);
+  const dubOnly = p.get("dubonly") === "1" || p.get("dubonly") === "true";
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, trCat: trCatEnabled, trCatList, disabledRepos, disabledProvs, raw: dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, trCat: trCatEnabled, trCatList, dubOnly, disabledRepos, disabledProvs, raw: dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 const langManifestCache = new Map();
@@ -2694,6 +2696,22 @@ function isSubOnlyForLang(s, langCode) {
   return /\bSub\b|Altyaz/i.test(nm) && !/\bDub\b|Dublaj/i.test(nm);
 }
 
+function hasHubLangDub(s, langCode) {
+  const lc = String(langCode || "").toLowerCase();
+  const base = lc.slice(0, 2);
+  if (!base) return true;
+  if (Array.isArray(s?._audioLangs) && s._audioLangs.length > 0) {
+    return s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base);
+  }
+  const nm = String(s?.name || "") + " " + String(s?.title || "");
+  if (/\bSub\b|Altyaz|Subtitl|Subbed|VOSTFR|Sub\s*Esp|Sub\s*Lat/i.test(nm)
+      && !/\bDub\b|Dublaj|Dubbed|Dual\s*Audio|Multi\s*Audio/i.test(nm)) {
+    return false;
+  }
+  if (isSubOnlyForLang(s, langCode)) return false;
+  return true;
+}
+
 function collectAudioLangCodes(s, fallbackLang) {
   const out = [];
   const seenBase = new Set();
@@ -3029,6 +3047,7 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg) {
     effCfg.qlimMode, effCfg.qlimAll,
     effCfg.qlimMode === "per" ? JSON.stringify(effCfg.qlimMap || {}) : "",
     effCfg.hubLim, effCfg.streamSort,
+    effCfg.dubOnly ? "dubonly" : "",
     (effCfg.disabledRepos || []).join(","),
     (effCfg.disabledProvs || []).join(","),
   ].join("|");
@@ -4232,6 +4251,14 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
         }
       }
     }
+    if (cfg && cfg.dubOnly && !cfg._mixFast) {
+      const targetLang = hubCtx?.slug || s._hubLang || "";
+      if (targetLang) {
+        if (!hasHubLangDub(s, targetLang)) return false;
+      } else if (Array.isArray(cfg.langs) && cfg.langs.length) {
+        if (!cfg.langs.some(lc => hasHubLangDub(s, lc))) return false;
+      }
+    }
     return isQualAllowed(r, cfg);
   });
   sortStreamsForCfg(verified, cfg);
@@ -4275,7 +4302,15 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     } finally { clearTimeout(unprobedTimer); }
     if (updated) sortStreamsForCfg(capped, cfg);
   }
-  const liveCapped = filterLiveStreams(capped);
+  const finalCapped = (cfg && cfg.dubOnly && !cfg._mixFast)
+    ? capped.filter(s => {
+        const targetLang = hubCtx?.slug || s._hubLang || "";
+        if (targetLang) return hasHubLangDub(s, targetLang);
+        if (Array.isArray(cfg.langs) && cfg.langs.length) return cfg.langs.some(lc => hasHubLangDub(s, lc));
+        return true;
+      })
+    : capped;
+  const liveCapped = filterLiveStreams(finalCapped);
   liveCapped._allVerified = filterLiveStreams(verified);
   return liveCapped;
 }
@@ -7150,12 +7185,12 @@ async function handleHttpRequest(req, res) {
         }
         const manyLangs = orderedLangs.length > 6;
         const mixLangTimeout = manyLangs
-          ? Math.min(effCfg.timeoutSec || 15, 7)
-          : Math.min(effCfg.timeoutSec || 15, IS_TERMUX ? 9 : 10);
+          ? Math.min(effCfg.timeoutSec || 15, 9)
+          : Math.min(effCfg.timeoutSec || 15, IS_TERMUX ? 13 : 15);
         const mixLangCfg = { ...effCfg, timeoutSec: mixLangTimeout, _mixFast: true };
         const mixCollectBudgetMs = manyLangs
-          ? Math.max(11500, Math.min(13000, (effCfg.timeoutSec || 15) * 1000 - 2000))
-          : Math.max(12500, Math.min(15000, (effCfg.timeoutSec || 15) * 1000));
+          ? Math.max(14000, Math.min(18000, (effCfg.timeoutSec || 15) * 1000))
+          : Math.max(18500, Math.min(22000, (effCfg.timeoutSec || 15) * 1000 + 5000));
         const mixDeadline = Date.now() + mixCollectBudgetMs;
         const mixAc = new AbortController();
         const hubMap = new Map();
@@ -7181,7 +7216,10 @@ async function handleHttpRequest(req, res) {
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
           if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
           try {
-            const entry = await getEnrichedHubStreams(stType, sid, lc, mixLangCfg);
+            const perLangCfg = (lc === "tr" && !manyLangs)
+              ? { ...mixLangCfg, timeoutSec: Math.max(mixLangTimeout, IS_TERMUX ? 14 : 16) }
+              : mixLangCfg;
+            const entry = await getEnrichedHubStreams(stType, sid, lc, perLangCfg);
             if (entry) hubMap.set(lc, entry);
           } catch {}
         });

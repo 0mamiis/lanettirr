@@ -309,7 +309,9 @@ function createTrCatalogManager(opts = {}) {
       "    return await r.json();",
       "  } catch (e) { return { metas: [] }; }",
       "}",
-      "if (typeof module !== 'undefined' && module.exports) module.exports = { getCatalog: getCatalog };",
+      "async function getStreams() { return []; }",
+      "if (typeof module !== 'undefined' && module.exports) module.exports = { getCatalog: getCatalog, getStreams: getStreams };",
+      "if (typeof globalThis !== 'undefined') { globalThis.getCatalog = getCatalog; globalThis.getStreams = getStreams; }",
       ""
     ].join("\n");
   }

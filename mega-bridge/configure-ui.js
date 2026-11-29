@@ -198,6 +198,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const mixSyncOn = cfg.mixSync !== false ? 'checked' : '';
   const liveTvOn = cfg.liveTv !== false ? 'checked' : '';
   const trCatOn = cfg.trCat !== false ? 'checked' : '';
+  const dubOnlyOn = cfg.dubOnly ? 'checked' : '';
   const trCatListInit = Array.isArray(cfg.trCatList) ? cfg.trCatList.slice() : [];
   const trCatDefs = [
     { key: 'tr_movies', label: tr('catChipMovies'), i18n: 'catChipMovies' },
@@ -1241,6 +1242,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</div>' +
             '<div class="setting-stack">' +
               '<div class="setting-block">' +
+                '<div class="ctrl-row">' +
+                  '<label class="switch-wrap">' +
+                    '<input class="sr" type="checkbox" id="dubOnlyOn" ' + dubOnlyOn + ' />' +
+                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
+                    '<span data-i18n="dubOnlyTitle">' + esc(tr('dubOnlyTitle')) + '</span>' +
+                  '</label>' +
+                  '<span class="lim-hint" data-i18n="dubOnlyHint">' + esc(tr('dubOnlyHint')) + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="setting-block">' +
                 '<div class="field-grid">' +
                   '<div class="field">' +
                     '<label class="field-lbl" for="hubSort_trigger" data-i18n="hubSortLbl">' + esc(tr('hubSortLbl')) + '</label>' +
@@ -1869,6 +1880,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const failoverInp = document.getElementById("failoverInp");' +
     'const timeoutInp = document.getElementById("timeoutInp");' +
     'const liveTvOnEl = document.getElementById("liveTvOn");' +
+    'const dubOnlyOnEl = document.getElementById("dubOnlyOn");' +
     'const trCatOnEl = document.getElementById("trCatOn");' +
     'const trCatChipsEl = document.getElementById("trCatChips");' +
     'const trCatInputs = [...document.querySelectorAll("input[data-trcat]")];' +
@@ -2204,7 +2216,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (trCatOnEl && trCatOnEl.checked) {' +
     '      const tc = document.createElement("span");' +
     '      tc.className = "p-chip";' +
-    '      tc.textContent = tr("catPreview");' +
+    '      tc.textContent = t("catPreview");' +
     '      previewChips.appendChild(tc);' +
     '    }' +
     '  } else if (installMode === "cs3") {' +
@@ -2264,6 +2276,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }' +
     '  const ltvOn = !liveTvOnEl || liveTvOnEl.checked;' +
     '  if (!ltvOn) parts.push("ltv=0");' +
+    '  const dubOnlyVal = Boolean(dubOnlyOnEl && dubOnlyOnEl.checked);' +
+    '  if (dubOnlyVal) parts.push("dubonly=1");' +
     '  const trcOn = Boolean(trCatOnEl && trCatOnEl.checked);' +
     '  parts.push("trcat=" + (trcOn ? "1" : "0"));' +
     '  if (trcOn && trCatInputs.length) {' +
@@ -2284,7 +2298,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -2327,6 +2341,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'hubSeqOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'failoverOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'if (liveTvOnEl) liveTvOnEl.addEventListener("change", () => { renderPreview(); syncOutputUrl(true); });' +
+    'if (dubOnlyOnEl) dubOnlyOnEl.addEventListener("change", () => { syncOutputUrl(true); });' +
     'if (trCatOnEl) trCatOnEl.addEventListener("change", () => { if (trCatChipsEl) trCatChipsEl.classList.toggle("hidden", !trCatOnEl.checked); renderPreview(); syncOutputUrl(true); });' +
     'trCatInputs.forEach(inp => inp.addEventListener("change", () => { const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); syncOutputUrl(true); }));' +
     'bindClampedNumber(failoverInp, 5, 45);' +
@@ -2896,6 +2911,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (Array.isArray(s.mixl)) mixLangsSet = new Set(s.mixl);' +
     '      if (typeof s.mixsync === "boolean" && mixSyncOnEl) mixSyncOnEl.checked = s.mixsync;' +
     '      if (typeof s.ltv === "boolean" && liveTvOnEl) liveTvOnEl.checked = s.ltv;' +
+    '      if (typeof s.dubonly === "boolean" && dubOnlyOnEl) dubOnlyOnEl.checked = s.dubonly;' +
     '      if (Array.isArray(s.off)) disabledRepos = new Set(s.off);' +
     '      if (Array.isArray(s.offp)) disabledProvs = new Set(s.offp);' +
     '    }' +
