@@ -58,7 +58,11 @@
 
 ![Android Termux](https://img.shields.io/badge/Android_Termux-16a34a?style=for-the-badge&logo=android&logoColor=white)
 
-Install [Termux](https://f-droid.org/packages/com.termux/) from F-Droid, then run:
+Install [Termux](https://f-droid.org/packages/com.termux/) and [Termux:Widget](https://f-droid.org/packages/com.termux.widget/) from F-Droid, then run:
+
+```bash
+apt update && apt full-upgrade
+```
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/termux-install.sh | bash
