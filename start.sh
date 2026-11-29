@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+set +m 2>/dev/null || true
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 RUNTIME_DIR="$ROOT/.runtime"
@@ -235,8 +236,19 @@ start_svc() {
     if [ -n "$svc_nopts" ]; then
       export NODE_OPTIONS="$svc_nopts"
     fi
-    nohup "$@" >"$LOG_DIR/$name.out.log" 2>"$LOG_DIR/$name.err.log" </dev/null &
-    echo "$name $!" >> "$PID_FILE"
+    trap '' HUP
+    if command -v setsid >/dev/null 2>&1 && command -v nohup >/dev/null 2>&1; then
+      setsid nohup "$@" >"$LOG_DIR/$name.out.log" 2>"$LOG_DIR/$name.err.log" </dev/null &
+    elif command -v setsid >/dev/null 2>&1; then
+      setsid "$@" >"$LOG_DIR/$name.out.log" 2>"$LOG_DIR/$name.err.log" </dev/null &
+    elif command -v nohup >/dev/null 2>&1; then
+      nohup "$@" >"$LOG_DIR/$name.out.log" 2>"$LOG_DIR/$name.err.log" </dev/null &
+    else
+      "$@" >"$LOG_DIR/$name.out.log" 2>"$LOG_DIR/$name.err.log" </dev/null &
+    fi
+    svc_pid=$!
+    disown "$svc_pid" 2>/dev/null || true
+    echo "$name $svc_pid" >> "$PID_FILE"
   )
   echo "[START] $name (port $port)"
 }

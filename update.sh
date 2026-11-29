@@ -257,7 +257,7 @@ if [ "$NO_RESTART" -eq 0 ]; then
   write_status true "restart" 90 "Restarting services..." false ""
   if [ "$FROM_UI" -eq 1 ]; then
     sleep 0.5
-    unset PORT MEGA_PORT
+    unset PORT MEGA_PORT NODE_OPTIONS
   fi
   if [ -x "$ROOT/stop.sh" ] && [ -x "$ROOT/start.sh" ]; then
     "$ROOT/stop.sh" >/dev/null 2>&1 || true
@@ -274,7 +274,11 @@ if [ "$NO_RESTART" -eq 0 ]; then
   else
     pkill -f "mega-bridge/index.js" >/dev/null 2>&1 || pkill -f "$MB_DIR/index.js" >/dev/null 2>&1 || true
     sleep 1
-    nohup node "$MB_DIR/index.js" >"$RUNTIME_DIR/mega-bridge.out.log" 2>"$RUNTIME_DIR/mega-bridge.err.log" &
+    if command -v setsid >/dev/null 2>&1; then
+      setsid nohup node "$MB_DIR/index.js" >"$RUNTIME_DIR/mega-bridge.out.log" 2>"$RUNTIME_DIR/mega-bridge.err.log" </dev/null &
+    else
+      nohup node "$MB_DIR/index.js" >"$RUNTIME_DIR/mega-bridge.out.log" 2>"$RUNTIME_DIR/mega-bridge.err.log" </dev/null &
+    fi
   fi
   ENV_PORT=""
   if [ -f "$ROOT/.env" ]; then

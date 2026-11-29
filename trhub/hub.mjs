@@ -53,6 +53,7 @@ const JSON_H = { 'access-control-allow-origin': '*', 'content-type': 'applicatio
 const TTL = 30 * 60 * 1000;
 process.on('uncaughtException', (e) => { try { fs.appendFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'hub.log'), new Date().toISOString() + ' uncaught ' + (e && e.stack || e) + '\n'); } catch {} });
 process.on('unhandledRejection', (e) => { try { fs.appendFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'hub.log'), new Date().toISOString() + ' unhandled ' + (e && e.stack || e) + '\n'); } catch {} });
+if (process.platform !== 'win32') { try { process.on('SIGHUP', () => {}); } catch {} }
 
 export const TORRENTIO_PROVIDERS = ['yts', 'eztv', 'rarbg', '1337x', 'thepiratebay', 'kickasstorrents', 'torrentgalaxy', 'magnetdl', 'horriblesubs', 'nyaasi', 'tokyotosho', 'anidex', 'rutor', 'rutracker', 'comando', 'bludv', 'micoleaodublado', 'torrent9', 'ilcorsaronero', 'mejortorrent', 'wolfmax4k', 'cinecalidad', 'besttorrents'];
 export const QUALITY_FILTERS = ['4k', '1080p', '720p', '480p', 'brremux', 'hdrall', 'dolbyvision', 'dolbyvisionwithhdr', '3d', 'scr', 'cam', 'unknown'];

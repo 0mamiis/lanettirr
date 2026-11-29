@@ -36,6 +36,7 @@ function resolveFfmpeg() {
 }
 const FFMPEG = resolveFfmpeg();
 process.on("uncaughtException", (e) => console.log("uncaught", e && e.message));
+if (process.platform !== "win32") { try { process.on("SIGHUP", () => {}); } catch {} }
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === "1" || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes("com.termux")));
 const IS_LOW_MEM = (() => {

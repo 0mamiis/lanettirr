@@ -428,6 +428,7 @@ function withFfprobeSlot(fn) {
 }
 process.on('unhandledRejection', (err) => { console.error('[UnhandledRejection]', err && err.message ? err.message : err); });
 process.on('uncaughtException', (err) => { console.error('[UncaughtException]', err && err.message ? err.message : err); });
+if (process.platform !== 'win32') { try { process.on('SIGHUP', () => {}); } catch {} }
 const LANG_CATALOG = require('./lang-repos.json');
 function langsNeedEnRepos(langs) {
   const arr = Array.isArray(langs) ? langs : [langs];
@@ -5667,6 +5668,7 @@ function startSelfUpdate(targetVersion) {
     const childEnv = Object.assign({}, process.env);
     delete childEnv.PORT;
     delete childEnv.MEGA_PORT;
+    delete childEnv.NODE_OPTIONS;
     if (upd.type === "ps1") {
       // Windows PowerShell 5.1 exits 0 without executing -File when spawned with Node's detached:true (DETACHED_PROCESS).
       // Launch via Start-Process -WindowStyle Hidden -PassThru so the updater runs hidden in its own independent process tree.

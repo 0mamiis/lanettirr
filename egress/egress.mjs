@@ -318,4 +318,5 @@ server.on('connect', async (req, cs, head) => {
 
 server.on('clientError', (e, s) => { try { s.destroy(); } catch {} });
 process.on('uncaughtException', (e) => log('uncaught', e && e.message));
+if (process.platform !== 'win32') { try { process.on('SIGHUP', () => {}); } catch {} }
 server.listen(PORT, HOST, () => log('egress on', HOST + ':' + PORT, ups.length ? 'upstreams ' + ups.map((u) => u.host + ':' + u.port).join(',') : '(plain proxy)', 'cache=' + Math.round(PX_MAX_BYTES / 1048576) + 'MB', 'prefetch=' + PX_PREFETCH, IS_LOW_MEM ? 'lowMem=1' : 'lowMem=0'));
