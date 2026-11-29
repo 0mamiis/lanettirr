@@ -937,7 +937,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}' +
     '@media (max-width:899px){' +
     '.topnav-in{flex-direction:column;align-items:stretch;gap:10px;padding:10px 14px}' +
-    '.topnav-nav{width:100%;justify-content:space-between;padding:4px}' +
+    '.topnav-nav{width:100%;justify-content:flex-start;padding:4px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}' +
     '.nav-item{flex:1 1 auto;justify-content:center;height:36px;padding:0 11px;font-size:12.5px;gap:6px;border-radius:11px}' +
     '.nav-ico,.nav-ico svg{width:16px;height:16px}' +
     '.shell{padding:14px 14px 48px}' +
@@ -946,7 +946,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}' +
     '@media (max-width:640px){' +
     '.topnav-in{padding:8px 12px;gap:8px}' +
-    '.topnav-brand{flex-wrap:wrap;min-width:0;width:100%;gap:7px}' +
+    '.topnav-brand{flex-wrap:nowrap;min-width:0;width:100%;gap:8px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}' +
+    '.topnav-brand::-webkit-scrollbar{display:none}' +
+    '.topnav-brand>*{flex-shrink:0}' +
     '.topnav-brand .brand-logo{width:30px;height:30px;border-radius:10px}' +
     '.side-name{font-size:15.5px}' +
     '.topnav-brand .hdr-github,.topnav-brand .hdr-discord{width:28px;height:28px;border-radius:8px}' +

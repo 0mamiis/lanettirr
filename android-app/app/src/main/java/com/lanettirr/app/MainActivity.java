@@ -105,6 +105,17 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private File downloadedUpdateApk = null;
     private boolean apkDownloading = false;
     private boolean startupUpdateChecked = false;
+    private long lastApkUpdateCheckMs = 0L;
+    private final Runnable periodicApkUpdateCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            if (!apkDownloading && pendingUpdateInfo == null) {
+                runApkUpdateCheck(false);
+            }
+            ui.postDelayed(this, 5L * 60L * 1000L);
+        }
+    };
 
     private ScrollView bootOverlay;
     private TextView bootSubtitle;
@@ -187,6 +198,17 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             pendingInstallApk = null;
             launchApkInstaller(apkToInstall);
         }
+        if (!apkDownloading && pendingUpdateInfo == null && (System.currentTimeMillis() - lastApkUpdateCheckMs >= 15_000L)) {
+            runApkUpdateCheck(false);
+        }
+        ui.removeCallbacks(periodicApkUpdateCheck);
+        ui.postDelayed(periodicApkUpdateCheck, 5L * 60L * 1000L);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(periodicApkUpdateCheck);
     }
 
     @Override
@@ -1092,6 +1114,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             if (interactive) Toast.makeText(this, "Güncelleme zaten indiriliyor...", Toast.LENGTH_SHORT).show();
             return;
         }
+        lastApkUpdateCheckMs = System.currentTimeMillis();
         if (interactive) {
             Toast.makeText(this, "APK güncellemesi kontrol ediliyor...", Toast.LENGTH_SHORT).show();
         }
