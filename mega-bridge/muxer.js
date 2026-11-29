@@ -22,6 +22,9 @@ const CACHE_ROOT = path.join(os.tmpdir(), 'lanettirr-mux');
 const SESSIONS_META_FILE = path.join(CACHE_ROOT, 'sessions.json');
 const CACHE_VERSION_FILE = path.join(CACHE_ROOT, '.mux-version');
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+let diagHookFn = null;
+function setDiagHook(fn) { diagHookFn = typeof fn === 'function' ? fn : null; }
+function emitDiag(ev) { try { if (diagHookFn) diagHookFn(ev); } catch {} }
 
 function isPrivateOrLoopbackIpv4(ip) {
   const parts = String(ip || '').split('.').map((n) => parseInt(n, 10));
@@ -2208,6 +2211,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
     return buf;
   }).catch(async (e) => {
     console.log('[MUX-ORIG] seg error track=' + trackIdx, 'n=' + n, (e?.message || String(e)).slice(0, 120));
+      emitDiag({ kind: 'mux_orig_err', provider: session.video?.provider || '', media: session.id, msg: 'track=' + trackIdx + ' n=' + n + ' ' + (e?.message || String(e)) });
     return { buf: await makeSilenceSegment(tsOff, win.dur, audio._outChannels || 2), noStore: true };
   });
 }
@@ -2257,6 +2261,7 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
       dub._syncGen = (dub._syncGen || 0) + 1;
       removeDubCache(session, dubIdx);
       console.log('[MUX-SYNC]', session.id, state.provider || dub.provider, 'error:', e.message);
+      emitDiag({ kind: 'mux_sync_err', provider: state.provider || dub.provider || '', media: session.id, msg: e?.message || String(e) });
       return { delayMs: 0, tempo: 1.0 };
     } finally {
       release();
@@ -2911,6 +2916,7 @@ async function tryFailoverSessionVideo(session, reason, opts = {}) {
       .filter((c) => c && c.url && !session._failedVideoUrls.has(String(c.url)));
     if (!remaining.length) return false;
     console.log('[MUX-FAILOVER]', session.id, deadProvider, 'failed (' + reason + '); trying', remaining.length, 'fallback(s)');
+    emitDiag({ kind: 'mux_failover', provider: deadProvider, media: session.id, msg: String(reason || '') });
     stopRollingWorker(session);
     if (!opts.requireCodec) clearSessionVideoArtifacts(session);
     session._requireFailoverCodec = opts.requireCodec || null;
@@ -3082,6 +3088,7 @@ async function handleMuxRequest(req, res, muxId, fileName) {
     res.end('Not found');
   } catch (e) {
     console.error('[MUX-ERR]', muxId, fileName, e.message);
+    emitDiag({ kind: 'mux_err', provider: session.video?.provider || '', media: muxId, msg: fileName + ': ' + (e?.message || String(e)) });
     if (!res.headersSent) {
       res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
       res.end('Mux error');
@@ -3159,6 +3166,7 @@ module.exports = {
   registerMuxSession,
   handleMuxRequest,
   getMuxSessionStatus,
+  setDiagHook,
   langDisplayName,
   iso3,
 };

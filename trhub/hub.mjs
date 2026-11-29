@@ -108,14 +108,34 @@ function nuvioScrapers(st) {
 export async function listProviders(st) {
   const out = [];
   try { const j = await (await fetch(CS_HOST + '/providers', { signal: AbortSignal.timeout(8000) })).json(); for (const p of j) if (p.status !== 0 && p.scope !== 'dyn') out.push({ name: p.name, kind: 'cs3', lang: p.lang || '', ok: p.ok, fail: p.fail }); } catch {}
-  for (const s of nuvioScrapers(st)) out.push({ name: s.name, kind: 'nuvio', lang: '', repo: s.repo });
+  for (const s of nuvioScrapers(st)) out.push({ id: s.id, name: s.name, kind: 'nuvio', lang: '', repo: s.repo, repoUrl: s.repoUrl || '' });
   return out;
 }
 
+const NON_VOD_PROV_RE = /m3u\b|canl[ıi]|live ?tv|iptv|ulusal kanal|haber|spor|müzik|çocuk|sinema kanal|naughty|\+18/i;
+function makeHiddenMatcher(st) {
+  const list = Array.isArray(st?.hidden) ? st.hidden : [];
+  const plain = new Set(list.filter((x) => typeof x === 'string' && !x.includes('::')));
+  const scoped = list.filter((x) => typeof x === 'string' && x.includes('::')).map((x) => {
+    const idx = x.indexOf('::');
+    return [x.slice(0, idx).toLowerCase(), x.slice(idx + 2).toLowerCase()];
+  });
+  const isScopedHidden = (p) => {
+    if (!p || !scoped.length) return false;
+    const nm = String(p.name || '').toLowerCase();
+    const id = String(p.id || '').toLowerCase();
+    if (p.kind === 'cs3') return scoped.some(([rk, pk]) => rk === 'cs3' && (nm === pk || id === pk));
+    const ru = String(p.repoUrl || p.repo || '').toLowerCase();
+    return scoped.some(([rk, pk]) => rk && rk !== 'cs3' && ru.includes(rk) && (nm === pk || id === pk));
+  };
+  const isHidden = (p) => !p || !p.name || plain.has(p.name) || isScopedHidden(p);
+  return { plain, scoped, isScopedHidden, isHidden };
+}
+
 async function csStreams(type, m, season, episode, st, sink) {
-  const hidden = new Set(st.hidden);
+  const { isHidden } = makeHiddenMatcher(st);
   const all = await bb.providers().catch(() => []);
-  const only = all.filter((p) => !hidden.has(p.name)).map((p) => p.name);
+  const only = all.filter((p) => !isHidden({ name: p.name, kind: 'cs3' })).map((p) => p.name);
   if (!only.length) return;
   const tmp = [];
   tmp.push = (...a) => { for (const s of a) sink.push({ provider: providerOf(s), kind: 'cs3', s }); return a.length; };   // gelenler hemen listeye girer
@@ -131,8 +151,8 @@ const provScore = (n) => { const x = provStat.get(n) || {}; return (x.hits || 0)
 const provHit = (n, cnt, ms) => { const x = provStat.get(n) || { fail: 0, until: 0 }; x.runs = Math.min(50, (x.runs || 0) + 1); if (cnt > 0) x.hits = Math.min(50, (x.hits || 0) + 1); else x.last0 = Date.now(); x.ms = Math.round(((x.ms || ms) * 3 + ms) / 4); provStat.set(n, x); provSave(); };
 const provMark = (n, ok) => { const x = provStat.get(n) || { fail: 0, until: 0 }; if (ok) { x.fail = 0; x.until = 0; } else if (++x.fail >= 3 && !x.hits) { x.until = Date.now() + 2 * 3600e3; log('saglayici 2 saat atlaniyor', n); } provStat.set(n, x); provSave(); };
 async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone) {
-  const hidden = new Set(st.hidden);
-  const list = nuvioScrapers(st).filter((s) => !hidden.has(s.name) && !provSkip(s.name) && (!s.types.length || s.types.some((t) => (type === 'series' ? /tv|series|anime/i : /movie/i).test(t))));
+  const { isHidden } = makeHiddenMatcher(st);
+  const list = nuvioScrapers(st).filter((s) => !isHidden(s) && !provSkip(s.name) && (!s.types.length || s.types.some((t) => (type === 'series' ? /tv|series|anime/i : /movie/i).test(t))));
   if (!list.length || !m.tmdbId) return;
   const args = type === 'series' ? { tmdbId: String(m.tmdbId), mediaType: 'tv', season, episode } : { tmdbId: String(m.tmdbId), mediaType: 'movie' };
   list.sort((a, b) => provScore(b.name) - provScore(a.name));   // kaynak getirenler once calisir
@@ -452,13 +472,13 @@ const slugOf = (name) => norm(name).replace(/\s+/g, '_') || 'prov';
 let repoCatalogCache = { t: 0, list: [], bySlug: new Map() };
 async function getRepoCatalog(st) {
   if (Date.now() - repoCatalogCache.t < 60000 && repoCatalogCache.list.length) return repoCatalogCache;
-  const hidden = new Set(st.hidden || []);
+  const { isHidden } = makeHiddenMatcher(st);
   const all = await listProviders(st);
   const bySlug = new Map();
   const list = [];
   for (const p of all) {
-    if (!p || !p.name || hidden.has(p.name)) continue;
-    if (/m3u\b|canl[ıi]|live ?tv|iptv|ulusal kanal|haber|spor|müzik|çocuk|sinema kanal|naughty|\+18/i.test(p.name)) continue;
+    if (isHidden(p)) continue;
+    if (NON_VOD_PROV_RE.test(p.name)) continue;
     const slug = slugOf(p.name);
     let entry = bySlug.get(slug);
     if (!entry) {
@@ -598,20 +618,20 @@ function nuvioRepoScraperJs(slug) {
   ].join(String.fromCharCode(10));
 }
 const EN_REPOS = [
+  'https://raw.githubusercontent.com/Diegiwg/nuvio-repos/main/manifest.json',
   'https://raw.githubusercontent.com/D3adlyRocket/All-in-One-Nuvio/refs/heads/main/manifest.json',
-  'https://raw.githubusercontent.com/yoruix/nuvio-providers/refs/heads/main/manifest.json',
-  'https://raw.githubusercontent.com/michat88/nuvio-providers/refs/heads/main/manifest.json',
-  'https://raw.githubusercontent.com/itsmeadarsh2008/Streamline/main/manifest.json',
-  'https://raw.githubusercontent.com/PirateZoro9/asura-providers/main/manifest.json',
-  'https://raw.githubusercontent.com/hihihihihiiray/nuvio-plugins/main/manifest.json',
-  'https://raw.githubusercontent.com/A2R14N/nuvio-providers/main/manifest.json',
   'https://raw.githubusercontent.com/rareanimeaddon-blip/Nuvio-plugins/main/manifest.json',
   'https://raw.githubusercontent.com/KhooLy/nuvio-providers/master/manifest.json',
-  'https://raw.githubusercontent.com/flix-dlp/All-in-One-Nuvio/main/manifest.json',
-  'https://raw.githubusercontent.com/Wiojelt/Nuvio-Addons/main/manifest.json',
   'https://raw.githubusercontent.com/phuanh004/direct-streams-providers/main/manifest.json',
+  'https://raw.githubusercontent.com/flix-dlp/All-in-One-Nuvio/main/manifest.json',
   'https://raw.githubusercontent.com/davybrieu/vixeo-providers/main/manifest.json',
-  'https://raw.githubusercontent.com/Diegiwg/nuvio-repos/main/manifest.json',
+  'https://raw.githubusercontent.com/itsmeadarsh2008/Streamline/main/manifest.json',
+  'https://raw.githubusercontent.com/Wiojelt/Nuvio-Addons/main/manifest.json',
+  'https://raw.githubusercontent.com/hihihihihiiray/nuvio-plugins/main/manifest.json',
+  'https://raw.githubusercontent.com/A2R14N/nuvio-providers/main/manifest.json',
+  'https://raw.githubusercontent.com/PirateZoro9/asura-providers/main/manifest.json',
+  'https://raw.githubusercontent.com/yoruix/nuvio-providers/refs/heads/main/manifest.json',
+  'https://raw.githubusercontent.com/michat88/nuvio-providers/refs/heads/main/manifest.json',
 ];
 function enRepoManifest() {
   const seen = new Set();
@@ -658,12 +678,12 @@ function manifest(st, group = 'all') {
 }
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 export async function renderConfigure(st, saved) {
-  const provs = await listProviders(st);
-  const hidden = new Set(st.hidden);
+  const { plain, isScopedHidden } = makeHiddenMatcher(st);
+  const provs = (await listProviders(st)).filter((p) => !isScopedHidden(p) && !NON_VOD_PROV_RE.test(p.name || ''));
   const t = st.torrentlio;
   const nt = nuvioTorrentInfo();
   const chk = (n, v, on) => '<label class="c"><input type="checkbox" name="' + n + '" value="' + esc(v) + '"' + (on ? ' checked' : '') + '> ' + esc(v) + '</label>';
-  const group = (title, items) => '<h3>' + title + ' (' + items.length + ')</h3><div class="g">' + items.map((p) => chk('prov', p.name, !hidden.has(p.name))).join('') + '</div>';
+  const group = (title, items) => '<h3>' + title + ' (' + items.length + ')</h3><div class="g">' + items.map((p) => chk('prov', p.name, !plain.has(p.name))).join('') + '</div>';
   const opts = (o, cur) => Object.entries(o).map(([k, v]) => '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + v + '</option>').join('');
   return '<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TR Hub</title>'
     + '<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:20px;max-width:900px;margin:auto}h2,h3{margin:18px 0 8px}.g{display:flex;flex-wrap:wrap;gap:6px}.c{background:#1c1c1c;border-radius:8px;padding:6px 10px;font-size:14px}select,input[type=text],input[type=number],textarea{background:#1c1c1c;color:#eee;border:1px solid #333;border-radius:8px;padding:8px;width:100%;box-sizing:border-box}button{background:#fff;color:#000;border:0;border-radius:10px;padding:12px 22px;font-weight:600;margin-top:16px;cursor:pointer}.ok{color:#7f7}code{background:#1c1c1c;padding:3px 6px;border-radius:6px}small{color:#999}</style>'
@@ -696,13 +716,15 @@ const parseRepos = (txt) => String(txt || '').split(/\r?\n/).map((l) => l.trim()
 
 async function applyForm(form) {
   const prev = loadSettings();
-  const all = (await listProviders(prev)).map((p) => p.name);
+  const { isScopedHidden } = makeHiddenMatcher(prev);
+  const prevScoped = (prev.hidden || []).filter((x) => typeof x === 'string' && x.includes('::'));
+  const all = [...new Set((await listProviders(prev)).filter((p) => !isScopedHidden(p) && !NON_VOD_PROV_RE.test(p.name || '')).map((p) => p.name))];
   const shown = new Set(form.getAll('prov'));
   const csRepos = parseRepos(form.get('cs_repos'));
   const csChanged = JSON.stringify(csRepos) !== JSON.stringify(prev.csRepos);
   const next = {
     ...prev, dedupe: form.has('dedupe'), sort: ['quality', 'speed'].includes(form.get('sort')) ? form.get('sort') : 'az', minRes: Number(form.get('minRes')) || 0,
-    hidden: all.filter((n) => !shown.has(n)),
+    hidden: [...prevScoped, ...all.filter((n) => !shown.has(n))],
     csRepos, nuvioRepos: parseRepos(form.get('nuvio_repos')),
     torrentlio: {
       enabled: form.has('tl_enabled'), mode: form.get('tl_mode') === 'direct' ? 'direct' : 'mux', maxDubs: Math.max(0, Math.min(20, Number(form.get('tl_maxdubs') || 8))), base: String(form.get('tl_base') || DEFAULTS.torrentlio.base).trim(), providers: form.getAll('tl_providers').filter((p) => TORRENTIO_PROVIDERS.includes(p)),
@@ -780,7 +802,20 @@ export function createServer() {
       const nw = p.match(/^\/nuvio-repo\/provider\/([a-z0-9_]+)$/);
       if (nw) return send(200, await nuvioRepoProvider(nw[1], url.searchParams.get('tmdbId'), url.searchParams.get('mediaType'), url.searchParams.get('season'), url.searchParams.get('episode'), st));
       if (p === '/tl-status') return send(200, await (await import('./tl.mjs')).status());
-      if (p === '/providers.json') return send(200, await listProviders(st));
+      if (p === '/providers.json') {
+        const all = await listProviders(st);
+        if (url.searchParams.get('active') === '1') {
+          const { isHidden } = makeHiddenMatcher(st);
+          const active = all.filter((x) => !isHidden(x) && !NON_VOD_PROV_RE.test(x.name || ''));
+          return send(200, {
+            cs3: active.filter((x) => x.kind === 'cs3').map((x) => ({ name: x.name, lang: x.lang || '' })),
+            nuvio: active.filter((x) => x.kind === 'nuvio').map((x) => ({ id: x.id, name: x.name, repoUrl: x.repoUrl || '' })),
+            cs3RepoCount: (st.csRepos || []).filter((r) => r && r.enabled).length,
+            nuvioRepoCount: (st.nuvioRepos || []).filter((r) => r && r.enabled).length,
+          });
+        }
+        return send(200, all);
+      }
       let m = p.match(/^\/tl\/([0-9a-fA-F]{40})\/(a|\d+)\/(movie|series)\/([^/]+)\/([\w.]+)$/);
       if (m) return await serveTl(req, res, st, m, url);
       m = p.match(/^\/internal\/stream\/(movie|series)\/(.+)\.json$/);

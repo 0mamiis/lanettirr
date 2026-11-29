@@ -29,16 +29,16 @@
     "kind": "nuvio",
     "repos": [
       {
-        "name": "Nuvio ES",
-        "url": "https://raw.githubusercontent.com/rualesjer-netizen/Nuvio-plugin-es/main/manifest.json"
+        "name": "NuvioLatam",
+        "url": "https://raw.githubusercontent.com/ticolibre/NuvioLatam/main/manifest.json"
       },
       {
         "name": "Nuvio Official ES",
         "url": "https://raw.githubusercontent.com/Fgarrido98/nuvio-official-plugins/main/manifest.json"
       },
       {
-        "name": "NuvioLatam",
-        "url": "https://raw.githubusercontent.com/ticolibre/NuvioLatam/main/manifest.json"
+        "name": "Nuvio ES",
+        "url": "https://raw.githubusercontent.com/rualesjer-netizen/Nuvio-plugin-es/main/manifest.json"
       },
       {
         "name": "Latino Custom",
@@ -47,16 +47,16 @@
     ],
     "cs3Repos": [
       {
-        "name": "CS3 Multilingual ES",
-        "url": "https://raw.githubusercontent.com/mehmet0303-g/cloudstream-extensions-multilingual/builds/plugins.json"
+        "name": "Storm-ext ES CS3",
+        "url": "https://raw.githubusercontent.com/redblacker8/storm-ext/refs/heads/builds/repo.json"
       },
       {
         "name": "Harley ES CS3",
         "url": "https://raw.githubusercontent.com/harley654321/cloudstream-extensiones/main/repo.json"
       },
       {
-        "name": "Storm-ext ES CS3",
-        "url": "https://raw.githubusercontent.com/redblacker8/storm-ext/refs/heads/builds/repo.json"
+        "name": "CS3 Multilingual ES",
+        "url": "https://raw.githubusercontent.com/mehmet0303-g/cloudstream-extensions-multilingual/builds/plugins.json"
       }
     ]
   },
@@ -87,12 +87,12 @@
     ],
     "cs3Repos": [
       {
-        "name": "Extensionahi MX CS3",
-        "url": "https://raw.githubusercontent.com/Nahiro18/extensionahi/main/repo.json"
-      },
-      {
         "name": "CloudStream Latino CS3",
         "url": "https://raw.githubusercontent.com/Menorah/CloudStream-Latino/main/repo.json"
+      },
+      {
+        "name": "Extensionahi MX CS3",
+        "url": "https://raw.githubusercontent.com/Nahiro18/extensionahi/main/repo.json"
       }
     ]
   },
@@ -105,16 +105,16 @@
     "baseLang": "es",
     "repos": [
       {
-        "name": "Nuvio ES",
-        "url": "https://raw.githubusercontent.com/rualesjer-netizen/Nuvio-plugin-es/main/manifest.json"
-      },
-      {
         "name": "Nuvio Official ES",
         "url": "https://raw.githubusercontent.com/Fgarrido98/nuvio-official-plugins/main/manifest.json"
       },
       {
         "name": "EstrenosCinesaa ES",
         "url": "https://raw.githubusercontent.com/muxoalfonso/Nuvio-Providers-Personalizado/main/manifest.json"
+      },
+      {
+        "name": "Nuvio ES",
+        "url": "https://raw.githubusercontent.com/rualesjer-netizen/Nuvio-plugin-es/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -136,38 +136,38 @@
     "kind": "nuvio",
     "repos": [
       {
-        "name": "Gowaru FR",
-        "url": "https://raw.githubusercontent.com/Gowaru/gowaru-nuvio-providers/main/manifest.json"
-      },
-      {
-        "name": "FrenchPlugin",
-        "url": "https://raw.githubusercontent.com/SatanMerde/TheFrenchPluginNuvio/main/manifest.json"
-      },
-      {
         "name": "NiakVIO FR",
         "url": "https://raw.githubusercontent.com/niakw/NiakVIO/main/manifest.json"
       },
       {
+        "name": "Gowaru FR",
+        "url": "https://raw.githubusercontent.com/Gowaru/gowaru-nuvio-providers/main/manifest.json"
+      },
+      {
         "name": "Sources FR (Movix)",
         "url": "https://raw.githubusercontent.com/jeanmailpoubelle-rgb/Nuvio_movix/main/manifest.json"
+      },
+      {
+        "name": "FrenchPlugin",
+        "url": "https://raw.githubusercontent.com/SatanMerde/TheFrenchPluginNuvio/main/manifest.json"
       }
     ],
     "cs3Repos": [
       {
-        "name": "GramFlix FR CS3",
-        "url": "https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json"
-      },
-      {
-        "name": "FrenchRepo CS3",
-        "url": "https://raw.githubusercontent.com/mouradchaouche/cloudstream-frenchrepo/main/repo.json"
+        "name": "Yorik FR CS3",
+        "url": "https://raw.githubusercontent.com/yorik100/Cloudstream/refs/heads/builds/repo.json"
       },
       {
         "name": "French Replay CS3",
         "url": "https://github.com/aslafy-z/cloudstream-plugins/releases/download/catalog-stable/repo.json"
       },
       {
-        "name": "Yorik FR CS3",
-        "url": "https://raw.githubusercontent.com/yorik100/Cloudstream/refs/heads/builds/repo.json"
+        "name": "FrenchRepo CS3",
+        "url": "https://raw.githubusercontent.com/mouradchaouche/cloudstream-frenchrepo/main/repo.json"
+      },
+      {
+        "name": "GramFlix FR CS3",
+        "url": "https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json"
       }
     ]
   },
@@ -184,12 +184,12 @@
         "url": "https://raw.githubusercontent.com/Gowaru/gowaru-nuvio-providers/main/manifest.json"
       },
       {
-        "name": "FrenchPlugin",
-        "url": "https://raw.githubusercontent.com/SatanMerde/TheFrenchPluginNuvio/main/manifest.json"
-      },
-      {
         "name": "Sources FR (Movix)",
         "url": "https://raw.githubusercontent.com/jeanmailpoubelle-rgb/Nuvio_movix/main/manifest.json"
+      },
+      {
+        "name": "FrenchPlugin",
+        "url": "https://raw.githubusercontent.com/SatanMerde/TheFrenchPluginNuvio/main/manifest.json"
       }
     ]
   },
@@ -238,12 +238,12 @@
     ],
     "cs3Repos": [
       {
-        "name": "ItaliaInStreaming CS3",
-        "url": "https://raw.githubusercontent.com/Foxu89/ItaliaInStreaming/builds/plugins.json"
-      },
-      {
         "name": "doGiors IT CS3",
         "url": "https://raw.githubusercontent.com/doGior/doGiorsHadEnough/builds/plugins.json"
+      },
+      {
+        "name": "ItaliaInStreaming CS3",
+        "url": "https://raw.githubusercontent.com/Foxu89/ItaliaInStreaming/builds/plugins.json"
       }
     ]
   },
@@ -279,12 +279,12 @@
     "baseLang": "pt",
     "repos": [
       {
-        "name": "Ivadz PT-BR",
-        "url": "https://raw.githubusercontent.com/Ivadzf/ivadz-nuvio-repo/main/manifest.json"
-      },
-      {
         "name": "Kamirama PT-BR",
         "url": "https://raw.githubusercontent.com/kaminarizz/Kamirama-Plugin/main/manifest.json"
+      },
+      {
+        "name": "Ivadz PT-BR",
+        "url": "https://raw.githubusercontent.com/Ivadzf/ivadz-nuvio-repo/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -316,12 +316,12 @@
     ],
     "cs3Repos": [
       {
-        "name": "Hexated RU CS3",
-        "url": "https://raw.githubusercontent.com/ethansieg/recloudstream-cloudstream-extensions-hexated/builds/repo.json"
-      },
-      {
         "name": "AllForU RU CS3",
         "url": "https://raw.githubusercontent.com/RVRBEAST76/allforu-repo/builds/repo.json"
+      },
+      {
+        "name": "Hexated RU CS3",
+        "url": "https://raw.githubusercontent.com/ethansieg/recloudstream-cloudstream-extensions-hexated/builds/repo.json"
       }
     ]
   },
@@ -345,16 +345,16 @@
         "url": "https://raw.githubusercontent.com/SafaaSalam/Arabic-Nuvio/main/manifest.json"
       },
       {
-        "name": "Re-3arabi Nuvio",
-        "url": "https://raw.githubusercontent.com/Zer0cipher/Re-3arabi-Addon-Nuvio-Fork/main/manifest.json"
-      },
-      {
         "name": "3arabi Providers",
         "url": "https://raw.githubusercontent.com/mosa321211/my-nuvio-providers/main/manifest.json"
       },
       {
         "name": "Arabic CinemaBox",
         "url": "https://raw.githubusercontent.com/mo7AmMeD64/nuvio-plugins/main/manifest.json"
+      },
+      {
+        "name": "Re-3arabi Nuvio",
+        "url": "https://raw.githubusercontent.com/Zer0cipher/Re-3arabi-Addon-Nuvio-Fork/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -384,20 +384,20 @@
     "kind": "nuvio",
     "repos": [
       {
-        "name": "Anime Nuvio",
-        "url": "https://raw.githubusercontent.com/D3adlyRocket/Anime-Nuvio/main/manifest.json"
-      },
-      {
-        "name": "FD Nuvio Anime",
-        "url": "https://raw.githubusercontent.com/fadidj2/FD-nuvio/main/manifest.json"
+        "name": "Arakurumi Anime",
+        "url": "https://raw.githubusercontent.com/arakurumi/nuvio-anime-providers/main/manifest.json"
       },
       {
         "name": "All-in-One Anime",
         "url": "https://raw.githubusercontent.com/NuvioPlugin/All-in-One-Nuvio/main/manifest.json"
       },
       {
-        "name": "Arakurumi Anime",
-        "url": "https://raw.githubusercontent.com/arakurumi/nuvio-anime-providers/main/manifest.json"
+        "name": "FD Nuvio Anime",
+        "url": "https://raw.githubusercontent.com/fadidj2/FD-nuvio/main/manifest.json"
+      },
+      {
+        "name": "Anime Nuvio",
+        "url": "https://raw.githubusercontent.com/D3adlyRocket/Anime-Nuvio/main/manifest.json"
       }
     ]
   },
@@ -520,16 +520,16 @@
         "url": "https://raw.githubusercontent.com/Skywave22/Plugins-TJ/main/manifest.json"
       },
       {
-        "name": "Hindi Nuvio",
-        "url": "https://raw.githubusercontent.com/D3adlyRocket/Hindi-Nuvio/main/manifest.json"
+        "name": "Einthusan Direct",
+        "url": "https://raw.githubusercontent.com/Maady012/nuvio-einthusan-plugin/main/manifest.json"
       },
       {
         "name": "VN Hindi",
         "url": "https://raw.githubusercontent.com/vinaytiwari-rk/VN-REPO/main/manifest.json"
       },
       {
-        "name": "Einthusan Direct",
-        "url": "https://raw.githubusercontent.com/Maady012/nuvio-einthusan-plugin/main/manifest.json"
+        "name": "Hindi Nuvio",
+        "url": "https://raw.githubusercontent.com/D3adlyRocket/Hindi-Nuvio/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -538,12 +538,12 @@
         "url": "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json"
       },
       {
-        "name": "MrXtron HI CS3",
-        "url": "https://raw.githubusercontent.com/MrXtron/CloudStream-Extension/builds/repo.json"
-      },
-      {
         "name": "CNCVerse HI CS3",
         "url": "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
+      },
+      {
+        "name": "MrXtron HI CS3",
+        "url": "https://raw.githubusercontent.com/MrXtron/CloudStream-Extension/builds/repo.json"
       }
     ]
   },
@@ -555,6 +555,10 @@
     "kind": "nuvio",
     "repos": [
       {
+        "name": "Nuvio SubIndo",
+        "url": "https://raw.githubusercontent.com/Dhimno/nuvio-provider/main/manifest.json"
+      },
+      {
         "name": "IndoFetch ID",
         "url": "https://raw.githubusercontent.com/destradess/indofetch/main/manifest.json"
       },
@@ -565,10 +569,6 @@
       {
         "name": "Viu ID",
         "url": "https://raw.githubusercontent.com/arakurumi/nuvio-viu-providers/main/manifest.json"
-      },
-      {
-        "name": "Nuvio SubIndo",
-        "url": "https://raw.githubusercontent.com/Dhimno/nuvio-provider/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -617,12 +617,12 @@
     "kind": "nuvio",
     "repos": [
       {
-        "name": "Nuvio UK",
-        "url": "https://raw.githubusercontent.com/n0white/nuvio-uk-providers/main/manifest.json"
-      },
-      {
         "name": "UAFlix / Uakino",
         "url": "https://raw.githubusercontent.com/andreygerrard777/nuvio-uk-providers/main/manifest.json"
+      },
+      {
+        "name": "Nuvio UK",
+        "url": "https://raw.githubusercontent.com/n0white/nuvio-uk-providers/main/manifest.json"
       }
     ],
     "cs3Repos": [

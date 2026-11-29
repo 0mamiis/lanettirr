@@ -54,7 +54,7 @@ export function loadScrapers(repos = REPOS) {
 		let man; try { man = JSON.parse(cachedText(repo.url)); } catch { continue; }
 		for (const s of man.scrapers || []) {
 			if (s.enabled === false || !s.filename) continue;
-			out.push({ repo: repo.id, group: repo.group, id: s.id, name: s.name, filename: s.filename, codeUrl: new URL(s.filename, repo.url).toString(), types: s.supportedTypes || [], langs: s.contentLanguage || [] });
+			out.push({ repo: repo.id, repoUrl: repo.url, group: repo.group, id: s.id, name: s.name, filename: s.filename, codeUrl: new URL(s.filename, repo.url).toString(), types: s.supportedTypes || [], langs: s.contentLanguage || [] });
 		}
 	}
 	return out;

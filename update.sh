@@ -155,7 +155,7 @@ else
     mv -f "${dst}.upd.$$" "$dst"
   }
   if [ "$MB_DIR" = "$ROOT" ] && [ -d "$SRC_ROOT/mega-bridge" ]; then
-    for f in index.js muxer.js telemetry.js configure-ui.js configure-i18n.js brand-icon.jpg badges-custom.json lang-repos.json package.json package-lock.json VERSION; do
+    for f in index.js muxer.js telemetry.js livetv.js livetv-sources.json configure-ui.js configure-i18n.js brand-icon.jpg badges-custom.json lang-repos.json package.json package-lock.json VERSION; do
       if [ -f "$SRC_ROOT/mega-bridge/$f" ]; then copy_atomic "$SRC_ROOT/mega-bridge/$f" "$ROOT/$f"; fi
     done
     if [ -f "$SRC_ROOT/mega-bridge/cs3/classes.dex" ]; then copy_atomic "$SRC_ROOT/mega-bridge/cs3/classes.dex" "$ROOT/cs3/classes.dex"; fi

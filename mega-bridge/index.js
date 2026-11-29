@@ -29,7 +29,9 @@ const net   = require('net');
 const dns   = require('dns');
 const { Readable, pipeline } = require('stream');
 const cheerio = require('cheerio');
+const { createLiveTvManager } = require('./livetv');
 const CHEERIO_WRAP = Object.assign({}, cheerio, { default: cheerio });
+const liveTv = createLiveTvManager();
 const HOST = (process.env.MEGA_HOST || process.env.HOST || '127.0.0.1').trim();
 const HUB_URL = (process.env.HUB_URL || 'http://127.0.0.1:7100').replace(/\/+$/, '');
 const HUB_PARSED = (() => { try { const u = new URL(HUB_URL); return { host: u.hostname.toLowerCase(), port: u.port || (u.protocol === 'https:' ? '443' : '80') }; } catch { return { host: '127.0.0.1', port: '7100' }; } })();
@@ -400,6 +402,8 @@ const telemetry = createTelemetryManager({
     const c = parseConfig(loadSavedConfigStr());
     return {
       langCount: Array.isArray(c.langs) ? c.langs.length : 0,
+      langs: Array.isArray(c.langs) ? c.langs.slice(0, 12) : [],
+      quals: Array.isArray(c.quals) ? c.quals.slice(0, 6) : [],
       mixOn: Boolean(c.mixOn),
       mixMode: String(c.mixMode || "hub"),
       mixOnly: Boolean(c.mixOnly),
@@ -408,12 +412,16 @@ const telemetry = createTelemetryManager({
       failover: Boolean(c.failover),
       hubSeq: Boolean(c.hubSeq),
       autoUpdate: Boolean(loadAutoUpdatePref()),
+      isTermux: Boolean(process.env.PREFIX && String(process.env.PREFIX).includes("com.termux")),
       providersLoaded: Array.isArray(providers) ? providers.length : 0,
     };
   },
   readSavedPrefs: readSavedPrefsFile,
   writeSavedPrefs: writeSavedPrefsFile,
 });
+if (typeof MUXER.setDiagHook === 'function') {
+  MUXER.setDiagHook((ev) => telemetry.recordDiagEvent(ev));
+}
 function slugRepo(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""); }
 function enRepoSlugFromFilename(fn) {
   const parts = String(fn || "").split("/");
@@ -442,15 +450,37 @@ async function fetchTrHubGroups() {
   return singleflight(trHubGroupsInflight, "trhub_groups", async () => {
     if (trHubGroupsCache && Date.now() - trHubGroupsCache.t < (trHubGroupsCache.ttl || 300000)) return trHubGroupsCache.v;
     try {
+      const cs3Map = new Map(), nuvioMap = new Map();
+      let cs3RepoCount = 0, nuvioRepoCount = 0;
+      let loadedFromJson = false;
+      try {
+        const rawJson = await httpGet(HUB_URL + "/providers.json?active=1", {}, 5000, 0);
+        const parsed = JSON.parse(rawJson);
+        if (parsed && Array.isArray(parsed.cs3) && Array.isArray(parsed.nuvio)) {
+          for (const item of parsed.cs3) {
+            const name = String(item?.name || "").trim();
+            const sl = slugRepo(name);
+            if (sl && !cs3Map.has(sl)) cs3Map.set(sl, { id: "tr_cs3:" + sl, slug: sl, name });
+          }
+          for (const item of parsed.nuvio) {
+            const name = String(item?.name || "").trim();
+            const sl = slugRepo(name);
+            if (sl && !nuvioMap.has(sl)) nuvioMap.set(sl, { id: "tr_nuvio:" + sl, slug: sl, name });
+          }
+          cs3RepoCount = Number(parsed.cs3RepoCount || 0) || 0;
+          nuvioRepoCount = Number(parsed.nuvioRepoCount || 0) || 0;
+          loadedFromJson = true;
+        }
+      } catch {}
+      if (!loadedFromJson) {
       const html = await httpGet(HUB_URL + "/", {}, 5000, 0);
       const q = String.fromCharCode(34);
       const parts = html.split("<h3>").slice(1);
-      const cs3Map = new Map(), nuvioMap = new Map();
       const unesc = s => String(s || "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, q).trim();
       for (const part of parts) {
         const title = (part.split("</h3>")[0] || "").trim();
         const body = part.split("</div>")[0] || "";
-        const vals = body.split("name=" + q + "prov" + q + " value=" + q).slice(1).map(x => unesc(x.split(q)[0])).filter(Boolean);
+        const vals = body.split("name=" + q + "prov" + q + " value=" + q).slice(1).filter(x => (x.split(">")[0] || "").includes("checked")).map(x => unesc(x.split(q)[0])).filter(Boolean);
         if (!vals.length) continue;
         const isCs3 = /cloudstream|cs3/i.test(title);
         const target = isCs3 ? cs3Map : nuvioMap;
@@ -460,13 +490,14 @@ async function fetchTrHubGroups() {
           if (sl && !target.has(sl)) target.set(sl, { id: pref + sl, slug: sl, name });
         }
       }
+      }
       const cs3 = [...cs3Map.values()].sort((a, b) => a.name.localeCompare(b.name, "tr"));
       const nuvio = [...nuvioMap.values()].sort((a, b) => a.name.localeCompare(b.name, "tr"));
-      const v = { cs3, nuvio, cs3Set: new Set(cs3Map.keys()), nuvioSet: new Set(nuvioMap.keys()) };
+      const v = { cs3, nuvio, cs3Set: new Set(cs3Map.keys()), nuvioSet: new Set(nuvioMap.keys()), cs3RepoCount, nuvioRepoCount };
       trHubGroupsCache = { t: Date.now(), ttl: 300000, v };
       return v;
     } catch {
-      const empty = { cs3: [], nuvio: [], cs3Set: new Set(), nuvioSet: new Set() };
+      const empty = { cs3: [], nuvio: [], cs3Set: new Set(), nuvioSet: new Set(), cs3RepoCount: 0, nuvioRepoCount: 0 };
       trHubGroupsCache = { t: Date.now(), ttl: 20000, v: empty };
       return empty;
     }
@@ -525,8 +556,8 @@ async function buildRepoCatalog() {
   for (const [code, def] of Object.entries(LANG_CATALOG)) {
     if (code === "tr") {
       out.tr = [
-        { id: "tr_cs3", name: "CloudStream (CS3)", sub: (trG.cs3.length || 211) + " kaynak · 21 CS3 repo", count: trG.cs3.length },
-        { id: "tr_nuvio", name: "Nuvio TR Depoları", sub: (trG.nuvio.length || 428) + " kaynak · 20 Nuvio repo", count: trG.nuvio.length },
+        { id: "tr_cs3", name: "CloudStream (CS3)", sub: (trG.cs3.length || 211) + " kaynak · " + (trG.cs3RepoCount || 16) + " CS3 repo", count: trG.cs3.length },
+        { id: "tr_nuvio", name: "Nuvio TR Depoları", sub: (trG.nuvio.length || 245) + " kaynak · " + (trG.nuvioRepoCount || 12) + " Nuvio repo", count: trG.nuvio.length },
       ];
     } else if (code === "en") {
       const counts = new Map();
@@ -1585,6 +1616,7 @@ function parseConfig(raw) {
     mixScope: "all",
     mixLangs: [],
     mixSync: true,
+    liveTv: true,
     disabledRepos: [],
     disabledProvs: [],
     raw: "",
@@ -1649,10 +1681,11 @@ function parseConfig(raw) {
   const mixScope = p.get("mixsc") === "custom" ? "custom" : "all";
   const mixLangs = [...new Set((p.get("mixl") || "").split(",").map(normLangCode).filter(c => c && LANG_CATALOG[c]))];
   const mixSync = !(p.get("mixsync") === "0" || p.get("mixsync") === "false");
+  const liveTvEnabled = !(p.get("ltv") === "0" || p.get("ltv") === "false");
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, disabledRepos, disabledProvs, raw: dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, disabledRepos, disabledProvs, raw: dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 async function loadLangProviders(code) {
@@ -1923,11 +1956,22 @@ function manifestForConfig(cfg) {
   const ls = (cfg.langs || ["en", "tr"]).map(s => s.toUpperCase());
   const slug = cfg.langs.slice().sort().join("_");
   const shortName = ls.length === 1 ? ("Lanettirr \u00b7 " + ls[0]) : ls.length <= 3 ? ("Lanettirr \u00b7 " + ls.join("+")) : ("Lanettirr \u00b7 " + ls.length + " Lang");
+  const baseMeta = stremioMeta || { version: getLocalVersion(), resources: ["stream"], types: ["movie", "series"], idPrefixes: ["tt", "tmdb:"], catalogs: [] };
+  const wantLive = cfg.liveTv !== false;
+  const liveCatalogs = wantLive ? liveTv.getCatalogDefs(orderHubLangs(cfg), LANG_CATALOG) : [];
+  const hasLive = liveCatalogs.length > 0;
+  const resources = hasLive ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", "meta", "stream"])] : (baseMeta.resources || ["stream"]);
+  const types = hasLive ? [...new Set([...(baseMeta.types || ["movie", "series"]), "tv"])] : (baseMeta.types || ["movie", "series"]);
+  const idPrefixes = hasLive ? [...new Set([...(baseMeta.idPrefixes || ["tt", "tmdb:"]), "ltv:"])] : (baseMeta.idPrefixes || ["tt", "tmdb:"]);
   return {
-    ...(stremioMeta || { version: getLocalVersion(), resources: ["stream"], types: ["movie", "series"], idPrefixes: ["tt", "tmdb:"], catalogs: [] }),
+    ...baseMeta,
+    resources,
+    types,
+    idPrefixes,
+    catalogs: hasLive ? liveCatalogs : (baseMeta.catalogs || []),
     id: "community.lanettirr." + slug + (cfg.mode === "mega" ? ".mega" : ""),
     name: shortName,
-    description: "Lanettirr (" + ls.join(", ") + ") · Direct VOD streams (no torrents)",
+    description: "Lanettirr (" + ls.join(", ") + ") · Direct VOD" + (hasLive ? " + Live TV" : "") + " (no torrents)",
     behaviorHints: { configurable: true, configurationRequired: false },
   };
 }
@@ -3670,6 +3714,26 @@ function buildNuvioRepoManifest(cfg) {
     };
     scrapers = cfg.mixOnly ? [mixScraper] : [mixScraper, ...langScrapers];
   }
+  if (!cfg || cfg.liveTv !== false) {
+    const liveCatalogs = liveTv.getCatalogDefs(orderedLangs, LANG_CATALOG);
+    if (liveCatalogs.length) {
+      scrapers = scrapers.concat([{
+        id: "hub_livetv",
+        name: "Live TV",
+        description: "Free-to-air Live TV channels (" + orderedLangs.map(c => c.toUpperCase()).join(", ") + ")",
+        version: "2.0.0",
+        author: "Lanettirr",
+        supportedTypes: ["tv", "channel"],
+        idPrefixes: ["ltv:"],
+        resources: ["catalog", "meta", "stream"],
+        catalogs: liveCatalogs,
+        filename: "p/livetv.js",
+        enabled: true,
+        supportsExternalPlayer: true,
+        contentLanguage: orderedLangs.slice(),
+      }]);
+    }
+  }
   scrapers.forEach((sc, idx) => { sc.name = zwSortPrefix(idx) + sc.name; });
   return {
     name: "Lanettirr",
@@ -4829,6 +4893,7 @@ async function handleProxy(req, res, token) {
     }
     if (isPlaylistHint && looksLikeHtmlBuf(buf)) {
       markPlayCandidateFailed(spec, 'proxy_html', false);
+      telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: 502, msg: 'playlist_html_response' });
       res.writeHead(502, { 'Content-Length': 0, 'Access-Control-Allow-Origin': '*' });
       res.end();
       return;
@@ -4850,6 +4915,7 @@ async function handleProxy(req, res, token) {
     markPlayCandidateFailed(spec, e?.status ? ('proxy_http_' + e.status) : (isTo ? 'proxy_timeout' : 'proxy_error'), isTo);
     const msg = Buffer.from(String(e?.message || e || 'proxy error'));
     const st = Number.isInteger(e?.status) && e.status >= 400 && e.status <= 599 ? e.status : 502;
+    telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: st, msg: (isTo ? 'timeout: ' : '') + String(e?.message || 'proxy error') });
     if (!res.headersSent) {
       res.writeHead(st, { 'Content-Length': msg.length, 'Access-Control-Allow-Origin': '*' });
       res.end(msg);
@@ -5666,6 +5732,22 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
+  if (telemetryApiPath === "/api/suggestion" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 32768);
+      const r = await telemetry.submitSuggestion({
+        category: p?.category,
+        title: p?.title,
+        description: p?.description,
+        acceptLogs: p?.acceptLogs,
+      });
+      if (r.ok) adminJson(res, 200, { ok: true, suggestionId: r.suggestionId });
+      else adminJson(res, r.status || 400, { ok: false, error: r.error || "Suggestion failed" });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
+    return;
+  }
   const playM = url.match(/^\/play\/([a-z0-9_]+)\/(\d+)\/s\.(m3u8|mp4)$/i);
   if (playM) {
     const plan = playPlans.get(playM[1]);
@@ -5696,6 +5778,7 @@ const server = http.createServer(async (req, res) => {
           return { cand, isHls: chk.isHls };
         }
         console.log("[FAILOVER] Blacklisted " + plan.mediaKey + " | " + cand.provider + " (" + chk.reason + ") -> next candidate");
+        telemetry.recordDiagEvent({ kind: 'failover', slug: plan.lang || '', provider: cand.provider || '', media: plan.mediaKey || '', msg: String(chk.reason || 'failed') });
         addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: cand.provider, url: cand.url, reason: chk.timedOut ? "auto_timeout" : "auto_error" });
       }
       return null;
@@ -5739,6 +5822,7 @@ const server = http.createServer(async (req, res) => {
   const cfg = parseConfig(cfgRaw);
 
   if (routeUrl === "/" || routeUrl === "/configure") {
+    telemetry.recordConfigureView();
     const uiCfg = cfgRaw ? cfg : parseConfig(loadSavedConfigStr());
     let qUiLang = "";
     try { qUiLang = new URL(req.url, origin).searchParams.get("uilang") || ""; } catch {}
@@ -5779,8 +5863,8 @@ const server = http.createServer(async (req, res) => {
   if (routeUrl === "/manifest.json") {
       await ensureProviders({ needEn: (cfg.langs || ["en", "tr"]).some(c => c !== "tr") });
     if (!stremioMeta) { json(res, 503, { error:"Loading providers, retry in 30s" }); return; }
-    if (cfgRaw) { json(res, 200, manifestForConfig(cfg)); return; }
-    json(res, 200, { ...stremioMeta, behaviorHints: { configurable: true, configurationRequired: false } });
+    const effManifestCfg = cfgRaw ? cfg : parseConfig(loadSavedConfigStr());
+    json(res, 200, manifestForConfig(effManifestCfg));
     return;
   }
 
@@ -5880,6 +5964,7 @@ const server = http.createServer(async (req, res) => {
       const sid = stType === "series" ? (idBase + ":" + se + ":" + ep) : idBase;
       const mediaKey = stType + "|" + sid;
       const list = await getStreamsCached(stType, sid, orderedLangs, effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs);
+      telemetry.recordClientRequest('cs3', stType);
       const enriched = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey });
       const picked = filterLiveStreams(enriched);
       sortStreamsForCfg(picked, effCfg);
@@ -5948,7 +6033,31 @@ const server = http.createServer(async (req, res) => {
   if (nrp) {
     const prefix = routePrefix;
     res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Access-Control-Allow-Origin": "*" });
-    res.end(buildNuvioScraperJs(origin, prefix, nrp[1]));
+    if (nrp[1].toLowerCase() === "livetv") res.end(liveTv.buildNuvioLiveTvJs(origin, prefix));
+    else res.end(buildNuvioScraperJs(origin, prefix, nrp[1]));
+    return;
+  }
+
+  const nrl = routeUrl.match(/^\/nuvio-repo\/livetv\/(catalog|meta|stream)$/i);
+  if (nrl) {
+    const q = new URL(req.url, origin).searchParams;
+    const kind = nrl[1].toLowerCase();
+    try {
+      if (kind === "catalog") {
+        const out = await liveTv.getCatalogMetas(q.get("id") || "lanettirr_tv_tr", {
+          genre: q.get("genre") || "",
+          search: q.get("search") || "",
+          skip: q.get("skip") || "0",
+        });
+        json(res, 200, out);
+      } else if (kind === "meta") {
+        json(res, 200, await liveTv.getChannelMeta(q.get("id") || ""));
+      } else {
+        json(res, 200, await liveTv.getChannelStreams(q.get("id") || ""));
+      }
+    } catch {
+      json(res, 200, kind === "catalog" ? { metas: [] } : kind === "meta" ? { meta: null } : { streams: [] });
+    }
     return;
   }
 
@@ -6142,20 +6251,59 @@ const server = http.createServer(async (req, res) => {
           };
         });
       await sendOrdered(out);
-      telemetry.recordHubRequest({ slug, ms: Date.now() - hubStartMs, streamCount: out.length, ok: true });
+      const hubDurMs = Date.now() - hubStartMs;
+      telemetry.recordHubRequest({ slug, ms: hubDurMs, streamCount: out.length, ok: true, mediaType: stType });
+      if (hubDurMs >= 8000 || out.length === 0) {
+        telemetry.recordDiagEvent({ kind: out.length === 0 ? 'hub_empty' : 'hub_slow', slug, media: mediaKey, ms: hubDurMs, msg: 'streams=' + out.length });
+      }
       console.log("[HUB] " + slug + " " + mediaKey + " streams=" + out.length + " fb=" + (effCfg.failover ? ("1(" + effCfg.failoverSec + "s)") : "0"));
     } catch (e) {
       if (seqGate) markHubDone(seqGate, slug);
-      telemetry.recordHubRequest({ slug, ms: Date.now() - hubStartMs, streamCount: 0, ok: false });
+      const hubDurMs = Date.now() - hubStartMs;
+      telemetry.recordHubRequest({ slug, ms: hubDurMs, streamCount: 0, ok: false, mediaType: stType });
       telemetry.recordProviderError('hub_error');
+      telemetry.recordDiagEvent({ kind: 'hub_err', slug, media: mediaKey, ms: hubDurMs, msg: e?.message || 'hub error' });
       console.error("Nuvio repo hub error:", e.message);
       json(res, 200, []);
     }
     return;
   }
 
+  const catM = routeUrl.match(/^\/catalog\/(?:tv|channel)\/([^/]+?)(?:\/([^/]+))?\.json$/i);
+  if (catM) {
+    try {
+      const catId = decodeURIComponent(catM[1]);
+      const extra = {};
+      if (catM[2]) {
+        for (const seg of decodeURIComponent(catM[2]).split("&")) {
+          const eq = seg.indexOf("=");
+          if (eq > 0) extra[seg.slice(0, eq)] = seg.slice(eq + 1);
+        }
+      }
+      json(res, 200, await liveTv.getCatalogMetas(catId, extra));
+    } catch { json(res, 200, { metas: [] }); }
+    return;
+  }
+
+  const metaLtvM = routeUrl.match(/^\/meta\/(?:tv|channel|movie)\/(ltv:[^/]+)\.json$/i);
+  if (metaLtvM) {
+    try { json(res, 200, await liveTv.getChannelMeta(decodeURIComponent(metaLtvM[1]))); }
+    catch { json(res, 200, { meta: null }); }
+    return;
+  }
+
+  const streamLtvM = routeUrl.match(/^\/stream\/(?:tv|channel|movie)\/(ltv:[^/]+)\.json$/i);
+  if (streamLtvM) {
+    try {
+      telemetry.recordClientRequest("stremio", "tv");
+      json(res, 200, await liveTv.getChannelStreams(decodeURIComponent(streamLtvM[1])));
+    } catch { json(res, 200, { streams: [] }); }
+    return;
+  }
+
   const m = routeUrl.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
   if (m) {
+      telemetry.recordClientRequest('stremio', m[1]);
       await ensureProviders({ needEn: (cfg.langs || ["en", "tr"]).some(c => c !== "tr") });
     if (!providers?.length) { json(res, 200, { streams:[] }); return; }
     try {

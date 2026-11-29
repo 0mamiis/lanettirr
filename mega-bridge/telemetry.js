@@ -14,14 +14,17 @@ const CHECK_PERIOD_MS = 60 * 60 * 1000;
 const CONSENT_INITIAL_DELAY_MS = 30 * 1000;
 
 const MAX_LOG_BYTES_PER_FILE = 20 * 1024;
-const MAX_TOTAL_LOG_BYTES = 140 * 1024;
+const MAX_TOTAL_LOG_BYTES = 180 * 1024;
 const MAX_METRIC_KEYS = 50;
+const MAX_PERIOD_DIAG_EVENTS = 50;
+const MAX_LIFETIME_DIAG_EVENTS = 80;
 
 const TARGET_LOG_FILES = [
   'mega-bridge.out.log',
   'mega-bridge.err.log',
   'trhub.out.log',
   'trhub.err.log',
+  'kraptor-bridge.out.log',
   'kraptor-bridge.err.log',
   'cs-host.err.log',
   'egress.err.log',
@@ -112,15 +115,27 @@ function createTelemetryManager(opts = {}) {
   let consentTimer = null;
   let telemetryInFlight = false;
 
-  const metrics = {
-    hubRequests: 0,
-    hubErrors: 0,
-    hubMsSum: 0,
-    hubMsCount: 0,
-    bySlug: { tr: 0, en: 0, mix: 0, other: 0 },
-    muxEvents: Object.create(null),
-    providerErrors: Object.create(null),
-  };
+  function makeMetricBucket() {
+    return {
+      hubRequests: 0,
+      hubErrors: 0,
+      hubMsSum: 0,
+      hubMsCount: 0,
+      totalStreamsReturned: 0,
+      configureViews: 0,
+      bySlug: { tr: 0, en: 0, mix: 0, other: 0 },
+      byLang: Object.create(null),
+      byClient: { nuvio: 0, stremio: 0, cs3: 0 },
+      mediaTypes: { movie: 0, series: 0 },
+      muxEvents: Object.create(null),
+      providerErrors: Object.create(null),
+    };
+  }
+
+  const metrics = makeMetricBucket();
+  let period = makeMetricBucket();
+  const lifetimeDiagEvents = [];
+  let periodDiagEvents = [];
 
   function getIngestConfig() {
     return resolveIngestUrl(ingestOverride);
@@ -163,36 +178,78 @@ function createTelemetryManager(opts = {}) {
     }
   }
 
-  function recordHubRequest({ slug, ms, streamCount, ok } = {}) {
-    metrics.hubRequests += 1;
-    const s = String(slug || '').toLowerCase();
-    if (s === 'tr' || s === 'en' || s === 'mix') {
-      metrics.bySlug[s] += 1;
-    } else {
-      metrics.bySlug.other += 1;
+  function recordClientRequest(client, mediaType) {
+    const c = String(client || '').toLowerCase();
+    const mt = (String(mediaType || '').toLowerCase() === 'series' || String(mediaType || '').toLowerCase() === 'tv') ? 'series'
+      : (String(mediaType || '').toLowerCase() === 'movie' ? 'movie' : '');
+    for (const b of [metrics, period]) {
+      if (c === 'nuvio' || c === 'stremio' || c === 'cs3') b.byClient[c] += 1;
+      if (mt) b.mediaTypes[mt] += 1;
     }
-    if (ok === false) {
-      metrics.hubErrors += 1;
+  }
+
+  function recordConfigureView() {
+    metrics.configureViews += 1;
+    period.configureViews += 1;
+  }
+
+  function recordHubRequest({ slug, ms, streamCount, ok, mediaType } = {}) {
+    const s = String(slug || '').trim().toLowerCase().slice(0, 16) || 'other';
+    const mt = (String(mediaType || '').toLowerCase() === 'series' || String(mediaType || '').toLowerCase() === 'tv') ? 'series'
+      : (String(mediaType || '').toLowerCase() === 'movie' ? 'movie' : '');
+    const sc = (Number.isFinite(streamCount) && streamCount > 0) ? Math.round(streamCount) : 0;
+    for (const b of [metrics, period]) {
+      b.hubRequests += 1;
+      b.byClient.nuvio += 1;
+      b.totalStreamsReturned += sc;
+      if (s === 'tr' || s === 'en' || s === 'mix') {
+        b.bySlug[s] += 1;
+      } else {
+        b.bySlug.other += 1;
+      }
+      incrementBoundedMap(b.byLang, s);
+      if (mt) b.mediaTypes[mt] += 1;
+      if (ok === false) b.hubErrors += 1;
+      if (Number.isFinite(ms) && ms >= 0) {
+        b.hubMsSum += ms;
+        b.hubMsCount += 1;
+      }
     }
-    if (Number.isFinite(ms) && ms >= 0) {
-      metrics.hubMsSum += ms;
-      metrics.hubMsCount += 1;
-    }
-    void streamCount;
   }
 
   function recordProviderError(kind) {
     incrementBoundedMap(metrics.providerErrors, kind);
+    incrementBoundedMap(period.providerErrors, kind);
   }
 
   function recordMuxEvent(kind) {
     incrementBoundedMap(metrics.muxEvents, kind);
+    incrementBoundedMap(period.muxEvents, kind);
   }
 
-  function getMetricsSnapshot() {
-    const avgHubMs = metrics.hubMsCount > 0 ? Math.round(metrics.hubMsSum / metrics.hubMsCount) : 0;
-    const extraMux = getMuxStats ? safeCall(getMuxStats, null) : null;
-    const muxEvents = Object.assign({}, metrics.muxEvents);
+  function recordDiagEvent({ kind, slug, provider, media, ms, status, msg } = {}) {
+    const cleanKind = String(kind || 'error').trim().slice(0, 32);
+    if (!cleanKind) return;
+    const item = {
+      t: new Date().toISOString(),
+      kind: cleanKind,
+    };
+    if (slug) item.slug = String(slug).trim().slice(0, 16);
+    if (provider) item.provider = sanitizeLogText(String(provider).trim()).slice(0, 64);
+    if (media) item.media = sanitizeLogText(String(media).trim()).slice(0, 64);
+    if (Number.isFinite(ms) && ms >= 0) item.ms = Math.round(ms);
+    if (Number.isInteger(status) && status > 0) item.status = status;
+    if (msg) item.msg = sanitizeLogText(String(msg).trim()).slice(0, 180);
+    lifetimeDiagEvents.push(item);
+    if (lifetimeDiagEvents.length > MAX_LIFETIME_DIAG_EVENTS) lifetimeDiagEvents.shift();
+    periodDiagEvents.push(item);
+    if (periodDiagEvents.length > MAX_PERIOD_DIAG_EVENTS) periodDiagEvents.shift();
+  }
+
+  function snapshotFromBucket(b, includeExtraMux) {
+    const avgHubMs = b.hubMsCount > 0 ? Math.round(b.hubMsSum / b.hubMsCount) : 0;
+    const extraMux = (includeExtraMux && getMuxStats) ? safeCall(getMuxStats, null) : null;
+    const muxEvents = Object.assign({}, b.muxEvents);
     if (extraMux && typeof extraMux === 'object') {
       for (const [k, v] of Object.entries(extraMux)) {
         if (typeof v === 'number' && Number.isFinite(v)) muxEvents[k] = v;
@@ -202,19 +259,35 @@ function createTelemetryManager(opts = {}) {
       try { return Math.round((process.memoryUsage().rss || 0) / (1024 * 1024)); } catch { return 0; }
     })();
     return {
-      hubRequests: metrics.hubRequests,
-      hubErrors: metrics.hubErrors,
+      hubRequests: b.hubRequests,
+      hubErrors: b.hubErrors,
       avgHubMs,
+      totalStreamsReturned: b.totalStreamsReturned,
+      configureViews: b.configureViews,
       bySlug: {
-        tr: metrics.bySlug.tr,
-        en: metrics.bySlug.en,
-        mix: metrics.bySlug.mix,
-        other: metrics.bySlug.other,
+        tr: b.bySlug.tr,
+        en: b.bySlug.en,
+        mix: b.bySlug.mix,
+        other: b.bySlug.other,
+      },
+      byLang: Object.assign({}, b.byLang),
+      byClient: {
+        nuvio: b.byClient.nuvio,
+        stremio: b.byClient.stremio,
+        cs3: b.byClient.cs3,
+      },
+      mediaTypes: {
+        movie: b.mediaTypes.movie,
+        series: b.mediaTypes.series,
       },
       muxEvents,
-      providerErrors: Object.assign({}, metrics.providerErrors),
+      providerErrors: Object.assign({}, b.providerErrors),
       memRssMb: rss,
     };
+  }
+
+  function getMetricsSnapshot() {
+    return snapshotFromBucket(metrics, true);
   }
 
   function findLogFiles() {
@@ -236,6 +309,16 @@ function createTelemetryManager(opts = {}) {
           }
         } catch {}
       }
+    }
+    const csHostLog = path.join(rootDir, 'cs-host', 'host.log');
+    if (!seen.has('cs-host-host.log')) {
+      try {
+        const st = fs.statSync(csHostLog);
+        if (st.isFile() && st.size > 0) {
+          seen.add('cs-host-host.log');
+          found.push({ name: 'cs-host-host.log', fullPath: csHostLog, bytes: st.size });
+        }
+      } catch {}
     }
     return found;
   }
@@ -320,7 +403,8 @@ function createTelemetryManager(opts = {}) {
         ffmpegAvailable: Boolean(ffVer),
         uptimeSec: Math.max(0, Math.round(process.uptime())),
         configSummary: safeCall(getConfigSummary, {}) || {},
-        metrics: getMetricsSnapshot(),
+        metrics: snapshotFromBucket(period, false),
+        diagnostics: periodDiagEvents.slice(-MAX_PERIOD_DIAG_EVENTS),
         sentAt: new Date().toISOString(),
       };
       const res = await fetchImpl(ingest.baseUrl + '/telemetry', {
@@ -331,6 +415,8 @@ function createTelemetryManager(opts = {}) {
       });
       if (res && res.ok) {
         const now = Date.now();
+        period = makeMetricBucket();
+        periodDiagEvents = [];
         try { writeSavedPrefs({ installId, lastTelemetryAt: now }); } catch {}
         return { ok: true, status: res.status };
       }
@@ -369,9 +455,6 @@ function createTelemetryManager(opts = {}) {
   }
 
   async function submitBugReport({ reason, description, acceptLogs } = {}) {
-    if (acceptLogs !== true) {
-      return { ok: false, status: 400, error: 'Log sharing consent is required to submit a bug report.' };
-    }
     const cleanReason = typeof reason === 'string' ? reason.trim() : '';
     if (!cleanReason) {
       return { ok: false, status: 400, error: 'A bug report reason is required.' };
@@ -385,22 +468,24 @@ function createTelemetryManager(opts = {}) {
     }
 
     const installId = ensureInstallId();
-    const ffmpegVersion = await probeFfmpegVersion();
-    const logs = collectSanitizedLogs();
+    const includeLogs = acceptLogs === true;
     const payload = {
       installId,
       version: String(safeCall(getLocalVersion, 'unknown') || 'unknown'),
       platform: getPlatformString(),
-      nodeVersion: process.version,
-      ffmpegVersion,
       reason: cleanReason.slice(0, 120),
       description: typeof description === 'string' ? description.trim().slice(0, 4000) : '',
-      includeLogs: true,
-      configSummary: safeCall(getConfigSummary, {}) || {},
-      metrics: getMetricsSnapshot(),
-      logs,
+      includeLogs,
       sentAt: new Date().toISOString(),
     };
+    if (includeLogs) {
+      payload.nodeVersion = process.version;
+      payload.ffmpegVersion = await probeFfmpegVersion();
+      payload.configSummary = safeCall(getConfigSummary, {}) || {};
+      payload.metrics = getMetricsSnapshot();
+      payload.recentEvents = lifetimeDiagEvents.slice(-MAX_LIFETIME_DIAG_EVENTS);
+      payload.logs = collectSanitizedLogs();
+    }
 
     try {
       const res = await fetchImpl(ingest.baseUrl + '/bug-report', {
@@ -426,6 +511,70 @@ function createTelemetryManager(opts = {}) {
         ok: false,
         status: 502,
         error: isTimeout ? 'Bug report request timed out.' : (err && err.message ? String(err.message) : 'Network error'),
+      };
+    }
+  }
+
+  async function submitSuggestion({ category, title, description, acceptLogs } = {}) {
+    const cleanCategory = typeof category === 'string' && category.trim() ? category.trim().slice(0, 64) : 'feature';
+    const cleanTitle = typeof title === 'string' ? title.trim().slice(0, 120) : '';
+    const cleanDesc = typeof description === 'string' ? description.trim().slice(0, 2000) : '';
+    if (cleanDesc.length < 3) {
+      return { ok: false, status: 400, error: 'Suggestion description must be at least 3 characters.' };
+    }
+    const ingest = getIngestConfig();
+    if (!ingest.enabled) {
+      return { ok: false, status: 503, error: 'Remote suggestions are disabled.' };
+    }
+    if (typeof fetchImpl !== 'function') {
+      return { ok: false, status: 502, error: 'HTTP client unavailable.' };
+    }
+
+    const installId = ensureInstallId();
+    const includeLogs = acceptLogs === true;
+    const payload = {
+      installId,
+      version: String(safeCall(getLocalVersion, 'unknown') || 'unknown'),
+      platform: getPlatformString(),
+      category: cleanCategory,
+      title: cleanTitle,
+      description: cleanDesc,
+      includeLogs,
+      sentAt: new Date().toISOString(),
+    };
+    if (includeLogs) {
+      payload.nodeVersion = process.version;
+      payload.ffmpegVersion = await probeFfmpegVersion();
+      payload.configSummary = safeCall(getConfigSummary, {}) || {};
+      payload.metrics = getMetricsSnapshot();
+      payload.recentEvents = lifetimeDiagEvents.slice(-MAX_LIFETIME_DIAG_EVENTS);
+      payload.logs = collectSanitizedLogs();
+    }
+
+    try {
+      const res = await fetchImpl(ingest.baseUrl + '/suggestion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      });
+      let body = null;
+      try { body = await res.json(); } catch {}
+      if (res && res.ok) {
+        return { ok: true, suggestionId: body && body.suggestionId ? String(body.suggestionId) : null };
+      }
+      const status = (res && res.status >= 400 && res.status < 600) ? res.status : 502;
+      return {
+        ok: false,
+        status,
+        error: (body && body.error) ? String(body.error) : ('Ingest returned HTTP ' + (res ? res.status : 0)),
+      };
+    } catch (err) {
+      const isTimeout = err && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      return {
+        ok: false,
+        status: 502,
+        error: isTimeout ? 'Suggestion request timed out.' : (err && err.message ? String(err.message) : 'Network error'),
       };
     }
   }
@@ -469,14 +618,18 @@ function createTelemetryManager(opts = {}) {
   return {
     ensureInstallId,
     recordHubRequest,
+    recordClientRequest,
+    recordConfigureView,
     recordProviderError,
     recordMuxEvent,
+    recordDiagEvent,
     getMetricsSnapshot,
     collectSanitizedLogs,
     getLogFilesSummary,
     setConsent,
     maybeSendTelemetry,
     submitBugReport,
+    submitSuggestion,
     startScheduler,
     stopScheduler,
     getUiState,

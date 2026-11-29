@@ -1,0 +1,1390 @@
+{
+  "version": 1,
+  "updatedAt": "2026-11-29",
+  "curated": [
+    {
+      "id": "trt1",
+      "lang": "tr",
+      "name": "TRT 1",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trt1.png",
+      "streams": [
+        {
+          "url": "https://tv-trt1.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "atv",
+      "lang": "tr",
+      "name": "ATV",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/atv.png",
+      "streams": [
+        {
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/atv/atv_1080p.m3u8",
+          "label": "ATV Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "kanald",
+      "lang": "tr",
+      "name": "Kanal D",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/kanald.png",
+      "streams": [
+        {
+          "url": "https://demiroren.daioncdn.net/kanald/kanald.m3u8?app=kanald_web&ce=3",
+          "label": "Kanal D Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "startv",
+      "lang": "tr",
+      "name": "Star TV",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/startv.png",
+      "streams": [
+        {
+          "url": "https://dogus.daioncdn.net/startv/startv_720p.m3u8?app=a20ac41e-bdc3-4aa1-934d-26b484480ac9&ce=3&sid=8l4w3lst4co5",
+          "label": "Star TV Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "nowtv",
+      "lang": "tr",
+      "name": "NOW",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/now.png",
+      "streams": [
+        {
+          "url": "https://uycyyuuzyh.turknet.ercdn.net/nphindgytw/nowtv/nowtv_720p.m3u8",
+          "label": "NOW Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "tv8",
+      "lang": "tr",
+      "name": "TV8",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tv8.png",
+      "streams": [
+        {
+          "url": "https://tv8.daioncdn.net/tv8/tv8.m3u8?app=7ddc255a-ef47-4e81-ab14-c0e5f2949788&ce=3",
+          "label": "TV8 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "tv85",
+      "lang": "tr",
+      "name": "TV8.5",
+      "category": "Entertainment",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tv8_5.png",
+      "streams": [
+        {
+          "url": "https://tv8.daioncdn.net/tv8bucuk/tv8bucuk.m3u8?app=tv8bucuk_web&ce=3",
+          "label": "TV8.5 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "a2",
+      "lang": "tr",
+      "name": "A2",
+      "category": "National",
+      "logo": "https://iatv.tmgrup.com.tr/site/v2/a2tv/i/a2tv-logo.png",
+      "streams": [
+        {
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/a2tv/a2tv.m3u8",
+          "label": "A2 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "beyaztv",
+      "lang": "tr",
+      "name": "Beyaz TV",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/beyaztv.png",
+      "streams": [
+        {
+          "url": "https://beyaztv-live.daioncdn.net/beyaztv/beyaztv.m3u8",
+          "label": "Beyaz TV Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "kanal7",
+      "lang": "tr",
+      "name": "Kanal 7 Avrupa",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/kanal7.png",
+      "streams": [
+        {
+          "url": "https://livetv.radyotvonline.net/kanal7live/kanal7avr/playlist.m3u8",
+          "label": "Kanal 7 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "tlc",
+      "lang": "tr",
+      "name": "TLC",
+      "category": "Entertainment",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tlc.png",
+      "streams": [
+        {
+          "url": "https://dogus.daioncdn.net/tlc/tlc.m3u8?app=tlc_web&ce=3",
+          "label": "TLC Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "dmax",
+      "lang": "tr",
+      "name": "DMAX",
+      "category": "Entertainment",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/dmax.png",
+      "streams": [
+        {
+          "url": "https://dogus.daioncdn.net/dmax/dmax.m3u8?app=dmax_web&ce=3",
+          "label": "DMAX Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "trt2",
+      "lang": "tr",
+      "name": "TRT 2",
+      "category": "Entertainment",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trt2.png",
+      "streams": [
+        {
+          "url": "https://tv-trt2.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "trtturk",
+      "lang": "tr",
+      "name": "TRT Türk",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtturk.png",
+      "streams": [
+        {
+          "url": "https://tv-trtturk.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "trtavaz",
+      "lang": "tr",
+      "name": "TRT Avaz",
+      "category": "National",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtavaz.png",
+      "streams": [
+        {
+          "url": "https://tv-trtavaz.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "tv360",
+      "lang": "tr",
+      "name": "360",
+      "category": "National",
+      "logo": "https://i.imgur.com/agn47sQ.png",
+      "streams": [
+        {
+          "url": "https://turkmedya-live.ercdn.net/tv360/tv360.m3u8",
+          "label": "360 Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "trthaber",
+      "lang": "tr",
+      "name": "TRT Haber",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trthaber.png",
+      "streams": [
+        {
+          "url": "https://tv-trthaber.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "ntv",
+      "lang": "tr",
+      "name": "NTV",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/ntv.png",
+      "streams": [
+        {
+          "url": "https://dogus.daioncdn.net/ntv/ntv.m3u8?app=ntv_web",
+          "label": "NTV Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "ahaber",
+      "lang": "tr",
+      "name": "A Haber",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/7/7c/Ahaber_Logo.png",
+      "streams": [
+        {
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/ahaber/ahaber.m3u8",
+          "label": "A Haber Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "halktv",
+      "lang": "tr",
+      "name": "Halk TV",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/halktv.png",
+      "streams": [
+        {
+          "url": "https://halktv-live.daioncdn.net/halktv/halktv.m3u8",
+          "label": "Halk TV Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "haberturk",
+      "lang": "tr",
+      "name": "Habertürk TV",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/haberturk.png",
+      "streams": [
+        {
+          "url": "https://tv.ensonhaber.com/haberturk/haberturk.m3u8",
+          "label": "Habertürk HD",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "haberglobal",
+      "lang": "tr",
+      "name": "Haber Global",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/haberglobal.png",
+      "streams": [
+        {
+          "url": "https://tv.ensonhaber.com/haberglobal/haberglobal.m3u8",
+          "label": "Haber Global HD",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "tele1",
+      "lang": "tr",
+      "name": "Tele 1",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tele1.png",
+      "streams": [
+        {
+          "url": "https://tele1-live.ercdn.net/tele1/tele1.m3u8",
+          "label": "Tele 1 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "tgrthaber",
+      "lang": "tr",
+      "name": "TGRT Haber",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tgrthaber.png",
+      "streams": [
+        {
+          "url": "https://canli.tgrthaber.com/tgrt.m3u8",
+          "label": "TGRT Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "ulketv",
+      "lang": "tr",
+      "name": "Ülke TV",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/ulketv.png",
+      "streams": [
+        {
+          "url": "https://livetv.radyotvonline.net/kanal7live/ulketv/playlist.m3u8",
+          "label": "Ülke TV Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "tv24",
+      "lang": "tr",
+      "name": "24 TV",
+      "category": "News",
+      "logo": "https://i.imgur.com/8FO41es.png",
+      "streams": [
+        {
+          "url": "https://turkmedya-live.ercdn.net/tv24/tv24.m3u8",
+          "label": "24 TV Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "cnnturk",
+      "lang": "tr",
+      "name": "CNN Türk",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/cnnturk.png",
+      "streams": [
+        {
+          "url": "http://85.117.61.84/cnnturk/index.m3u8",
+          "label": "CNN Türk HD",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "trtspor",
+      "lang": "tr",
+      "name": "TRT Spor",
+      "category": "Sports",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtspor.png",
+      "streams": [
+        {
+          "url": "https://trt.daioncdn.net/trtspor/master.m3u8?app=web&platform=trtspor",
+          "label": "TRT Official",
+          "res": 1440
+        },
+        {
+          "url": "https://tv-trtspor1.medya.trt.com.tr/master_1080.m3u8",
+          "label": "TRT Medya Backup",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "trtsporyildiz",
+      "lang": "tr",
+      "name": "TRT Spor Yıldız",
+      "category": "Sports",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtsporyildiz.png",
+      "streams": [
+        {
+          "url": "https://tv-trtspor2.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        },
+        {
+          "url": "https://trt.daioncdn.net/trtspor-yildiz/master.m3u8?app=web&platform=trtspor",
+          "label": "TRT DaionCDN Backup",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "aspor",
+      "lang": "tr",
+      "name": "A Spor",
+      "category": "Sports",
+      "logo": "https://i.imgur.com/ZhkZzLf.png",
+      "streams": [
+        {
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/aspor/aspor.m3u8",
+          "label": "A Spor Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "fbtv",
+      "lang": "tr",
+      "name": "FB TV",
+      "category": "Sports",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/fbtv.png",
+      "streams": [
+        {
+          "url": "http://1hskrdto.rocketcdn.com/fenerbahcetv.smil/playlist.m3u8",
+          "label": "FB TV HD",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "trtbelgesel",
+      "lang": "tr",
+      "name": "TRT Belgesel",
+      "category": "Documentary",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtbelgesel.png",
+      "streams": [
+        {
+          "url": "https://tv-trtbelgesel.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "cnbce",
+      "lang": "tr",
+      "name": "CNBC-e",
+      "category": "Business",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/cnbce.png",
+      "streams": [
+        {
+          "url": "https://hnpsechtsc.turknet.ercdn.net/xpnvudnlsv/cnbc-e/cnbc-e.m3u8",
+          "label": "CNBC-e Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "bloomberght",
+      "lang": "tr",
+      "name": "Bloomberg HT",
+      "category": "Business",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/bloomberght.png",
+      "streams": [
+        {
+          "url": "https://mumbai-edge.smartplaytv.in/BloombergHT/index.m3u8",
+          "label": "Bloomberg HT HD",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "ekoturk",
+      "lang": "tr",
+      "name": "Ekotürk",
+      "category": "Business",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/ekoturk.png",
+      "streams": [
+        {
+          "url": "https://cdn.ekoturk.net/hls/master.m3u8",
+          "label": "Ekotürk Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "trtcocuk",
+      "lang": "tr",
+      "name": "TRT Çocuk",
+      "category": "Kids",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtcocuk.png",
+      "streams": [
+        {
+          "url": "https://tv-trtcocuk.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "trtdiyanetcocuk",
+      "lang": "tr",
+      "name": "TRT Diyanet Çocuk",
+      "category": "Kids",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtcocuk.png",
+      "streams": [
+        {
+          "url": "https://tv-trtdiyanetcocuk.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "minikacocuk",
+      "lang": "tr",
+      "name": "Minika Çocuk",
+      "category": "Kids",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/minikacocuk.png",
+      "streams": [
+        {
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/minikago_cocuk/minikago_cocuk.m3u8",
+          "label": "Minika Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "minikago",
+      "lang": "tr",
+      "name": "Minika GO",
+      "category": "Kids",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/minikago.png",
+      "streams": [
+        {
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/minikago/minikago.m3u8",
+          "label": "Minika Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "trtmuzik",
+      "lang": "tr",
+      "name": "TRT Müzik",
+      "category": "Music",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtmuzik.png",
+      "streams": [
+        {
+          "url": "https://tv-trtmuzik.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "trteba",
+      "lang": "tr",
+      "name": "TRT EBA",
+      "category": "Education",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trteba.png",
+      "streams": [
+        {
+          "url": "https://tv-e-okul01.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "trtworld",
+      "lang": "en",
+      "name": "TRT World",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtworld.png",
+      "streams": [
+        {
+          "url": "https://tv-trtworld.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "trtarabi",
+      "lang": "ar",
+      "name": "TRT Arabi",
+      "category": "News",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/trtarabi.png",
+      "streams": [
+        {
+          "url": "https://tv-trtarabi.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "teve2",
+      "lang": "tr",
+      "name": "teve2",
+      "category": "Entertainment",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c8/Teve2_logo.svg/512px-Teve2_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://live.duhnet.tv/S2/HLS_LIVE/teve2np/playlist.m3u8",
+          "label": "teve2 Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "apara",
+      "lang": "tr",
+      "name": "A Para",
+      "category": "Business",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bf/A_Para_logo.svg/512px-A_Para_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/apara/apara.m3u8",
+          "label": "A Para Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "flashhaber",
+      "lang": "tr",
+      "name": "Flash Haber TV",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3e/Flash_Haber_TV_logo.svg/512px-Flash_Haber_TV_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://b01c02nl.mediatriple.net/videoonlylive/mtyycglqauzjhlive/broadcast_67c053c48829f.smil/playlist.m3u8",
+          "label": "Flash Haber Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "trtkurdi",
+      "lang": "tr",
+      "name": "TRT Kurdî",
+      "category": "National",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/79/TRT_Kurd%C3%AE_logo.svg/960px-TRT_Kurd%C3%AE_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://tv-trtkurdi.medya.trt.com.tr/master.m3u8",
+          "label": "TRT Official",
+          "res": 1440
+        }
+      ]
+    },
+    {
+      "id": "diyanettv",
+      "lang": "tr",
+      "name": "Diyanet TV",
+      "category": "General",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/43/Diyanet_TV_logo.svg/960px-Diyanet_TV_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://eustr73.mediatriple.net/videoonlylive/mtikoimxnztxlive/broadcast_5e3c14192aa92.smil/playlist.m3u8",
+          "label": "Diyanet Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "powerturktv",
+      "lang": "tr",
+      "name": "PowerTürk TV",
+      "category": "Music",
+      "logo": "https://i.imgur.com/9OPoXQG.png",
+      "streams": [
+        {
+          "url": "https://live.artidijitalmedya.com/artidijital_powerturktv/powerturktv/playlist.m3u8",
+          "label": "PowerTürk Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "dreamturk",
+      "lang": "tr",
+      "name": "Dream Türk",
+      "category": "Music",
+      "logo": "https://i.imgur.com/vJ8VaZi.png",
+      "streams": [
+        {
+          "url": "https://live.duhnet.tv/S2/HLS_LIVE/dreamturknp/playlist.m3u8",
+          "label": "Dream Türk Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "number1tv",
+      "lang": "tr",
+      "name": "Number 1 TV",
+      "category": "Music",
+      "logo": "https://i.imgur.com/02cDIBi.png",
+      "streams": [
+        {
+          "url": "https://b01c02nl.mediatriple.net/videoonlylive/mtkgeuihrlfwlive/broadcast_5c9e17cd59e8b.smil/playlist.m3u8",
+          "label": "Number 1 Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "aljazeera_en",
+      "lang": "en",
+      "name": "Al Jazeera English",
+      "category": "News",
+      "logo": "https://i.imgur.com/7bRVpnu.png",
+      "streams": [
+        {
+          "url": "https://live-hls-apps-aje-fa.getaj.net/AJE/index.m3u8",
+          "label": "Al Jazeera Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "dw_en",
+      "lang": "en",
+      "name": "DW English",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Deutsche_Welle_symbol_2012.svg/512px-Deutsche_Welle_symbol_2012.svg.png",
+      "streams": [
+        {
+          "url": "https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8",
+          "label": "DW Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "france24_en",
+      "lang": "en",
+      "name": "France 24 English",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/FRANCE_24_logo.svg/512px-FRANCE_24_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://live.france24.com/hls/live/2037218-b/F24_EN_HI_HLS/master_5000.m3u8",
+          "label": "France 24 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "skynews_en",
+      "lang": "en",
+      "name": "Sky News",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/de/Sky_news_logo.svg/512px-Sky_news_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://linear901-oo-hls0-prd-gtm.delivery.skycdp.com/17501/sde-fast-skynews/master.m3u8",
+          "label": "Sky News Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "cbsnews_en",
+      "lang": "en",
+      "name": "CBS News 24/7",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b0/CBS_News_247_logo.svg/960px-CBS_News_247_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://cbsn-us.cbsnstream.cbsnews.com/out/v1/55a8648e8f134e82a470f83d562deeca/master.m3u8",
+          "label": "CBS News Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "bloomberg_en",
+      "lang": "en",
+      "name": "Bloomberg TV",
+      "category": "Business",
+      "logo": "https://i.imgur.com/OuogLHx.png",
+      "streams": [
+        {
+          "url": "https://bloomberg.com/media-manifest/streams/us.m3u8",
+          "label": "Bloomberg Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "redbulltv",
+      "lang": "en",
+      "name": "Red Bull TV",
+      "category": "Sports",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3e/Red_Bull_TV_logo.svg/512px-Red_Bull_TV_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8",
+          "label": "Red Bull Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "nhkworld_en",
+      "lang": "en",
+      "name": "NHK World-Japan",
+      "category": "News",
+      "logo": "https://i.imgur.com/4ESi2La.png",
+      "streams": [
+        {
+          "url": "https://media-tyo.hls.nhkworld.jp/hls/wp/live/master.m3u8",
+          "label": "NHK Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "aljazeera_ar",
+      "lang": "ar",
+      "name": "Al Jazeera Arabic",
+      "category": "News",
+      "logo": "https://i.imgur.com/7bRVpnu.png",
+      "streams": [
+        {
+          "url": "https://live-hls-web-aja.getaj.net/AJA/index.m3u8",
+          "label": "Al Jazeera Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "dw_ar",
+      "lang": "ar",
+      "name": "DW Arabic",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Deutsche_Welle_symbol_2012.svg/512px-Deutsche_Welle_symbol_2012.svg.png",
+      "streams": [
+        {
+          "url": "https://dwamdstream103.akamaized.net/hls/live/2015526/dwstream103/index.m3u8",
+          "label": "DW Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "france24_ar",
+      "lang": "ar",
+      "name": "France 24 Arabic",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/FRANCE_24_logo.svg/512px-FRANCE_24_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://live.france24.com/hls/live/2037222-b/F24_AR_HI_HLS/master_5000.m3u8",
+          "label": "France 24 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "skynews_ar",
+      "lang": "ar",
+      "name": "Sky News Arabia",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/Sky_News_Arabia_logo.svg/512px-Sky_News_Arabia_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://live-stream.skynewsarabia.com/c-horizontal-channel/horizontal-stream/index.m3u8",
+          "label": "Sky News Arabia Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "alarabiya",
+      "lang": "ar",
+      "name": "Al Arabiya",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/45/Al_Arabiya_logo.svg/512px-Al_Arabiya_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://live.alarabiya.net/alarabiapublish/alarabiya.smil/playlist.m3u8",
+          "label": "Al Arabiya Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "tagesschau24",
+      "lang": "de",
+      "name": "tagesschau24",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9f/Tagesschau24_Logo_2015.svg/512px-Tagesschau24_Logo_2015.svg.png",
+      "streams": [
+        {
+          "url": "https://tagesschau.akamaized.net/hls/live/2020115/tagesschau/tagesschau_1/master.m3u8",
+          "label": "ARD Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "france24_fr",
+      "lang": "fr",
+      "name": "France 24",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/FRANCE_24_logo.svg/512px-FRANCE_24_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://live.france24.com/hls/live/2037179-b/F24_FR_HI_HLS/master_5000.m3u8",
+          "label": "France 24 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "bfmtv_fr",
+      "lang": "fr",
+      "name": "BFM TV",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0b/BFM_TV_logo_%282019%29.svg/512px-BFM_TV_logo_%282019%29.svg.png",
+      "streams": [
+        {
+          "url": "https://ncdn-live-bfm.pfd.sfr.net/shls/LIVE$BFM_TV/index.m3u8?start=LIVE&end=END",
+          "label": "BFM Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "franceinfo_fr",
+      "lang": "fr",
+      "name": "Franceinfo",
+      "category": "News",
+      "logo": "https://i.imgur.com/eITXz6A.png",
+      "streams": [
+        {
+          "url": "https://r.eu.cdn-redge.media/livehls/oeu/mt/live/france_info/live.livx/playlist.m3u8",
+          "label": "Franceinfo Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "tv5monde_fr",
+      "lang": "fr",
+      "name": "TV5Monde",
+      "category": "General",
+      "logo": "https://i.imgur.com/WmRbudc.png",
+      "streams": [
+        {
+          "url": "https://n-5-2.eu.cdn-redge.media/livehls/oeu/mt/live/tv5_monde_fbs/live.livx/playlist.m3u8",
+          "label": "TV5Monde Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "dw_es",
+      "lang": "es",
+      "name": "DW Español",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Deutsche_Welle_symbol_2012.svg/512px-Deutsche_Welle_symbol_2012.svg.png",
+      "streams": [
+        {
+          "url": "https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/index.m3u8",
+          "label": "DW Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "france24_es",
+      "lang": "es",
+      "name": "France 24 Español",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/FRANCE_24_logo.svg/512px-FRANCE_24_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://live.france24.com/hls/live/2037220-b/F24_ES_HI_HLS/master_5000.m3u8",
+          "label": "France 24 Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "rtve24h",
+      "lang": "es_es",
+      "name": "RTVE 24h",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/59/24h_tve_logo.svg/512px-24h_tve_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://ztnr.rtve.es/ztnr/1694255.m3u8",
+          "label": "RTVE Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "tgcom24_it",
+      "lang": "it",
+      "name": "TGCom24",
+      "category": "News",
+      "logo": "https://i.imgur.com/fPmvbGH.png",
+      "streams": [
+        {
+          "url": "https://d3k8wzt41aflvx.cloudfront.net/TGCOM24/Live.m3u8",
+          "label": "Mediaset Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "arirang_ko",
+      "lang": "ko",
+      "name": "Arirang TV",
+      "category": "General",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/6d/Arirang_TV_logo.svg/512px-Arirang_TV_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://amdlive-ch01-ctnd-com.akamaized.net/arirang_1ch/smil:arirang_1ch.smil/playlist.m3u8",
+          "label": "Arirang Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "ddnews_hi",
+      "lang": "hi",
+      "name": "DD News",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/en/thumb/5/5c/DD_News_logo.svg/512px-DD_News_logo.svg.png",
+      "streams": [
+        {
+          "url": "https://d3eyhgoylams0m.cloudfront.net/v1/manifest/93ce20f0f52760bf38be911ff4c91ed02aa2fd92/ed7bd2c7-8d10-4051-b397-2f6b90f99acb/562ee8f9-9950-48a0-ba1d-effa00cf0478/2.m3u8",
+          "label": "Prasar Bharati Official",
+          "res": 720
+        }
+      ]
+    }
+  ],
+  "playlists": {
+    "tr": [
+      {
+        "name": "IPTV-org Turkey",
+        "url": "https://iptv-org.github.io/iptv/countries/tr.m3u",
+        "enabled": true
+      }
+    ],
+    "en": [
+      {
+        "name": "IPTV-org English",
+        "url": "https://iptv-org.github.io/iptv/languages/eng.m3u",
+        "enabled": true
+      }
+    ],
+    "es": [
+      {
+        "name": "IPTV-org Spanish",
+        "url": "https://iptv-org.github.io/iptv/languages/spa.m3u",
+        "enabled": true
+      }
+    ],
+    "es_es": [
+      {
+        "name": "IPTV-org Spain",
+        "url": "https://iptv-org.github.io/iptv/countries/es.m3u",
+        "enabled": true
+      }
+    ],
+    "es_la": [
+      {
+        "name": "IPTV-org Mexico",
+        "url": "https://iptv-org.github.io/iptv/countries/mx.m3u",
+        "enabled": true
+      }
+    ],
+    "fr": [
+      {
+        "name": "IPTV-org France",
+        "url": "https://iptv-org.github.io/iptv/countries/fr.m3u",
+        "enabled": true
+      }
+    ],
+    "fr_ca": [
+      {
+        "name": "IPTV-org Canada",
+        "url": "https://iptv-org.github.io/iptv/countries/ca.m3u",
+        "enabled": true
+      }
+    ],
+    "de": [
+      {
+        "name": "IPTV-org Germany",
+        "url": "https://iptv-org.github.io/iptv/countries/de.m3u",
+        "enabled": true
+      }
+    ],
+    "it": [
+      {
+        "name": "IPTV-org Italy",
+        "url": "https://iptv-org.github.io/iptv/countries/it.m3u",
+        "enabled": true
+      }
+    ],
+    "pt": [
+      {
+        "name": "IPTV-org Portugal",
+        "url": "https://iptv-org.github.io/iptv/countries/pt.m3u",
+        "enabled": true
+      }
+    ],
+    "pt_br": [
+      {
+        "name": "IPTV-org Brazil",
+        "url": "https://iptv-org.github.io/iptv/countries/br.m3u",
+        "enabled": true
+      }
+    ],
+    "ru": [
+      {
+        "name": "IPTV-org Russia",
+        "url": "https://iptv-org.github.io/iptv/countries/ru.m3u",
+        "enabled": true
+      }
+    ],
+    "ar": [
+      {
+        "name": "IPTV-org Arabic",
+        "url": "https://iptv-org.github.io/iptv/languages/ara.m3u",
+        "enabled": true
+      }
+    ],
+    "ja": [
+      {
+        "name": "IPTV-org Japan",
+        "url": "https://iptv-org.github.io/iptv/countries/jp.m3u",
+        "enabled": true
+      }
+    ],
+    "ko": [
+      {
+        "name": "IPTV-org South Korea",
+        "url": "https://iptv-org.github.io/iptv/countries/kr.m3u",
+        "enabled": true
+      }
+    ],
+    "zh": [
+      {
+        "name": "IPTV-org Chinese",
+        "url": "https://iptv-org.github.io/iptv/languages/zho.m3u",
+        "enabled": true
+      }
+    ],
+    "zh_cn": [
+      {
+        "name": "IPTV-org China",
+        "url": "https://iptv-org.github.io/iptv/countries/cn.m3u",
+        "enabled": true
+      }
+    ],
+    "zh_tw": [
+      {
+        "name": "IPTV-org Taiwan",
+        "url": "https://iptv-org.github.io/iptv/countries/tw.m3u",
+        "enabled": true
+      }
+    ],
+    "yue": [
+      {
+        "name": "IPTV-org Hong Kong",
+        "url": "https://iptv-org.github.io/iptv/countries/hk.m3u",
+        "enabled": true
+      }
+    ],
+    "hi": [
+      {
+        "name": "IPTV-org India",
+        "url": "https://iptv-org.github.io/iptv/countries/in.m3u",
+        "enabled": true
+      }
+    ],
+    "id": [
+      {
+        "name": "IPTV-org Indonesia",
+        "url": "https://iptv-org.github.io/iptv/countries/id.m3u",
+        "enabled": true
+      }
+    ],
+    "pl": [
+      {
+        "name": "IPTV-org Poland",
+        "url": "https://iptv-org.github.io/iptv/countries/pl.m3u",
+        "enabled": true
+      }
+    ],
+    "nl": [
+      {
+        "name": "IPTV-org Netherlands",
+        "url": "https://iptv-org.github.io/iptv/countries/nl.m3u",
+        "enabled": true
+      }
+    ],
+    "uk": [
+      {
+        "name": "IPTV-org Ukraine",
+        "url": "https://iptv-org.github.io/iptv/countries/ua.m3u",
+        "enabled": true
+      }
+    ],
+    "vi": [
+      {
+        "name": "IPTV-org Vietnam",
+        "url": "https://iptv-org.github.io/iptv/countries/vn.m3u",
+        "enabled": true
+      }
+    ],
+    "th": [
+      {
+        "name": "IPTV-org Thailand",
+        "url": "https://iptv-org.github.io/iptv/countries/th.m3u",
+        "enabled": true
+      }
+    ],
+    "fa": [
+      {
+        "name": "IPTV-org Iran",
+        "url": "https://iptv-org.github.io/iptv/countries/ir.m3u",
+        "enabled": true
+      }
+    ],
+    "el": [
+      {
+        "name": "IPTV-org Greece",
+        "url": "https://iptv-org.github.io/iptv/countries/gr.m3u",
+        "enabled": true
+      }
+    ],
+    "sv": [
+      {
+        "name": "IPTV-org Sweden",
+        "url": "https://iptv-org.github.io/iptv/countries/se.m3u",
+        "enabled": true
+      }
+    ],
+    "no": [
+      {
+        "name": "IPTV-org Norway",
+        "url": "https://iptv-org.github.io/iptv/countries/no.m3u",
+        "enabled": true
+      }
+    ],
+    "da": [
+      {
+        "name": "IPTV-org Denmark",
+        "url": "https://iptv-org.github.io/iptv/countries/dk.m3u",
+        "enabled": true
+      }
+    ],
+    "fi": [
+      {
+        "name": "IPTV-org Finland",
+        "url": "https://iptv-org.github.io/iptv/countries/fi.m3u",
+        "enabled": true
+      }
+    ],
+    "cs": [
+      {
+        "name": "IPTV-org Czechia",
+        "url": "https://iptv-org.github.io/iptv/countries/cz.m3u",
+        "enabled": true
+      }
+    ],
+    "ro": [
+      {
+        "name": "IPTV-org Romania",
+        "url": "https://iptv-org.github.io/iptv/countries/ro.m3u",
+        "enabled": true
+      }
+    ],
+    "hu": [
+      {
+        "name": "IPTV-org Hungary",
+        "url": "https://iptv-org.github.io/iptv/countries/hu.m3u",
+        "enabled": true
+      }
+    ],
+    "ms": [
+      {
+        "name": "IPTV-org Malaysia",
+        "url": "https://iptv-org.github.io/iptv/countries/my.m3u",
+        "enabled": true
+      }
+    ],
+    "tl": [
+      {
+        "name": "IPTV-org Philippines",
+        "url": "https://iptv-org.github.io/iptv/countries/ph.m3u",
+        "enabled": true
+      }
+    ],
+    "ur": [
+      {
+        "name": "IPTV-org Pakistan",
+        "url": "https://iptv-org.github.io/iptv/countries/pk.m3u",
+        "enabled": true
+      }
+    ],
+    "bn": [
+      {
+        "name": "IPTV-org Bangladesh",
+        "url": "https://iptv-org.github.io/iptv/countries/bd.m3u",
+        "enabled": true
+      }
+    ],
+    "pa": [
+      {
+        "name": "IPTV-org Punjabi",
+        "url": "https://iptv-org.github.io/iptv/languages/pan.m3u",
+        "enabled": true
+      }
+    ],
+    "ta": [
+      {
+        "name": "IPTV-org Tamil",
+        "url": "https://iptv-org.github.io/iptv/languages/tam.m3u",
+        "enabled": true
+      }
+    ],
+    "te": [
+      {
+        "name": "IPTV-org Telugu",
+        "url": "https://iptv-org.github.io/iptv/languages/tel.m3u",
+        "enabled": true
+      }
+    ],
+    "mr": [
+      {
+        "name": "IPTV-org Marathi",
+        "url": "https://iptv-org.github.io/iptv/languages/mar.m3u",
+        "enabled": true
+      }
+    ],
+    "gu": [
+      {
+        "name": "IPTV-org Gujarati",
+        "url": "https://iptv-org.github.io/iptv/languages/guj.m3u",
+        "enabled": true
+      }
+    ],
+    "kn": [
+      {
+        "name": "IPTV-org Kannada",
+        "url": "https://iptv-org.github.io/iptv/languages/kan.m3u",
+        "enabled": true
+      }
+    ],
+    "ml": [
+      {
+        "name": "IPTV-org Malayalam",
+        "url": "https://iptv-org.github.io/iptv/languages/mal.m3u",
+        "enabled": true
+      }
+    ]
+  }
+}

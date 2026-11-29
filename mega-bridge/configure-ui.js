@@ -1,6 +1,29 @@
 'use strict';
 
+const fs = require('fs');
+const path = require('path');
 const { UI_LANG_META, I18N, resolveUiLang } = require('./configure-i18n');
+
+const DEFAULT_QUAL_BADGE_URLS = {
+  '2160p': 'https://raw.githubusercontent.com/farizmohd70/FR-Badges/main/Badges-Neon-Icon/4k.png',
+  '1440p': 'https://raw.githubusercontent.com/farizmohd70/FR-Badges/main/Badges-Neon-Icon/1440p.png',
+  '1080p': 'https://raw.githubusercontent.com/farizmohd70/FR-Badges/main/Badges-Neon-Icon/1080p.png',
+  '720p': 'https://raw.githubusercontent.com/farizmohd70/FR-Badges/main/Badges-Neon-Icon/720p.png',
+  '480p': 'https://raw.githubusercontent.com/farizmohd70/FR-Badges/main/Badges-Neon-Icon/480p.png',
+};
+const QUAL_BADGE_URLS = (() => {
+  const out = Object.assign({}, DEFAULT_QUAL_BADGE_URLS);
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'badges-custom.json'), 'utf8'));
+    const filters = Array.isArray(raw && raw.filters) ? raw.filters : [];
+    const idMap = { 'res-4k': '2160p', 'res-1440p': '1440p', 'res-1080p': '1080p', 'res-720p': '720p', 'res-480p': '480p' };
+    for (const f of filters) {
+      const qId = f && idMap[f.id];
+      if (qId && typeof f.imageURL === 'string' && /^https?:\/\//.test(f.imageURL)) out[qId] = f.imageURL;
+    }
+  } catch {}
+  return out;
+})();
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -123,21 +146,19 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   }).join('\n');
 
   const allQuals = [
-    { id: '2160p', label: '4K', sub: '2160p UHD' },
-    { id: '1440p', label: '2K', sub: '1440p QHD' },
-    { id: '1080p', label: '1080p', sub: 'Full HD' },
-    { id: '720p', label: '720p', sub: 'HD' },
-    { id: '480p', label: '480p', sub: 'SD' },
+    { id: '2160p', label: '4K', sub: '2160p UHD', img: QUAL_BADGE_URLS['2160p'] },
+    { id: '1440p', label: '2K', sub: '1440p QHD', img: QUAL_BADGE_URLS['1440p'] },
+    { id: '1080p', label: '1080p', sub: 'Full HD', img: QUAL_BADGE_URLS['1080p'] },
+    { id: '720p', label: '720p', sub: 'HD', img: QUAL_BADGE_URLS['720p'] },
+    { id: '480p', label: '480p', sub: 'SD', img: QUAL_BADGE_URLS['480p'] },
   ];
   const selectedQuals = new Set((cfg.quals && cfg.quals.length) ? cfg.quals : (cfg.no4k ? ['1440p', '1080p', '720p'] : ['2160p', '1440p', '1080p', '720p']));
   const qualCards = allQuals.map((q) => {
     const qChecked = selectedQuals.has(q.id) ? 'checked' : '';
-    return '<label class="qual-item' + (qChecked ? ' is-selected' : '') + '" data-qual="' + esc(q.id) + '">' +
+    return '<label class="qual-item' + (qChecked ? ' is-selected' : '') + '" data-qual="' + esc(q.id) + '" title="' + esc(q.label + ' · ' + q.sub) + '">' +
       '<input class="sr" type="checkbox" name="qual" value="' + esc(q.id) + '" ' + qChecked + ' />' +
-      '<span class="qual-meta">' +
-        '<span class="qual-name">' + esc(q.label) + '</span>' +
-        '<span class="qual-sub">' + esc(q.sub) + '</span>' +
-      '</span>' +
+      '<img class="qual-badge-img" src="' + esc(q.img) + '" alt="' + esc(q.label + ' ' + q.sub) + '" loading="lazy" decoding="async" />' +
+      '<span class="sr">' + esc(q.label + ' ' + q.sub) + '</span>' +
       '<span class="chk" aria-hidden="true"><svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2,6.5 4.8,9.2 10,3"/></svg></span>' +
     '</label>';
   }).join('\n');
@@ -161,6 +182,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const mixScope = cfg.mixScope === 'custom' ? 'custom' : 'all';
   const mixLangsInit = Array.isArray(cfg.mixLangs) ? cfg.mixLangs.slice() : [];
   const mixSyncOn = cfg.mixSync !== false ? 'checked' : '';
+  const liveTvOn = cfg.liveTv !== false ? 'checked' : '';
 
   const perQualLimitCards = allQuals.map((q) => {
     const val = Number.isInteger(qlimMap[q.id]) ? qlimMap[q.id] : qlimAll;
@@ -265,8 +287,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.hui-option__check{position:absolute;inset-block:0;inset-inline-end:10px;margin:auto 0;width:15px;height:15px;display:inline-flex;align-items:center;justify-content:center;color:var(--primary);opacity:0;transform:scale(.75);transition:opacity 120ms ease,transform 120ms cubic-bezier(.4,0,.2,1)}' +
     '.hui-option[aria-selected="true"] .hui-option__check{opacity:1;transform:scale(1)}' +
     '@media (prefers-reduced-motion:reduce){.hui-select__trigger,.hui-select__indicator,.hui-select__popover,.hui-option,.hui-option__check{transition:none}}' +
-    '.icon-btn{width:36px;height:36px;padding:0;border-radius:5px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg-muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;box-shadow:var(--shadow-sm);transition:border-color .15s,color .15s,background .15s}' +
-    '.icon-btn:hover{border-color:var(--primary);color:var(--fg);background:var(--surface-2)}' +
+    '.icon-btn{width:auto;height:auto;padding:2px;border:0;background:transparent;color:var(--fg-muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;box-shadow:none;transition:transform .14s,opacity .14s,color .15s}' +
+    '.icon-btn:hover{color:var(--fg);transform:scale(1.12)}' +
     '.upd-bar{background:var(--surface);border:1px solid var(--border);border-radius:5px;padding:6px 12px;min-height:36px;display:flex;flex-direction:column;justify-content:center;gap:6px;transition:border-color .15s,box-shadow .15s;max-width:100%;box-shadow:var(--shadow-sm)}' +
     '.upd-bar.is-avail,.upd-bar.is-busy{border-color:var(--primary);box-shadow:0 0 0 1px var(--primary-soft)}' +
     '.upd-bar.is-done{border-color:var(--ok)}' +
@@ -336,7 +358,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.inst-card .status:empty{display:none}' +
     '.panel-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border);background:linear-gradient(180deg,var(--surface),var(--surface-2) 160%)}' +
     '.panel-title-wrap{display:inline-flex;align-items:center;gap:9px;min-width:0}' +
-    '.panel-ico{display:block;width:20px;height:20px;color:var(--primary);flex-shrink:0}' +
+    '.panel-ico{display:block;width:22px;height:22px;color:var(--primary);flex-shrink:0}' +
     '.panel-title{font-size:13.5px;font-weight:650;letter-spacing:-.01em;color:var(--fg)}' +
     '.panel-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}' +
     '.count{font-size:11.5px;font-weight:600;color:var(--fg-muted);background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-sm);padding:3px 9px;font-variant-numeric:tabular-nums;white-space:nowrap}' +
@@ -356,12 +378,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.lang-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));gap:8px;align-content:start;max-height:362px;overflow-y:auto;overflow-x:hidden;padding-inline-end:6px;-webkit-overflow-scrolling:touch}' +
     '.lang-empty{grid-column:1/-1;padding:18px 12px;text-align:center;font-size:12.5px;color:var(--fg-muted);background:var(--surface-2);border:1px dashed var(--border-strong);border-radius:var(--r-md)}' +
     '.qual-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}' +
-    '.qual-item{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);cursor:pointer;transition:background .12s,border-color .12s,transform .08s;user-select:none}' +
+    '.qual-item{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:56px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);cursor:pointer;transition:background .12s,border-color .12s,transform .08s;user-select:none}' +
+    '.qual-badge-img{display:block;height:28px;width:auto;max-width:calc(100% - 26px);object-fit:contain;object-position:left center;opacity:.75;transition:opacity .12s,transform .12s}' +
+    '.qual-item.is-selected .qual-badge-img,.qual-item:hover .qual-badge-img{opacity:1}' +
+    ':root[data-theme="light"] .qual-badge-img{filter:drop-shadow(0 1px 2px rgba(15,23,42,.38)) contrast(1.08)}' +
     '.qual-item,.lang-item,.qlim-card{min-width:0}' +
     '.qual-item:hover{background:var(--surface-hover);border-color:var(--border-strong)}' +
     '.qual-item.is-selected{background:var(--primary-soft);border-color:var(--primary)}' +
     '.qual-item.is-selected .chk{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
-    '.qual-meta{display:flex;flex-direction:column;min-width:0;gap:1px}' +
+    '.qual-meta{display:flex;flex-direction:column;min-width:0;flex:1;gap:1px}' +
+    '.link-btn{display:inline-flex;align-items:center;gap:5px}' +
     '.qual-name{font-size:13.5px;font-weight:700;color:var(--fg);font-variant-numeric:tabular-nums}' +
     '.qual-sub{font-size:11px;color:var(--fg-muted)}' +
     '.sr{position:absolute;opacity:0;pointer-events:none;width:1px;height:1px}' +
@@ -494,6 +520,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.btn:active{transform:translateY(1px)}' +
     '.btn-primary{background:var(--primary);color:var(--primary-fg);box-shadow:0 6px 16px -8px rgba(0,111,238,.75)}' +
     '.btn-primary:hover{background:var(--primary-hover)}' +
+    '.btn-suggest{background:#7c3aed;color:#fff;box-shadow:0 6px 16px -8px rgba(124,58,237,.75)}' +
+    '.btn-suggest:hover{background:#6d28d9}' +
+    '.btn-suggest:disabled{opacity:.48;cursor:not-allowed}' +
     '.btn-flat{background:var(--surface-2);color:var(--fg);border-color:var(--border-strong)}' +
     '.btn-flat:hover{background:var(--surface-hover);border-color:var(--primary)}' +
     '.unsaved-dot{width:7px;height:7px;border-radius:var(--r-pill);background:#fde047;display:none;flex-shrink:0}' +
@@ -567,6 +596,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.bug-chip{padding:6px 11px;border-radius:var(--r-md);border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);font:inherit;font-size:12px;font-weight:600;cursor:pointer;transition:background .12s,border-color .12s,color .12s}' +
     '.bug-chip:hover{border-color:var(--primary);background:var(--primary-soft)}' +
     '.bug-chip.is-active{background:var(--primary);border-color:var(--primary);color:#fff}' +
+    '.bug-chip.is-suggest:hover{border-color:#7c3aed;background:rgba(124,58,237,.16)}' +
+    '.bug-chip.is-suggest.is-active{background:#7c3aed;border-color:#7c3aed;color:#fff}' +
+    '.suggest-inp{width:100%;height:38px;padding:0 12px;border:1px solid var(--border-strong);border-radius:var(--r-md);background:var(--surface-2);color:var(--fg);font:inherit;font-size:12.5px;outline:none;transition:border-color .15s,background .15s,box-shadow .15s}' +
+    '.suggest-inp:focus{border-color:#7c3aed;background:var(--surface);box-shadow:0 0 0 3px rgba(124,58,237,.25)}' +
+    '.bug-textarea.is-suggest:focus{border-color:#7c3aed;box-shadow:0 0 0 3px rgba(124,58,237,.25)}' +
     '.bug-textarea{width:100%;min-height:92px;max-height:220px;resize:vertical;padding:10px 12px;border:1px solid var(--border-strong);border-radius:var(--r-md);background:var(--surface-2);color:var(--fg);font:inherit;font-size:12.5px;line-height:1.45;outline:none;transition:border-color .15s,background .15s,box-shadow .15s}' +
     '.bug-textarea:focus{border-color:var(--primary);background:var(--surface);box-shadow:0 0 0 3px var(--primary-ring)}' +
     '.bug-info{display:flex;flex-direction:column;gap:5px;padding:10px 12px;border-radius:var(--r-md);border:1px solid var(--border-strong);background:var(--surface-2);font-size:12px;color:var(--fg-muted);line-height:1.45}' +
@@ -594,7 +628,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '.hui-select--compact .hui-select__trigger{width:100%;min-width:0;max-width:100%;min-height:40px;font-size:15px}' +
       '.hui-select--full .hui-select__trigger{min-height:42px;font-size:15px}' +
       '.hui-option{min-height:40px;font-size:14.5px}' +
-      '.icon-btn{width:40px;height:40px}' +
+      '.icon-btn{padding:4px}' +
       '.upd-bar{padding:8px 12px;width:100%}' +
       '.upd-top{flex-direction:column;align-items:stretch;gap:8px}' +
       '.upd-msg{white-space:normal;line-height:1.35}' +
@@ -700,7 +734,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-langs">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="7"/><path d="M2.5 9h13"/><path d="M9 2a10.5 10.5 0 0 1 0 14a10.5 10.5 0 0 1 0-14z"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcLangG2)" d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2S2 6.477 2 12s4.477 10 10 10"/><path fill="url(#fcLangG1)" fill-rule="evenodd" d="M9.115 2.422a9.6 9.6 0 0 0-.85 1.704c-.48 1.23-.838 2.723-1.049 4.374H2.63q-.271.725-.43 1.5h4.87a29 29 0 0 0 .088 5h-4.7q.246.78.61 1.5h4.297c.215 1.255.52 2.397.9 3.374c.246.63.53 1.205.85 1.704A10 10 0 0 0 12 22a10 10 0 0 0 2.885-.422a9.6 9.6 0 0 0 .85-1.704c.38-.977.685-2.119.9-3.374h4.298q.364-.72.61-1.5h-4.7a29 29 0 0 0 .088-5h4.87a10 10 0 0 0-.43-1.5h-4.587c-.21-1.651-.57-3.144-1.05-4.374a9.6 9.6 0 0 0-.849-1.704A10 10 0 0 0 12 2a10 10 0 0 0-2.885.422M8.73 8.5c.2-1.47.522-2.774.934-3.829c.36-.92.77-1.612 1.194-2.062C11.278 2.163 11.663 2 12 2s.723.163 1.143.609c.423.45.835 1.142 1.194 2.062c.412 1.055.734 2.36.934 3.829zM12 22c.338 0 .723-.163 1.143-.609c.423-.45.835-1.142 1.194-2.062c.316-.81.58-1.765.775-2.829H8.888c.196 1.064.46 2.02.775 2.829c.36.92.77 1.612 1.194 2.062c.42.446.805.609 1.143.609M8.5 12c0 1.048.058 2.055.166 3h6.668a27 27 0 0 0 .094-5H8.573a27 27 0 0 0-.073 2" clip-rule="evenodd"/><defs><radialGradient id="fcLangG1" cx="0" cy="0" r="1" gradientTransform="rotate(224.662 12.654 4.738)scale(16.0089 16.0078)" gradientUnits="userSpaceOnUse"><stop stop-color="#25a2f0"/><stop offset=".974" stop-color="#3bd5ff"/></radialGradient><linearGradient id="fcLangG2" x1="6.444" x2="20.889" y1="5.333" y2="18.667" gradientUnits="userSpaceOnUse"><stop stop-color="#29c3ff"/><stop offset="1" stop-color="#2052cb"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secLangs">' + esc(tr('secLangs')) + '</span>' +
             '</div>' +
             '<div class="panel-actions">' +
@@ -724,7 +758,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="reposPanel">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5L2.5 6l6.5 3.5L15.5 6 9 2.5z"/><path d="M2.5 9.5L9 13l6.5-3.5"/><path d="M2.5 13L9 16.5l6.5-3.5"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcRepoG1)" d="M3 5.25A2.25 2.25 0 0 1 5.25 3h5a2.25 2.25 0 0 1 2.25 2.25V11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path fill="url(#fcRepoG2)" d="M18.75 11.5A2.25 2.25 0 0 1 21 13.75v5A2.25 2.25 0 0 1 18.75 21H13a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1z"/><path fill="url(#fcRepoG3)" d="M12.5 20a1 1 0 0 1-1 1H5.25A2.25 2.25 0 0 1 3 18.75V12.5a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1z"/><path fill="url(#fcRepoG4)" d="M15.41 2.159a2.25 2.25 0 0 1 3.182 0l3.252 3.251a2.25 2.25 0 0 1 0 3.182l-3.252 3.252a2.25 2.25 0 0 1-3.182 0l-3.25-3.252a2.25 2.25 0 0 1 0-3.182z"/><defs><linearGradient id="fcRepoG1" x1="3" x2="11.987" y1="3" y2="12.486" gradientUnits="userSpaceOnUse"><stop stop-color="#b9c0c7"/><stop offset="1" stop-color="#889096"/></linearGradient><linearGradient id="fcRepoG2" x1="21" x2="12.191" y1="20.321" y2="11.976" gradientUnits="userSpaceOnUse"><stop stop-color="#63686e"/><stop offset="1" stop-color="#889096"/></linearGradient><linearGradient id="fcRepoG3" x1="3" x2="12.5" y1="11.5" y2="17.607" gradientUnits="userSpaceOnUse"><stop stop-color="#55595e"/><stop offset="1" stop-color="#383b3d"/></linearGradient><linearGradient id="fcRepoG4" x1="20.565" x2="14.385" y1="10.002" y2="2.38" gradientUnits="userSpaceOnUse"><stop stop-color="#2764e7"/><stop offset="1" stop-color="#36dff1"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secRepos">' + esc(tr('secRepos')) + '</span>' +
             '</div>' +
             '<div class="panel-actions">' +
@@ -738,14 +772,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-quals">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="13" height="10" rx="2"/><path d="M6.5 16h5"/><path d="M9 13.5V16"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><path fill="url(#qualIcoG1)" d="m11 12 8.255-5.704c1.161-.802 2.745.03 2.745 1.44v8.528c0 1.41-1.584 2.242-2.745 1.44z"/><path fill="url(#qualIcoG2)" fill-opacity=".75" d="m11 12 8.255-5.704c1.161-.802 2.745.03 2.745 1.44v8.528c0 1.41-1.584 2.242-2.745 1.44z"/><path fill="url(#qualIcoG3)" d="M2 8.25A3.25 3.25 0 0 1 5.25 5h6.5A3.25 3.25 0 0 1 15 8.25v7.5A3.25 3.25 0 0 1 11.75 19h-6.5A3.25 3.25 0 0 1 2 15.75z"/><path fill="url(#qualIcoG4)" d="M4 15a2 2 0 0 1 2-2h5a2 2 0 1 1 0 4H6a2 2 0 0 1-2-2" opacity=".5"/><path fill="#babaff" d="M6 14a1 1 0 1 0 0 2h2a1 1 0 1 0 0-2zm5 2a1 1 0 1 0 0-2 1 1 0 0 0 0 2"/><defs><radialGradient id="qualIcoG1" cx="0" cy="0" r="1" gradientTransform="matrix(5 18.50003 -31.06105 8.39487 17 3)" gradientUnits="userSpaceOnUse"><stop offset=".081" stop-color="#f08af4"/><stop offset=".394" stop-color="#9c6cfe"/><stop offset="1" stop-color="#4e44db"/></radialGradient><radialGradient id="qualIcoG3" cx="0" cy="0" r="1" gradientTransform="rotate(44.73 -6.966 2.35) scale(21.0535 44.2355)" gradientUnits="userSpaceOnUse"><stop stop-color="#f08af4"/><stop offset=".341" stop-color="#9c6cfe"/><stop offset="1" stop-color="#4e44db"/></radialGradient><linearGradient id="qualIcoG2" x1="14.056" x2="21.993" y1="12" y2="11.767" gradientUnits="userSpaceOnUse"><stop stop-color="#312a9a"/><stop offset="1" stop-color="#312a9a" stop-opacity="0"/></linearGradient><linearGradient id="qualIcoG4" x1="3.796" x2="5.154" y1="13" y2="18.344" gradientUnits="userSpaceOnUse"><stop stop-color="#3b148a"/><stop offset="1" stop-color="#4b20a0"/></linearGradient></defs></svg>' +
               '<span class="panel-title" data-i18n="secQuals">' + esc(tr('secQuals')) + '</span>' +
             '</div>' +
             '<div class="panel-actions">' +
               '<span class="count" id="qualCount"></span>' +
-              '<button class="link-btn" id="qAll" type="button" data-i18n="qAll">' + esc(tr('qAll')) + '</button>' +
-              '<button class="link-btn" id="qNo4k" type="button" data-i18n="qNo4k">' + esc(tr('qNo4k')) + '</button>' +
-              '<button class="link-btn" id="q1080" type="button">1080p+</button>' +
+              '<button class="link-btn" id="qAll" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="#34d399" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5,8.2 6,11.6 13.5,4"/></svg><span data-i18n="qAll">' + esc(tr('qAll')) + '</span></button>' +
+              '<button class="link-btn" id="qNo4k" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="8" r="5.5"/><path d="M4.2 4.2l7.6 7.6"/></svg><span data-i18n="qNo4k">' + esc(tr('qNo4k')) + '</span></button>' +
+              '<button class="link-btn" id="q1080" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="#38bdf8" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5"/><polyline points="4.5,7 8,3.5 11.5,7"/></svg><span>1080p+</span></button>' +
             '</div>' +
           '</div>' +
           '<div class="panel-body"><div class="qual-grid" id="quals">' + qualCards + '</div></div>' +
@@ -753,7 +787,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-limits">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 5h12"/><circle cx="7" cy="5" r="1.8" fill="var(--surface)"/><path d="M3 9h12"/><circle cx="12" cy="9" r="1.8" fill="var(--surface)"/><path d="M3 13h12"/><circle cx="6" cy="13" r="1.8" fill="var(--surface)"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcLimG3)" d="M22 16.75a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 17.5h18.5l.102-.007A.75.75 0 0 0 22 16.75"/><path fill="url(#fcLimG1)" d="M22 16.75a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 17.5h18.5l.102-.007A.75.75 0 0 0 22 16.75"/><path fill="url(#fcLimG2)" d="M22 16.75a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 17.5h18.5l.102-.007A.75.75 0 0 0 22 16.75"/><path fill="url(#fcLimG3)" d="M22 7.25a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 8h18.5l.102-.007A.75.75 0 0 0 22 7.25"/><path fill="url(#fcLimG1)" d="M22 7.25a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 8h18.5l.102-.007A.75.75 0 0 0 22 7.25"/><path fill="url(#fcLimG2)" d="M22 7.25a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 8h18.5l.102-.007A.75.75 0 0 0 22 7.25"/><path fill="url(#fcLimG4)" d="M12 16.75a3.25 3.25 0 1 1-6.5 0a3.25 3.25 0 0 1 6.5 0"/><path fill="url(#fcLimG5)" d="M18.5 7.25a3.25 3.25 0 1 1-6.5 0a3.25 3.25 0 0 1 6.5 0"/><defs><radialGradient id="fcLimG1" cx="0" cy="0" r="1" gradientTransform="rotate(-2.3 186.64 -378.18)scale(4.67043 2.99592)" gradientUnits="userSpaceOnUse"><stop offset=".549" stop-color="#70777d"/><stop offset="1" stop-color="#70777d" stop-opacity="0"/></radialGradient><radialGradient id="fcLimG2" cx="0" cy="0" r="1" gradientTransform="matrix(4.83333 -.31248 .20044 3.1004 8.667 16.813)" gradientUnits="userSpaceOnUse"><stop offset=".549" stop-color="#70777d"/><stop offset="1" stop-color="#70777d" stop-opacity="0"/></radialGradient><linearGradient id="fcLimG3" x1="23.25" x2="14.313" y1="18.6" y2="-1.892" gradientUnits="userSpaceOnUse"><stop stop-color="#8c959b"/><stop offset="1" stop-color="#a3acb5"/></linearGradient><linearGradient id="fcLimG4" x1="6.15" x2="11.35" y1="13.5" y2="20" gradientUnits="userSpaceOnUse"><stop stop-color="#29b4fb"/><stop offset="1" stop-color="#2764e7"/></linearGradient><linearGradient id="fcLimG5" x1="12.65" x2="17.85" y1="4" y2="10.5" gradientUnits="userSpaceOnUse"><stop stop-color="#29b4fb"/><stop offset="1" stop-color="#2764e7"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secLimits">' + esc(tr('secLimits')) + '</span>' +
             '</div>' +
             '<label class="switch-wrap">' +
@@ -806,13 +840,23 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '</div>' +
                 '</div>' +
               '</div>' +
+              '<div class="setting-block">' +
+                '<div class="ctrl-row">' +
+                  '<label class="switch-wrap">' +
+                    '<input class="sr" type="checkbox" id="liveTvOn" ' + liveTvOn + ' />' +
+                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
+                    '<span data-i18n="liveTvTitle">' + esc(tr('liveTvTitle')) + '</span>' +
+                  '</label>' +
+                  '<span class="lim-hint" data-i18n="liveTvHint">' + esc(tr('liveTvHint')) + '</span>' +
+                '</div>' +
+              '</div>' +
             '</div>' +
           '</div>' +
         '</section>' +
         '<section class="panel" id="sec-sort">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5v11"/><path d="M3.5 6L6 3.5 8.5 6"/><path d="M12 14.5v-11"/><path d="M9.5 12L12 14.5 14.5 12"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcSortG1)" d="M8 21h11a2 2 0 0 0 2-2v-1a2 2 0 0 0-2-2H8l-.5 2.5zm0-6.5h11a2 2 0 0 0 2-2v-1a2 2 0 0 0-2-2H8L7.5 12zM8 8h11a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2H8l-.5 2.5z"/><path fill="url(#fcSortG2)" d="M8 9.5v5H5a2 2 0 0 1-2-2v-1a2 2 0 0 1 2-2zM8 3v5H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm0 13v5H5a2 2 0 0 1-2-2v-1a2 2 0 0 1 2-2z"/><defs><linearGradient id="fcSortG1" x1="5.475" x2="20.939" y1=".429" y2="19.98" gradientUnits="userSpaceOnUse"><stop stop-color="#36dff1"/><stop offset="1" stop-color="#0094f0"/></linearGradient><linearGradient id="fcSortG2" x1="4.189" x2="11.747" y1="5.393" y2="8.745" gradientUnits="userSpaceOnUse"><stop offset=".125" stop-color="#9c6cfe"/><stop offset="1" stop-color="#7a41dc"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secSortOpts">' + esc(tr('secSortOpts')) + '</span>' +
             '</div>' +
           '</div>' +
@@ -911,7 +955,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-mix">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h5l3 4-3 4H3"/><path d="M11 9h4"/><path d="M13 6.5L15.5 9 13 11.5"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcMixG1)" fill-rule="evenodd" d="M12 4a8 8 0 0 0-8 8v2l-1 1l-1-1v-2C2 6.477 6.477 2 12 2s10 4.477 10 10v2l-1 1l-1-1v-2a8 8 0 0 0-8-8" clip-rule="evenodd"/><path fill="url(#fcMixG2)" d="M3.5 14v7.599c.441.255.954.401 1.5.401h3a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1z"/><path fill="url(#fcMixG2)" d="M20.5 21.599V14H16a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h3c.546 0 1.059-.146 1.5-.401"/><path fill="url(#fcMixG3)" d="M2 19c0 1.306.835 2.418 2 2.83V14H2z"/><path fill="url(#fcMixG3)" d="M22 19a3 3 0 0 1-2 2.83V14h2z"/><defs><linearGradient id="fcMixG1" x1="-3.429" x2="-.856" y1="3" y2="13.052" gradientUnits="userSpaceOnUse"><stop stop-color="#b9c0c7"/><stop offset="1" stop-color="#70777d"/></linearGradient><linearGradient id="fcMixG2" x1="17.75" x2="17.75" y1="14" y2="22" gradientUnits="userSpaceOnUse"><stop stop-color="#0fafff"/><stop offset="1" stop-color="#0067bf"/></linearGradient><linearGradient id="fcMixG3" x1="3" x2="3" y1="14" y2="21.829" gradientUnits="userSpaceOnUse"><stop stop-color="#0078d4"/><stop offset="1" stop-color="#2052cb"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secMix">' + esc(tr('secMix')) + '</span>' +
             '</div>' +
             '<div class="panel-actions">' +
@@ -1009,7 +1053,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-blacklist">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="6.5"/><path d="M4.5 4.5l9 9"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcBlG1)" d="M12 2c5.523 0 10 4.477 10 10s-4.477 10-10 10S2 17.523 2 12S6.477 2 12 2"/><path fill="url(#fcBlG2)" d="m15.53 8.47l-.084-.073a.75.75 0 0 0-.882-.007l-.094.08L12 10.939l-2.47-2.47l-.084-.072a.75.75 0 0 0-.882-.007l-.094.08l-.073.084a.75.75 0 0 0-.007.882l.08.094L10.939 12l-2.47 2.47l-.072.084a.75.75 0 0 0-.007.882l.08.094l.084.073a.75.75 0 0 0 .882.007l.094-.08L12 13.061l2.47 2.47l.084.072a.75.75 0 0 0 .882.007l.094-.08l.073-.084a.75.75 0 0 0 .007-.882l-.08-.094L13.061 12l2.47-2.47l.072-.084a.75.75 0 0 0 .007-.882z"/><defs><linearGradient id="fcBlG1" x1="5.125" x2="18.25" y1="3.25" y2="22.625" gradientUnits="userSpaceOnUse"><stop stop-color="#f83f54"/><stop offset="1" stop-color="#ca2134"/></linearGradient><linearGradient id="fcBlG2" x1="8.685" x2="12.591" y1="12.332" y2="16.392" gradientUnits="userSpaceOnUse"><stop stop-color="#fdfdfd"/><stop offset="1" stop-color="#fecbe6"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secBlacklist">' + esc(tr('secBlacklist')) + '</span>' +
             '</div>' +
             '<div class="panel-actions">' +
@@ -1031,7 +1075,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-support">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5l5.5 2.2v4.1c0 3.3-2.3 5.7-5.5 6.7-3.2-1-5.5-3.4-5.5-6.7V4.7L9 2.5z"/><path d="M9 6.5v3.2"/><circle cx="9" cy="12" r=".7" fill="currentColor" stroke="none"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcSupG1)" d="M3 5.75A.75.75 0 0 1 3.75 5c2.663 0 5.258-.943 7.8-2.85a.75.75 0 0 1 .9 0C14.992 4.057 17.587 5 20.25 5a.75.75 0 0 1 .75.75V11c0 5.001-2.958 8.676-8.725 10.948a.75.75 0 0 1-.55 0C5.958 19.676 3 16 3 11z"/><path fill="url(#fcSupG2)" fill-opacity=".5" d="M3 5.75A.75.75 0 0 1 3.75 5c2.663 0 5.258-.943 7.8-2.85a.75.75 0 0 1 .9 0C14.992 4.057 17.587 5 20.25 5a.75.75 0 0 1 .75.75V11c0 5.001-2.958 8.676-8.725 10.948a.75.75 0 0 1-.55 0C5.958 19.676 3 16 3 11z"/><path fill="url(#fcSupG3)" d="M17.5 12a5.5 5.5 0 1 1 0 11a5.5 5.5 0 0 1 0-11"/><path fill="url(#fcSupG4)" fill-rule="evenodd" d="M20.854 15.146a.5.5 0 0 1 0 .708l-4 4a.5.5 0 0 1-.708 0l-2-2a.5.5 0 0 1 .708-.708l1.646 1.647l3.646-3.647a.5.5 0 0 1 .708 0" clip-rule="evenodd"/><defs><radialGradient id="fcSupG1" cx="0" cy="0" r="1" gradientTransform="rotate(54.497 6.945 -8.578)scale(47.5993 42.0478)" gradientUnits="userSpaceOnUse"><stop offset=".338" stop-color="#0fafff"/><stop offset=".529" stop-color="#367af2"/><stop offset=".682" stop-color="#5750e2"/><stop offset=".861" stop-color="#cc23d1"/></radialGradient><radialGradient id="fcSupG2" cx="0" cy="0" r="1" gradientTransform="matrix(0 8.125 -8.35714 0 17.786 18.875)" gradientUnits="userSpaceOnUse"><stop offset=".5" stop-color="#1e1868"/><stop offset="1" stop-color="#1e1868" stop-opacity="0"/></radialGradient><linearGradient id="fcSupG3" x1="12.393" x2="19.984" y1="14.063" y2="21.95" gradientUnits="userSpaceOnUse"><stop stop-color="#52d17c"/><stop offset="1" stop-color="#22918b"/></linearGradient><linearGradient id="fcSupG4" x1="15.313" x2="16.45" y1="15.51" y2="21.13" gradientUnits="userSpaceOnUse"><stop stop-color="#fff"/><stop offset="1" stop-color="#e3ffd9"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secSupport">' + esc(tr('secSupport')) + '</span>' +
             '</div>' +
             '<div class="panel-actions">' +
@@ -1049,6 +1093,18 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '<button type="button" class="btn btn-primary support-btn" id="openBugReportBtn">' +
                     '<svg aria-hidden="true" viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 2.5L8.2 9.8"/><path d="M15.5 2.5l-4.6 13-2.7-5.7-5.7-2.7 13-4.6z"/></svg>' +
                     '<span data-i18n="openBugReportBtn">' + esc(tr('openBugReportBtn')) + '</span>' +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="setting-block">' +
+                '<div class="support-row">' +
+                  '<div class="lim-info">' +
+                    '<span class="lim-title" data-i18n="suggestCardTitle">' + esc(tr('suggestCardTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="suggestCardHint">' + esc(tr('suggestCardHint')) + '</span>' +
+                  '</div>' +
+                  '<button type="button" class="btn btn-suggest support-btn" id="openSuggestBtn">' +
+                    '<svg aria-hidden="true" viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.7 13.5h4.6"/><path d="M7.5 16h3"/><path d="M9 2a4.6 4.6 0 0 0-2.7 8.3c.6.5 1 1.2 1 2h3.4c0-.8.4-1.5 1-2A4.6 4.6 0 0 0 9 2z"/></svg>' +
+                    '<span data-i18n="openSuggestBtn">' + esc(tr('openSuggestBtn')) + '</span>' +
                   '</button>' +
                 '</div>' +
               '</div>' +
@@ -1174,7 +1230,54 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '</div>' +
         '<div class="modal-foot">' +
           '<button type="button" class="btn btn-flat" id="bugCancelBtn" data-i18n="bugCancelBtn">' + esc(tr('bugCancelBtn')) + '</button>' +
-          '<button type="button" class="btn btn-primary" id="bugSubmitBtn" disabled data-i18n="bugSubmitBtn">' + esc(tr('bugSubmitBtn')) + '</button>' +
+          '<button type="button" class="btn btn-primary" id="bugSubmitBtn" data-i18n="bugSubmitBtn">' + esc(tr('bugSubmitBtn')) + '</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="modal-backdrop hidden" id="suggestModal" role="dialog" aria-modal="true" aria-labelledby="suggestModalTitle">' +
+      '<div class="modal-card">' +
+        '<div class="modal-head">' +
+          '<div class="modal-title-row">' +
+            '<svg class="modal-ico" style="color:#8b5cf6" aria-hidden="true" viewBox="0 0 18 18" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.7 13.5h4.6"/><path d="M7.5 16h3"/><path d="M9 2a4.6 4.6 0 0 0-2.7 8.3c.6.5 1 1.2 1 2h3.4c0-.8.4-1.5 1-2A4.6 4.6 0 0 0 9 2z"/></svg>' +
+            '<h2 class="modal-title" id="suggestModalTitle" data-i18n="suggestModalTitle">' + esc(tr('suggestModalTitle')) + '</h2>' +
+          '</div>' +
+          '<button type="button" class="modal-close" id="suggestCloseBtn" aria-label="Close">×</button>' +
+        '</div>' +
+        '<div class="modal-body">' +
+          '<p class="modal-sub" data-i18n="suggestModalSub">' + esc(tr('suggestModalSub')) + '</p>' +
+          '<div class="modal-field">' +
+            '<span class="modal-lbl" data-i18n="suggestCatLabel">' + esc(tr('suggestCatLabel')) + '</span>' +
+            '<div class="bug-reasons" id="suggestCatGroup" role="radiogroup">' +
+              '<button type="button" class="bug-chip is-suggest is-active" data-suggest-cat="feature" data-i18n="suggestCatFeature">' + esc(tr('suggestCatFeature')) + '</button>' +
+              '<button type="button" class="bug-chip is-suggest" data-suggest-cat="new_source" data-i18n="suggestCatSource">' + esc(tr('suggestCatSource')) + '</button>' +
+              '<button type="button" class="bug-chip is-suggest" data-suggest-cat="ui_design" data-i18n="suggestCatUi">' + esc(tr('suggestCatUi')) + '</button>' +
+              '<button type="button" class="bug-chip is-suggest" data-suggest-cat="language" data-i18n="suggestCatLang">' + esc(tr('suggestCatLang')) + '</button>' +
+              '<button type="button" class="bug-chip is-suggest" data-suggest-cat="performance" data-i18n="suggestCatPerf">' + esc(tr('suggestCatPerf')) + '</button>' +
+              '<button type="button" class="bug-chip is-suggest" data-suggest-cat="other" data-i18n="suggestCatOther">' + esc(tr('suggestCatOther')) + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="modal-field">' +
+            '<label class="modal-lbl" for="suggestTitleInp" data-i18n="suggestTitleLabel">' + esc(tr('suggestTitleLabel')) + '</label>' +
+            '<input type="text" class="suggest-inp" id="suggestTitleInp" maxlength="120" data-i18n-ph="suggestTitlePh" placeholder="' + esc(tr('suggestTitlePh')) + '" />' +
+          '</div>' +
+          '<div class="modal-field">' +
+            '<label class="modal-lbl" for="suggestDescInp" data-i18n="suggestDescLabel">' + esc(tr('suggestDescLabel')) + '</label>' +
+            '<textarea class="bug-textarea is-suggest" id="suggestDescInp" maxlength="2000" data-i18n-ph="suggestDescPh" placeholder="' + esc(tr('suggestDescPh')) + '"></textarea>' +
+          '</div>' +
+          '<div class="bug-info">' +
+            '<span class="bug-info-title" data-i18n="bugInfoTitle">' + esc(tr('bugInfoTitle')) + '</span>' +
+            '<span data-i18n="suggestPrivacyNote">' + esc(tr('suggestPrivacyNote')) + '</span>' +
+            '<span class="bug-log-list' + (telemetryState.logSummary.length ? '' : ' hidden') + '" id="suggestLogSummaryLine">' + (telemetryState.logSummary.length ? esc(trf('bugLogsIncluded', { files: telemetryState.logSummary.map((x) => x.name).join(', ') })) : '') + '</span>' +
+          '</div>' +
+          '<label class="bug-chk-row">' +
+            '<input type="checkbox" id="suggestAcceptLogs" />' +
+            '<span data-i18n="suggestAcceptLogsLabel">' + esc(tr('suggestAcceptLogsLabel')) + '</span>' +
+          '</label>' +
+          '<div class="modal-msg hidden" id="suggestMsg" role="status" aria-live="polite"></div>' +
+        '</div>' +
+        '<div class="modal-foot">' +
+          '<button type="button" class="btn btn-flat" id="suggestCancelBtn" data-i18n="bugCancelBtn">' + esc(tr('bugCancelBtn')) + '</button>' +
+          '<button type="button" class="btn btn-suggest" id="suggestSubmitBtn" disabled data-i18n="suggestSubmitBtn">' + esc(tr('suggestSubmitBtn')) + '</button>' +
         '</div>' +
       '</div>' +
     '</div>' +
@@ -1317,6 +1420,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const failoverBox = document.getElementById("failoverBox");' +
     'const failoverInp = document.getElementById("failoverInp");' +
     'const timeoutInp = document.getElementById("timeoutInp");' +
+    'const liveTvOnEl = document.getElementById("liveTvOn");' +
     'const mixOnEl = document.getElementById("mixOn");' +
     'const mixSettingsBox = document.getElementById("mixSettingsBox");' +
     'const mixOnlyWrap = document.getElementById("mixOnlyWrap");' +
@@ -1382,6 +1486,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (typeof syncHeroSelects === "function") syncHeroSelects();' +
     '  if (typeof syncTelemetryUi === "function") syncTelemetryUi();' +
     '  if (typeof syncBugSubmitState === "function") syncBugSubmitState();' +
+    '  if (typeof syncSuggestSubmitState === "function") syncSuggestSubmitState();' +
     '}' +
     'function getSortString() {' +
     '  const activeSort = sortState.filter(x => x.on);' +
@@ -1638,6 +1743,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      c.textContent = code.toUpperCase() + " Hub";' +
     '      previewChips.appendChild(c);' +
     '    });' +
+    '    if (liveTvOnEl && liveTvOnEl.checked) {' +
+    '      const lc = document.createElement("span");' +
+    '      lc.className = "p-chip";' +
+    '      lc.textContent = "Live TV";' +
+    '      previewChips.appendChild(lc);' +
+    '    }' +
     '  } else if (installMode === "cs3") {' +
     '    previewHint.textContent = t("previewCs3");' +
     '    const c = document.createElement("span"); c.className = "p-chip"; c.textContent = "CloudStream 3 (" + dispLangs.map(x => x.toUpperCase()).join("+") + ")"; previewChips.appendChild(c);' +
@@ -1691,6 +1802,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (mixScope === "custom" && mLangs.length) parts.push("mixl=" + mLangs.join(","));' +
     '    if (!mSync) parts.push("mixsync=0");' +
     '  }' +
+    '  const ltvOn = !liveTvOnEl || liveTvOnEl.checked;' +
+    '  if (!ltvOn) parts.push("ltv=0");' +
     '  const activeRepoIds = new Set(dispLangs.flatMap(c => (REPOS_BY_LANG[c] || []).map(r => r.id)));' +
     '  const offList = [...disabledRepos].filter(id => activeRepoIds.has(id)).sort();' +
     '  if (offList.length) parts.push("off=" + offList.join(","));' +
@@ -1705,7 +1818,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -1745,6 +1858,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'hubSortSel.addEventListener("change", () => { renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true); });' +
     'hubSeqOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'failoverOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
+    'if (liveTvOnEl) liveTvOnEl.addEventListener("change", () => { renderPreview(); syncOutputUrl(true); });' +
     'bindClampedNumber(failoverInp, 5, 45);' +
     'bindClampedNumber(timeoutInp, 10, 90);' +
     'if (mixOnEl) mixOnEl.addEventListener("change", () => { syncControlStates(); renderPreview(); syncOutputUrl(true); });' +
@@ -2140,6 +2254,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (s.mixsc === "all" || s.mixsc === "custom") mixScope = s.mixsc;' +
     '      if (Array.isArray(s.mixl)) mixLangsSet = new Set(s.mixl);' +
     '      if (typeof s.mixsync === "boolean" && mixSyncOnEl) mixSyncOnEl.checked = s.mixsync;' +
+    '      if (typeof s.ltv === "boolean" && liveTvOnEl) liveTvOnEl.checked = s.ltv;' +
     '      if (Array.isArray(s.off)) disabledRepos = new Set(s.off);' +
     '      if (Array.isArray(s.offp)) disabledProvs = new Set(s.offp);' +
     '    }' +
@@ -2305,7 +2420,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (themePref === "auto") document.documentElement.removeAttribute("data-theme");' +
     '  else document.documentElement.setAttribute("data-theme", themePref);' +
     '  if (themeBtn) {' +
-    '    const ico = themePref === "dark" ? ' + safeScriptJson('<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.2 10.8A5.8 5.8 0 0 1 7.2 3.8a6 6 0 1 0 7 7z"/></svg>') + ' : themePref === "light" ? ' + safeScriptJson('<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="9" r="3.3"/><path d="M9 2v1.6M9 14.4V16M2 9h1.6M14.4 9H16M4.1 4.1l1.1 1.1M12.8 12.8l1.1 1.1M13.9 4.1l-1.1 1.1M5.2 12.8l-1.1 1.1"/></svg>') + ' : ' + safeScriptJson('<svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="6.2"/><path d="M9 2.8v12.4a6.2 6.2 0 0 0 0-12.4z" fill="currentColor" stroke="none"/></svg>') + ';' +
+    '    const ico = themePref === "dark" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><path d=\"M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646z\" fill=\"#818cf8\"/><circle cx=\"17.5\" cy=\"6.5\" r=\"1.3\" fill=\"#fde047\"/><circle cx=\"14.2\" cy=\"4.2\" r=\".85\" fill=\"#fde047\"/></svg>") + ' : themePref === "light" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><circle cx=\"12\" cy=\"12\" r=\"5\" fill=\"#f59e0b\"/><g stroke=\"#fbbf24\" stroke-width=\"2.1\" stroke-linecap=\"round\"><path d=\"M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6\"/></g></svg>") + ' : ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><circle cx=\"12\" cy=\"12\" r=\"9.2\" stroke=\"#60a5fa\" stroke-width=\"2\" fill=\"#1e293b\"/><path d=\"M12 2.8a9.2 9.2 0 0 1 0 18.4V2.8z\" fill=\"#60a5fa\"/></svg>") + ';' +
     '    themeBtn.innerHTML = ico;' +
     '    themeBtn.title = "Theme: " + themePref;' +
     '    themeBtn.setAttribute("aria-label", "Theme: " + themePref);' +
@@ -2359,6 +2474,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'let telemetryBusy = false;' +
     'let bugReason = "video_load";' +
     'let bugSubmitting = false;' +
+    'let suggestCategory = "feature";' +
+    'let suggestSubmitting = false;' +
     'const telemetryConsentModal = document.getElementById("telemetryConsentModal");' +
     'const telemetryConsentMsg = document.getElementById("telemetryConsentMsg");' +
     'const telemetryAcceptBtn = document.getElementById("telemetryAcceptBtn");' +
@@ -2376,10 +2493,22 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const bugReportMsg = document.getElementById("bugReportMsg");' +
     'const bugLogSummaryLine = document.getElementById("bugLogSummaryLine");' +
     'const bugReasonBtns = [...document.querySelectorAll("[data-bug-reason]")];' +
+    'const openSuggestBtn = document.getElementById("openSuggestBtn");' +
+    'const suggestModal = document.getElementById("suggestModal");' +
+    'const suggestCloseBtn = document.getElementById("suggestCloseBtn");' +
+    'const suggestCancelBtn = document.getElementById("suggestCancelBtn");' +
+    'const suggestSubmitBtn = document.getElementById("suggestSubmitBtn");' +
+    'const suggestTitleInp = document.getElementById("suggestTitleInp");' +
+    'const suggestDescInp = document.getElementById("suggestDescInp");' +
+    'const suggestAcceptLogs = document.getElementById("suggestAcceptLogs");' +
+    'const suggestLogSummaryLine = document.getElementById("suggestLogSummaryLine");' +
+    'const suggestMsg = document.getElementById("suggestMsg");' +
+    'const suggestCatBtns = [...document.querySelectorAll("[data-suggest-cat]")];' +
     'function syncBodyScrollLock() {' +
     '  const consentOpen = telemetryConsentModal && !telemetryConsentModal.classList.contains("hidden");' +
     '  const bugOpen = bugReportModal && !bugReportModal.classList.contains("hidden");' +
-    '  document.body.style.overflow = (consentOpen || bugOpen) ? "hidden" : "";' +
+    '  const suggestOpen = suggestModal && !suggestModal.classList.contains("hidden");' +
+    '  document.body.style.overflow = (consentOpen || bugOpen || suggestOpen) ? "hidden" : "";' +
     '}' +
     'function syncTelemetryUi() {' +
     '  const c = telemetryState.consent;' +
@@ -2393,6 +2522,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const files = Array.isArray(telemetryState.logSummary) ? telemetryState.logSummary.map(x => x && x.name).filter(Boolean) : [];' +
     '    bugLogSummaryLine.classList.toggle("hidden", !files.length);' +
     '    bugLogSummaryLine.textContent = files.length ? tf("bugLogsIncluded", { files: files.join(", ") }) : "";' +
+    '  }' +
+    '  if (suggestLogSummaryLine) {' +
+    '    const files = Array.isArray(telemetryState.logSummary) ? telemetryState.logSummary.map(x => x && x.name).filter(Boolean) : [];' +
+    '    suggestLogSummaryLine.classList.toggle("hidden", !files.length);' +
+    '    suggestLogSummaryLine.textContent = files.length ? tf("bugLogsIncluded", { files: files.join(", ") }) : "";' +
     '  }' +
     '  syncBodyScrollLock();' +
     '}' +
@@ -2430,7 +2564,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (telemetryConsentToggle) telemetryConsentToggle.addEventListener("change", () => submitTelemetryConsent(telemetryConsentToggle.checked, false));' +
     'function syncBugSubmitState() {' +
     '  if (!bugSubmitBtn) return;' +
-    '  bugSubmitBtn.disabled = bugSubmitting || !bugReason || !(bugAcceptLogs && bugAcceptLogs.checked);' +
+    '  bugSubmitBtn.disabled = bugSubmitting || !bugReason;' +
     '  bugSubmitBtn.textContent = t(bugSubmitting ? "bugSubmittingBtn" : "bugSubmitBtn");' +
     '}' +
     'function openBugModal() {' +
@@ -2458,11 +2592,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (bugAcceptLogs) bugAcceptLogs.addEventListener("change", syncBugSubmitState);' +
     'if (bugSubmitBtn) bugSubmitBtn.addEventListener("click", async () => {' +
     '  if (bugSubmitting) return;' +
-    '  if (!(bugAcceptLogs && bugAcceptLogs.checked)) {' +
-    '    if (bugReportMsg) { bugReportMsg.className = "modal-msg is-err"; bugReportMsg.textContent = t("bugNeedConfirm"); }' +
-    '    syncBugSubmitState();' +
-    '    return;' +
-    '  }' +
     '  bugSubmitting = true;' +
     '  if (bugCancelBtn) bugCancelBtn.disabled = true;' +
     '  if (bugCloseBtn) bugCloseBtn.disabled = true;' +
@@ -2470,7 +2599,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  syncBugSubmitState();' +
     '  try {' +
     '    const desc = bugDescInp ? String(bugDescInp.value || "").trim().slice(0, 2000) : "";' +
-    '    const r = await fetch(ORIGIN + "/api/bug-report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: bugReason, description: desc, acceptLogs: true }) });' +
+    '    const acceptLogs = Boolean(bugAcceptLogs && bugAcceptLogs.checked);' +
+    '    const r = await fetch(ORIGIN + "/api/bug-report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: bugReason, description: desc, acceptLogs }) });' +
     '    const j = await r.json().catch(() => ({}));' +
     '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));' +
     '    if (bugDescInp) bugDescInp.value = "";' +
@@ -2485,10 +2615,73 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    syncBugSubmitState();' +
     '  }' +
     '});' +
+    'function syncSuggestSubmitState() {' +
+    '  if (!suggestSubmitBtn) return;' +
+    '  const descLen = suggestDescInp ? String(suggestDescInp.value || "").trim().length : 0;' +
+    '  suggestSubmitBtn.disabled = suggestSubmitting || !suggestCategory || descLen < 3;' +
+    '  suggestSubmitBtn.textContent = t(suggestSubmitting ? "suggestSubmittingBtn" : "suggestSubmitBtn");' +
+    '}' +
+    'function openSuggestModal() {' +
+    '  if (!suggestModal) return;' +
+    '  if (suggestMsg) { suggestMsg.className = "modal-msg hidden"; suggestMsg.textContent = ""; }' +
+    '  suggestModal.classList.remove("hidden");' +
+    '  syncSuggestSubmitState();' +
+    '  syncBodyScrollLock();' +
+    '  if (suggestTitleInp) suggestTitleInp.focus();' +
+    '}' +
+    'function closeSuggestModal() {' +
+    '  if (!suggestModal || suggestSubmitting) return;' +
+    '  suggestModal.classList.add("hidden");' +
+    '  syncBodyScrollLock();' +
+    '}' +
+    'if (openSuggestBtn) openSuggestBtn.addEventListener("click", openSuggestModal);' +
+    'if (suggestCloseBtn) suggestCloseBtn.addEventListener("click", closeSuggestModal);' +
+    'if (suggestCancelBtn) suggestCancelBtn.addEventListener("click", closeSuggestModal);' +
+    'if (suggestModal) suggestModal.addEventListener("click", (e) => { if (e.target === suggestModal && !suggestSubmitting) closeSuggestModal(); });' +
+    'suggestCatBtns.forEach(btn => btn.addEventListener("click", () => {' +
+    '  if (suggestSubmitting) return;' +
+    '  suggestCategory = btn.dataset.suggestCat || "other";' +
+    '  suggestCatBtns.forEach(b => b.classList.toggle("is-active", b === btn));' +
+    '  syncSuggestSubmitState();' +
+    '}));' +
+    'if (suggestDescInp) suggestDescInp.addEventListener("input", syncSuggestSubmitState);' +
+    'if (suggestSubmitBtn) suggestSubmitBtn.addEventListener("click", async () => {' +
+    '  if (suggestSubmitting) return;' +
+    '  const desc = suggestDescInp ? String(suggestDescInp.value || "").trim().slice(0, 2000) : "";' +
+    '  if (desc.length < 3) {' +
+    '    if (suggestMsg) { suggestMsg.className = "modal-msg is-err"; suggestMsg.textContent = t("suggestNeedDesc"); }' +
+    '    syncSuggestSubmitState();' +
+    '    return;' +
+    '  }' +
+    '  suggestSubmitting = true;' +
+    '  if (suggestCancelBtn) suggestCancelBtn.disabled = true;' +
+    '  if (suggestCloseBtn) suggestCloseBtn.disabled = true;' +
+    '  if (suggestMsg) { suggestMsg.className = "modal-msg hidden"; suggestMsg.textContent = ""; }' +
+    '  syncSuggestSubmitState();' +
+    '  try {' +
+    '    const title = suggestTitleInp ? String(suggestTitleInp.value || "").trim().slice(0, 120) : "";' +
+    '    const acceptLogs = Boolean(suggestAcceptLogs && suggestAcceptLogs.checked);' +
+    '    const r = await fetch(ORIGIN + "/api/suggestion", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: suggestCategory, title, description: desc, acceptLogs }) });' +
+    '    const j = await r.json().catch(() => ({}));' +
+    '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));' +
+    '    if (suggestTitleInp) suggestTitleInp.value = "";' +
+    '    if (suggestDescInp) suggestDescInp.value = "";' +
+    '    if (suggestAcceptLogs) suggestAcceptLogs.checked = false;' +
+    '    if (suggestMsg) { suggestMsg.className = "modal-msg is-ok"; suggestMsg.textContent = tf("suggestSuccessMsg", { id: j.suggestionId || "-" }); }' +
+    '  } catch (err) {' +
+    '    if (suggestMsg) { suggestMsg.className = "modal-msg is-err"; suggestMsg.textContent = tf("suggestErrMsg", { err: (err && err.message) || "error" }); }' +
+    '  } finally {' +
+    '    suggestSubmitting = false;' +
+    '    if (suggestCancelBtn) suggestCancelBtn.disabled = false;' +
+    '    if (suggestCloseBtn) suggestCloseBtn.disabled = false;' +
+    '    syncSuggestSubmitState();' +
+    '  }' +
+    '});' +
     'document.addEventListener("keydown", (e) => {' +
     '  if (e.key !== "Escape") return;' +
     '  if (telemetryConsentModal && !telemetryConsentModal.classList.contains("hidden")) { e.preventDefault(); return; }' +
     '  if (bugReportModal && !bugReportModal.classList.contains("hidden") && !bugSubmitting) closeBugModal();' +
+    '  if (suggestModal && !suggestModal.classList.contains("hidden") && !suggestSubmitting) closeSuggestModal();' +
     '});' +
     'applyUiLang(uiLangPref, false);' +
     'syncHeroSelects();' +
