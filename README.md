@@ -61,15 +61,15 @@
 1. Install [Termux](https://f-droid.org/packages/com.termux/) and [Termux:Widget](https://f-droid.org/packages/com.termux.widget/) from F-Droid.
 2. Open **Termux** and update packages first (whenever output pauses to ask for confirmation, type `Y` and press **Enter**):
 
-```bash
-apt update && apt full-upgrade
-```
+   ```bash
+   apt update && apt full-upgrade
+   ```
 
 3. Run the installer:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/termux-install.sh | bash
-```
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/termux-install.sh | bash
+   ```
 
 4. When prompted at the end of installation, tap **Allow** on the battery optimization / background permission dialog.
 5. Open Android **Settings → Apps**, search for **Termux**, and enable **Display over other apps** (required for Termux:Widget shortcuts).
@@ -78,7 +78,7 @@ curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/termux-insta
 
 ## Client Setup
 
-Open `http://127.0.0.1:17410/configure` to pick languages and save.
+Open `http://127.0.0.1:17410/configure` (or tap **Lanettirr-Config** in the Android widget) to pick languages and save.
 
 | Endpoint | URL |
 | :--- | :--- |
@@ -108,10 +108,10 @@ Add `http://127.0.0.1:17410/saved/manifest.json`
 
 | Action | Windows | Android (Termux) / Linux |
 | :--- | :--- | :--- |
-| **Start** | `start.bat` | `lanettirr-start` or `./start.sh` |
-| **Stop** | `stop.bat` | `lanettirr-stop` or `./stop.sh` |
+| **Start** | `start.bat` | `lanettirr-start`, `./start.sh`, or `Lanettirr-Start` widget |
+| **Stop** | `stop.bat` | `lanettirr-stop`, `./stop.sh`, or `Lanettirr-Stop` widget |
 | **Config UI** | `configure.bat` | `lanettirr-config` or `Lanettirr-Config` widget |
-| **Update** | `update.bat` or UI **Update** button | `lanettirr-update`, `./update.sh`, or UI **Update** button |
+| **Update** | `update.bat` or UI **Update** button | `lanettirr-update`, `./update.sh`, `Lanettirr-Update` widget, or UI **Update** button |
 
 <details>
 <summary>Optional: Remote access via Cloudflare Tunnel</summary>
@@ -128,6 +128,7 @@ Add `http://127.0.0.1:17410/saved/manifest.json`
 - **No streams showing**: Check `http://127.0.0.1:17410/health`. After config changes or updates, restart services (`stop.bat` then `start.bat`) and refresh plugins.
 - **Missing Mbps or codec badges**: Make sure `ffprobe` is installed (re-run `install.bat`, or set `FFPROBE_PATH` / `MEGA_FFPROBE` in `.env`).
 - **Port conflict (`7100` or `17410`)**: Run `stop.bat` (or `./stop.sh`) first to clear leftover processes, then start again.
+- **Reinstalled Termux on Android**: Reboot your phone once before starting Lanettirr so leftover background processes from the previous Termux install release their ports, then tap `Lanettirr-Start`.
 - **Incomplete setup**: Re-run `install.bat` (or the Termux install command); it skips existing files and installs anything missing.
 
 </details>
