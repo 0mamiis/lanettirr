@@ -1,6 +1,7 @@
 // TR Hub: Turk CS3 + Nuvio saglayicilarini birlestirir, TorrentLIO kaynagini ekler, Torrentio tarzi ayar sayfasi sunar.
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import dns from 'node:dns';
@@ -13,7 +14,33 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.HUB_PORT || 7100);
 const HOST = process.env.HUB_HOST || '127.0.0.1';
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
-const NU_CONC = Number(process.env.NU_CONC || (IS_TERMUX ? 4 : 0)); let nuActive = 0; const nuQ = [];
+const IS_LOW_MEM = (() => {
+  if (process.env.IS_LOW_MEM === '1') return true;
+  if (process.env.IS_LOW_MEM === '0') return false;
+  if (IS_TERMUX) return true;
+  let memBytes = os.totalmem();
+  if (process.platform === 'linux') {
+    for (const cg of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+      try {
+        const raw = fs.readFileSync(cg, 'utf8').trim();
+        if (!raw || raw === 'max') continue;
+        const n = Number(raw);
+        if (Number.isFinite(n) && n > 0 && n < 1125899906842624) memBytes = Math.min(memBytes, n);
+      } catch {}
+    }
+  }
+  return memBytes > 0 && memBytes <= 4.5 * 1024 * 1024 * 1024;
+})();
+const rawNuConc = process.env.NU_CONC;
+const NU_CONC = (rawNuConc !== undefined && rawNuConc !== '') ? (Number(rawNuConc) || 0) : (IS_LOW_MEM ? 4 : 0);
+const CACHE_MAX = IS_LOW_MEM ? 40 : 120;
+const PROV_SESSIONS_MAX = IS_LOW_MEM ? 16 : 32;
+const META_CACHE_MAX = IS_LOW_MEM ? 100 : 300;
+const rawTlWarm = process.env.TL_WARM;
+const TL_WARM_MAX = (rawTlWarm !== undefined && rawTlWarm !== '')
+  ? Math.max(0, Number(rawTlWarm) || 0)
+  : (IS_LOW_MEM || process.env.TL_LITE === '1' ? 0 : 6);
+let nuActive = 0; const nuQ = [];
 const limitRun = (fn) => NU_CONC <= 0 ? fn() : new Promise((res, rej) => { const go = () => { nuActive++; fn().then(res, rej).finally(() => { nuActive--; const n = nuQ.shift(); if (n) n(); }); }; if (nuActive < NU_CONC) go(); else nuQ.push(go); });
 const BRIDGE_ORIGIN = process.env.BRIDGE_ORIGIN || 'http://127.0.0.1:7000';
 const SETTINGS = path.join(HERE, 'settings.json');
@@ -81,7 +108,7 @@ async function metaFor(type, imdb) {
     tmdbId: t.id || null,
   };
   metaCache.set(imdb, m);
-  capMap(metaCache, 300);
+  capMap(metaCache, META_CACHE_MAX);
   return m;
 }
 
@@ -175,12 +202,14 @@ async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, ru
     if (signal?.aborted) { if (onDone) onDone(sc.name); return; }
     const t0 = Date.now(); let cnt = 0; let truncated = false;
     try {
-      const code = cachedText(sc.codeUrl);
       let skipped = false;
       const out = await limitRun(async () => {
         const remMs = deadlineAt ? (deadlineAt - Date.now()) : baseTo;
         if (signal?.aborted || remMs < 1200) { skipped = true; return null; }
-        const effTo = Math.min(baseTo, remMs);
+        const code = cachedText(sc.codeUrl);
+        const remAfter = deadlineAt ? (deadlineAt - Date.now()) : baseTo;
+        if (signal?.aborted || remAfter < 1200) { skipped = true; return null; }
+        const effTo = Math.min(baseTo, remAfter);
         truncated = Boolean(deadlineAt && effTo < baseTo);
         return runScraper({ code, filename: sc.filename, scraperId: sc.id, args, timeoutMs: effTo, signal });
       });
@@ -363,7 +392,7 @@ function getCollectRun(type, id, st, kind, hardMs = Number(process.env.HARD_WAIT
   const wasInflight = !!run;
   if (!run) {
     const episodeKey = type + '|' + id;
-    if (IS_TERMUX) {
+    if (IS_LOW_MEM) {
       const prev = activeCollectWaves.get(kind);
       if (prev && !prev.fin && prev.episodeKey !== episodeKey) {
         try { prev.ac.abort(); } catch {}
@@ -374,7 +403,7 @@ function getCollectRun(type, id, st, kind, hardMs = Number(process.env.HARD_WAIT
     const deadlineAt = Date.now() + runBudget;
     const sink = [];
     run = { sink, done: null, fin: false, ac, deadlineAt, episodeKey };
-    if (IS_TERMUX) activeCollectWaves.set(kind, run);
+    if (IS_LOW_MEM) activeCollectWaves.set(kind, run);
     run.done = (async () => {
       const m = await metaFor(type, imdb);
       if (ac.signal.aborted) return;
@@ -386,7 +415,7 @@ function getCollectRun(type, id, st, kind, hardMs = Number(process.env.HARD_WAIT
       if (ac.signal.aborted) return;
       const items = sink.map(describe);
       cache.set(key, { t: Date.now(), ttl: items.length > 0 ? TTL : 3000, items });
-      capMap(cache, 80);
+      capMap(cache, CACHE_MAX);
       if (TRHUB_SPEED_PROBE) setTimeout(() => probeSpeeds(items).catch(() => {}), 1000);
     })().catch((e) => log('collect', e.message)).finally(() => {
       run.fin = true;
@@ -460,7 +489,7 @@ export async function torrentlio(type, id, st) {
       if (t.mode === 'mux' && s.infoHash) {
         const trs = (s.sources || []).filter((x) => x.startsWith('tracker:')).map((x) => x.slice(8)).slice(0, 12);
         const u = 'http://' + HOST + ':' + PORT + '/tl/' + s.infoHash + '/' + (Number.isInteger(s.fileIdx) ? s.fileIdx : 'a') + '/' + type + '/' + encodeURIComponent(id) + '/master.m3u8' + (trs.length ? '?tr=' + encodeURIComponent(trs.join(',')) : '');
-        if (warmed < (Number(process.env.TL_WARM) || 6) && process.env.TL_LITE !== '1') { warmed++; fetch(u).catch(() => {}); }   // ilk iki torrenti onceden ac: metadata/ses listesi kullanici secmeden hazirlansin
+        if (warmed < TL_WARM_MAX && process.env.TL_LITE !== '1') { warmed++; fetch(u).catch(() => {}); }   // ilk iki torrenti onceden ac: metadata/ses listesi kullanici secmeden hazirlansin
         return { name: 'TorrentLIO' + (q ? '\n' + q : ''), title: s.title, url: u, behaviorHints: { bingeGroup: 'torrentlio|' + s.infoHash, filename: s.behaviorHints?.filename } };
       }
       return { ...s, name: 'TorrentLIO' + (q ? '\n' + q : ''), behaviorHints: { ...(s.behaviorHints || {}), bingeGroup: 'torrentlio|' + (s.infoHash || '') } };
@@ -485,7 +514,7 @@ function prefetchNext(type, id, st) {
   if (!ep) return;
   const next = imdb + ':' + se + ':' + (Number(ep) + 1);
   const go = () => {
-    if (IS_TERMUX && inflight.size > 0) return;
+    if (IS_LOW_MEM && inflight.size > 0) return;
     collect(type, next, st, 'all', 1, 12000).catch(() => {});
   };
   setTimeout(go, 5000).unref?.();
@@ -594,14 +623,14 @@ function getProvSession(type, id, st) {
       const csItems = csSink.map(describe), nuItems = nuSink.map(describe);
       cache.set(cKeyCs, { t: Date.now(), ttl: csItems.length > 0 ? TTL : 3000, items: csItems });
       cache.set(cKeyNu, { t: Date.now(), ttl: nuItems.length > 0 ? TTL : 3000, items: nuItems });
-      capMap(cache, 80);
+      capMap(cache, CACHE_MAX);
       if (TRHUB_SPEED_PROBE) setTimeout(() => probeSpeeds([...csItems, ...nuItems]).catch(() => {}), 1000);
     })().catch((e) => log('provCollect', e.message)).finally(() => { sess.csDone = true; sess.nuDone = true; sess.done = true; });
   }
   provSessions.set(sk, sess);
-  if (provSessions.size > 40) {
+  if (provSessions.size > PROV_SESSIONS_MAX) {
     for (const [k, v] of provSessions) { if (Date.now() - v.created > TTL) provSessions.delete(k); }
-    capMap(provSessions, 40);
+    capMap(provSessions, PROV_SESSIONS_MAX);
   }
   return sess;
 }

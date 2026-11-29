@@ -42,20 +42,82 @@ export BB_HOST="http://127.0.0.1:$BB_PORT"
 export HUB_PORT="${HUB_PORT:-7100}"
 export HUB_HOST="127.0.0.1"
 export UNIFIED_PORT="$HUB_PORT"
-IS_TERMUX=0
-if [ -n "${PREFIX:-}" ] && printf '%s' "$PREFIX" | grep -q "com.termux"; then IS_TERMUX=1; fi
-export IS_TERMUX
+IS_TERMUX="${IS_TERMUX:-0}"
+if [ "$IS_TERMUX" != "1" ]; then
+  IS_TERMUX=0
+  if [ -n "${PREFIX:-}" ] && printf '%s' "$PREFIX" | grep -q "com.termux"; then IS_TERMUX=1; fi
+fi
+if [ "${IS_LOW_MEM:-}" = "1" ]; then
+  IS_LOW_MEM=1
+elif [ "${IS_LOW_MEM:-}" = "0" ]; then
+  IS_LOW_MEM=0
+elif [ "$IS_TERMUX" -eq 1 ]; then
+  IS_LOW_MEM=1
+else
+  IS_LOW_MEM=0
+  if [ "$(uname -s 2>/dev/null || true)" = "Linux" ]; then
+    eff_mem=0
+    if [ -r /proc/meminfo ]; then
+      mt_kb="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+      case "$mt_kb" in
+        ''|*[!0-9]*) ;;
+        *) eff_mem=$((mt_kb * 1024)) ;;
+      esac
+    fi
+    for cg_file in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+      if [ -r "$cg_file" ]; then
+        cg_raw="$(tr -d '[:space:]' < "$cg_file" 2>/dev/null || true)"
+        case "$cg_raw" in
+          ''|max|*[!0-9]*) ;;
+          *)
+            if [ "${#cg_raw}" -le 16 ] && [ "$cg_raw" -gt 0 ] && [ "$cg_raw" -lt 1125899906842624 ]; then
+              if [ "$eff_mem" -eq 0 ] || [ "$cg_raw" -lt "$eff_mem" ]; then
+                eff_mem="$cg_raw"
+              fi
+            fi
+            ;;
+        esac
+      fi
+    done
+    if [ "$eff_mem" -gt 0 ] && [ "$eff_mem" -le 4831838208 ]; then
+      IS_LOW_MEM=1
+    fi
+  fi
+fi
+export IS_TERMUX IS_LOW_MEM
+if [ "$IS_TERMUX" -eq 1 ] || [ "$IS_LOW_MEM" -eq 1 ]; then
+  export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+fi
 if [ "$IS_TERMUX" -eq 1 ]; then
   export NU_CONC="${NU_CONC:-4}"
   export BB_CONC="${BB_CONC:-4}"
   export BB_THREADS="${BB_THREADS:-4}"
   export BB_HTTP_THREADS="${BB_HTTP_THREADS:-6}"
+  export BB_DYN_MAX_PER_LANG="${BB_DYN_MAX_PER_LANG:-10}"
+  export BB_DYN_MAX_TOTAL="${BB_DYN_MAX_TOTAL:-32}"
   export MEGA_PROV_CONC="${MEGA_PROV_CONC:-12}"
   export MEGA_HTTP_CONC="${MEGA_HTTP_CONC:-14}"
   export MEGA_FFPROBE_CONC="${MEGA_FFPROBE_CONC:-1}"
   export EGRESS_CACHE_MB="${EGRESS_CACHE_MB:-20}"
   export EGRESS_PREFETCH="${EGRESS_PREFETCH:-0}"
+  export KRAPTOR_MEDIA_CACHE_MB="${KRAPTOR_MEDIA_CACHE_MB:-16}"
+  export TL_LITE="${TL_LITE:-1}"
   export CS_HOST_XMX="${CS_HOST_XMX:-192m}"
+elif [ "$IS_LOW_MEM" -eq 1 ]; then
+  export NU_CONC="${NU_CONC:-4}"
+  export BB_CONC="${BB_CONC:-5}"
+  export BB_THREADS="${BB_THREADS:-5}"
+  export BB_HTTP_THREADS="${BB_HTTP_THREADS:-8}"
+  export BB_DYN_MAX_PER_LANG="${BB_DYN_MAX_PER_LANG:-15}"
+  export BB_DYN_MAX_TOTAL="${BB_DYN_MAX_TOTAL:-48}"
+  export MEGA_PROV_CONC="${MEGA_PROV_CONC:-16}"
+  export MEGA_HTTP_CONC="${MEGA_HTTP_CONC:-20}"
+  export MEGA_FFPROBE_CONC="${MEGA_FFPROBE_CONC:-2}"
+  export EGRESS_CACHE_MB="${EGRESS_CACHE_MB:-24}"
+  export EGRESS_PREFETCH="${EGRESS_PREFETCH:-0}"
+  export KRAPTOR_MEDIA_CACHE_MB="${KRAPTOR_MEDIA_CACHE_MB:-16}"
+  export TL_LITE="${TL_LITE:-1}"
+  export CS_HOST_XMX="${CS_HOST_XMX:-224m}"
 else
   export NU_CONC="${NU_CONC:-12}"
   export EGRESS_CACHE_MB="${EGRESS_CACHE_MB:-64}"
@@ -106,15 +168,21 @@ svc_node_options() {
     printf '%s' "$NODE_OPTIONS"
     return 0
   fi
-  if [ "$IS_TERMUX" -ne 1 ]; then
-    return 0
+  if [ "$IS_TERMUX" -eq 1 ]; then
+    case "$name" in
+      egress) printf '%s' "${EGRESS_NODE_OPTIONS:---max-old-space-size=96}" ;;
+      kraptor-bridge) printf '%s' "${KRAPTOR_NODE_OPTIONS:---max-old-space-size=128}" ;;
+      trhub) printf '%s' "${TRHUB_NODE_OPTIONS:---max-old-space-size=192}" ;;
+      mega-bridge) printf '%s' "${MEGA_NODE_OPTIONS:---max-old-space-size=320}" ;;
+    esac
+  elif [ "$IS_LOW_MEM" -eq 1 ]; then
+    case "$name" in
+      egress) printf '%s' "${EGRESS_NODE_OPTIONS:---max-old-space-size=96}" ;;
+      kraptor-bridge) printf '%s' "${KRAPTOR_NODE_OPTIONS:---max-old-space-size=128}" ;;
+      trhub) printf '%s' "${TRHUB_NODE_OPTIONS:---max-old-space-size=192}" ;;
+      mega-bridge) printf '%s' "${MEGA_NODE_OPTIONS:---max-old-space-size=288}" ;;
+    esac
   fi
-  case "$name" in
-    egress) printf '%s' "${EGRESS_NODE_OPTIONS:---max-old-space-size=96}" ;;
-    kraptor-bridge) printf '%s' "${KRAPTOR_NODE_OPTIONS:---max-old-space-size=128}" ;;
-    trhub) printf '%s' "${TRHUB_NODE_OPTIONS:---max-old-space-size=192}" ;;
-    mega-bridge) printf '%s' "${MEGA_NODE_OPTIONS:---max-old-space-size=320}" ;;
-  esac
 }
 
 svc_proc_pattern() {

@@ -2,6 +2,7 @@
 // No CloudStream runtime needed: providers live in this folder (currently fhd.mjs).
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import pathMod from "node:path";
 import crypto from "node:crypto";
 import dns from "node:dns";
@@ -36,7 +37,30 @@ function resolveFfmpeg() {
 const FFMPEG = resolveFfmpeg();
 process.on("uncaughtException", (e) => console.log("uncaught", e && e.message));
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
-const mediaCache = createMediaCache();
+const IS_TERMUX = Boolean(process.env.IS_TERMUX === "1" || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes("com.termux")));
+const IS_LOW_MEM = (() => {
+	if (process.env.IS_LOW_MEM === "1") return true;
+	if (process.env.IS_LOW_MEM === "0") return false;
+	if (IS_TERMUX) return true;
+	let memBytes = os.totalmem();
+	if (process.platform === "linux") {
+		for (const cg of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
+			try {
+				const raw = fs.readFileSync(cg, "utf8").trim();
+				if (!raw || raw === "max") continue;
+				const n = Number(raw);
+				if (Number.isFinite(n) && n > 0 && n < 1125899906842624) memBytes = Math.min(memBytes, n);
+			} catch {}
+		}
+	}
+	return memBytes > 0 && memBytes <= 4.5 * 1024 * 1024 * 1024;
+})();
+const MEDIA_CACHE_MB = Math.max(4, Math.min(128, parseInt(process.env.KRAPTOR_MEDIA_CACHE_MB || (IS_LOW_MEM ? "16" : "64"), 10) || (IS_LOW_MEM ? 16 : 64)));
+const CACHE_MAX = IS_LOW_MEM ? 40 : 120;
+const NEXT_SEG_MAX = IS_LOW_MEM ? 400 : 2000;
+const MCACHE_MAX = IS_LOW_MEM ? 30 : 100;
+const BB_RAW_MAX = IS_LOW_MEM ? 15 : 40;
+const mediaCache = createMediaCache({ maxBytes: MEDIA_CACHE_MB * 1024 * 1024 });
 const txJobs = new Map();
 const txBySource = new Map();
 const TX_MAX_ACTIVE = 2;
@@ -124,9 +148,87 @@ import * as dm from "./dizimom.mjs";
 import * as dy from "./diziyou.mjs";
 import * as dp from "./dizipal.mjs";
 import { fork } from "node:child_process";
-let child = null, rseq = 0; const waiters = new Map();
-function getChild() { if (child && child.connected) return child; child = fork(new URL("./pluginchild.mjs", import.meta.url)); child.on("message", (m) => { const w = waiters.get(m.rid); if (!w) return; w.sink.length = 0; w.sink.push(...m.snap); if (m.done) { waiters.delete(m.rid); w.res(); } }); child.on("exit", () => { for (const w of waiters.values()) w.res(); waiters.clear(); child = null; }); return child; }
-function pluginStreams(type, id, sink) { return new Promise((res) => { const rid = ++rseq; waiters.set(rid, { sink, res }); getChild().send({ rid, type, id }); setTimeout(() => { if (waiters.delete(rid)) res(); }, 60000); }); }
+const CHILD_IDLE_MS = Math.max(1_000, parseInt(process.env.KRAPTOR_CHILD_IDLE_MS || "", 10) || (IS_LOW_MEM ? 180_000 : 300_000));
+let child = null, rseq = 0, lastChildActivity = 0, childIdleTimer = null;
+const waiters = new Map();
+function stopChildIdleTimer() {
+	if (childIdleTimer) { clearInterval(childIdleTimer); childIdleTimer = null; }
+}
+function ensureChildIdleTimer() {
+	if (childIdleTimer) return;
+	const tickMs = Math.min(30_000, Math.max(1_000, Math.floor(CHILD_IDLE_MS / 3)));
+	childIdleTimer = setInterval(() => {
+		if (!child) { stopChildIdleTimer(); return; }
+		if (waiters.size === 0 && Date.now() - lastChildActivity >= CHILD_IDLE_MS) {
+			const c = child;
+			child = null;
+			stopChildIdleTimer();
+			try { c.kill(); } catch {}
+		}
+	}, tickMs);
+	childIdleTimer.unref?.();
+}
+function getChild() {
+	if (child && child.connected) {
+		lastChildActivity = Date.now();
+		ensureChildIdleTimer();
+		return child;
+	}
+	if (child) {
+		const old = child;
+		child = null;
+		stopChildIdleTimer();
+		for (const w of [...waiters.values()]) w.finish();
+		waiters.clear();
+		try { old.kill(); } catch {}
+	}
+	const c = fork(new URL("./pluginchild.mjs", import.meta.url));
+	child = c;
+	lastChildActivity = Date.now();
+	ensureChildIdleTimer();
+	c.on("message", (m) => {
+		lastChildActivity = Date.now();
+		const w = waiters.get(m.rid);
+		if (!w) return;
+		w.sink.length = 0;
+		w.sink.push(...m.snap);
+		if (m.done) w.finish();
+	});
+	c.on("exit", () => {
+		if (child === c) {
+			child = null;
+			stopChildIdleTimer();
+			for (const w of [...waiters.values()]) w.finish();
+			waiters.clear();
+		}
+	});
+	return c;
+}
+function pluginStreams(type, id, sink) {
+	return new Promise((res) => {
+		const c = getChild();
+		const rid = ++rseq;
+		let settled = false;
+		const finish = (val) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			waiters.delete(rid);
+			res(val);
+		};
+		const timer = setTimeout(() => finish(), 60000);
+		timer.unref?.();
+		waiters.set(rid, { sink, finish });
+		lastChildActivity = Date.now();
+		try {
+			c.send({ rid, type, id }, (err) => { if (err) finish([]); });
+		} catch (err) {
+			waiters.delete(rid);
+			clearTimeout(timer);
+			finish([]);
+		}
+	});
+}
 
 const PORT = Number(process.env.BRIDGE_PORT || 7000);
 const ORIGIN = process.env.BRIDGE_ORIGIN || ("http://127.0.0.1:" + PORT);
@@ -395,7 +497,7 @@ async function baseStreams(type, id) {
 	const titles = [...new Set([m.tr, m.name].filter(Boolean))];
 	if (type === "series") {
 		const sink = [];
-		const job = withTimeout(seriesStreams(m, id, titles, sink), 90000, "series").catch((e) => { log("series error", e.message); return sink; }).then((r) => { if (r.length) cache.set("b"+id, { t: Date.now(), v: r }); log("streams (final):", r.length); return r; });
+		const job = withTimeout(seriesStreams(m, id, titles, sink), 90000, "series").catch((e) => { log("series error", e.message); return sink; }).then((r) => { if (r.length) { cache.set("b"+id, { t: Date.now(), v: r }); capMap(cache, CACHE_MAX); } log("streams (final):", r.length); return r; });
 		const ss = await Promise.race([job, new Promise((res) => setTimeout(() => res(null), 12000))]);
 		if (ss) return ss;
 		const rank = (n) => (/DiziYou/.test(n) ? 0 : /DiziPal/.test(n) ? 1 : 2);
@@ -418,7 +520,7 @@ async function baseStreams(type, id) {
 		subtitles: (s.subs || []).map((x, i) => ({ id: "fhd" + i, url: x.url, lang: x.lang })),
 	}));
 	log("streams:", streams.length);
-	if (streams.length) { cache.set("b"+id, { t: Date.now(), v: streams }); capMap(cache, 120); }
+	if (streams.length) { cache.set("b"+id, { t: Date.now(), v: streams }); capMap(cache, CACHE_MAX); }
 	return streams;
 }
 
@@ -433,7 +535,7 @@ import * as cm from "./prov_cizgimax.mjs";
 import * as bb from "./bigbull.mjs";
 import netCP from "node:net";
 const NEXT_SEG = new Map();   // parca sorgusu -> sonraki 3 parca (on-indirme icin)
-function rememberSegs(pl) { const q = []; for (const l of pl.split(/\r?\n/)) { const i = l.indexOf("/px/s.ts?"); if (i >= 0 && !l.startsWith("#")) q.push(l.slice(i + 9).trim()); } for (let k = 0; k < q.length; k++) NEXT_SEG.set(q[k], q.slice(k + 1, k + 4)); while (NEXT_SEG.size > 2000) NEXT_SEG.delete(NEXT_SEG.keys().next().value); }
+function rememberSegs(pl) { const q = []; for (const l of pl.split(/\r?\n/)) { const i = l.indexOf("/px/s.ts?"); if (i >= 0 && !l.startsWith("#")) q.push(l.slice(i + 9).trim()); } for (let k = 0; k < q.length; k++) NEXT_SEG.set(q[k], q.slice(k + 1, k + 4)); while (NEXT_SEG.size > NEXT_SEG_MAX) NEXT_SEG.delete(NEXT_SEG.keys().next().value); }
 const EGRESS_PORT = Number(process.env.EGRESS_PORT || 7301);
 const CLIENT_PX = Object.fromEntries(["127.0.0.1", ...String(process.env.CLIENT_PX_IPS || "").split(",").map((s) => s.trim()).filter(Boolean)].map((ip) => [ip, 1]));
 const cpState = new Map();
@@ -451,7 +553,7 @@ async function streamsFor(type, id) {
 		const bj = baseStreams(type, id).then((r) => { st.base = r; }).catch(() => {});
 		const pj = pluginStreams(type, id, st.psink, log).catch((e) => log("plugins", e.message));
 		const ej = (async () => { const m = await meta(type, id.split(':')[0]); const titles = [...new Set([m.tr, m.name].filter(Boolean))]; if (type === 'movie') { const rs = await withTimeout(jet.get({ type: 'movie', titles, year: m.year, season: 0, episode: 0 }), 40000, 'jet'); for (const x of rs) st.extra.push({ name: 'Feroxx · JetFilmizle', title: m.name + '\n' + (x.label || 'JetFilmizle'), url: (x.referer ? pxUrl(x.url, x.referer, x.origin) : x.url) + (/\.m3u8/i.test(x.url) ? '' : '#.m3u8'), subtitles: (x.subs || []).map((s, i) => ({ id: 'jt' + i, url: s.url, lang: s.lang })) }); } else { const [, se, ep] = id.split(':'); const rs = await withTimeout(cm.get({ type: 'series', titles, season: +se, episode: +ep, strict: true }), 40000, 'cm'); for (const x of rs) st.extra.push({ name: 'Feroxx · ÇizgiMax Dublaj', title: m.name + ' S' + se + 'E' + ep + '\nTürkçe dublaj (' + (x.label || 'ÇizgiMax') + ')', url: pxUrl(x.url, x.referer, x.origin) + (/\.m3u8/i.test(x.url) ? '' : '#.m3u8') }); } })().catch((e) => log('jet/cm error', e.message));
-		st.all = Promise.all([bj, pj, ej, bbj]).then(async () => { const v = await rankStreams(merge([...st.base, ...st.extra, ...st.bsink], st.psink)); if (v.length) { mcache.set(id, { t: Date.now(), v }); capMap(mcache, 100); } log("merged final:", v.length); }).finally(() => inflight.delete(id));
+		st.all = Promise.all([bj, pj, ej, bbj]).then(async () => { const v = await rankStreams(merge([...st.base, ...st.extra, ...st.bsink], st.psink)); if (v.length) { mcache.set(id, { t: Date.now(), v }); capMap(mcache, MCACHE_MAX); } log("merged final:", v.length); }).finally(() => inflight.delete(id));
 	}
 	const t0 = Date.now();
 	await Promise.race([st.all, new Promise((r) => { const iv = setInterval(() => { const n = merge([...st.base, ...st.extra, ...st.bsink], st.psink).length; const el = Date.now() - t0; if ((n >= 4 && el >= 4000) || el >= 9000) { clearInterval(iv); r(); } }, 300); st.all.finally(() => { clearInterval(iv); r(); }); })]);
@@ -579,7 +681,7 @@ const server = http.createServer(async (req, res) => {
 			if (!e || Date.now() - e.t > 600000) {
 				e = { t: Date.now(), out: [], done: null };
 				bbRaw.set(bid, e);
-				capMap(bbRaw, 40);
+				capMap(bbRaw, BB_RAW_MAX);
 				e.done = (async () => { const m = await meta(bt, bid.split(":")[0]); const titles = [...new Set([m.tr, m.name].filter(Boolean))]; const [, se, ep] = bid.split(":"); await bb.get({ type: bt, titles, year: m.year, season: +se || 1, episode: +ep || 1, out: e.out, pxUrl, log }); })().catch((er) => log("bigbull raw error", er.message));
 			}
 			await Promise.race([e.done, new Promise((r) => setTimeout(r, 50000))]);

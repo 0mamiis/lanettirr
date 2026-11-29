@@ -4,6 +4,33 @@
 import http from 'node:http';
 import net from 'node:net';
 import dns from 'node:dns';
+import fs from 'node:fs';
+import os from 'node:os';
+
+const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
+function detectLowMem() {
+  const envVal = String(process.env.IS_LOW_MEM ?? '').trim().toLowerCase();
+  if (envVal === '1' || envVal === 'true') return true;
+  if (envVal === '0' || envVal === 'false') return false;
+  if (IS_TERMUX) return true;
+  let effMem = os.totalmem();
+  if (process.platform === 'linux') {
+    for (const p of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+      try {
+        const raw = fs.readFileSync(p, 'utf8').trim();
+        if (raw && raw !== 'max') {
+          const cgBytes = Number(raw);
+          if (Number.isFinite(cgBytes) && Number.isInteger(cgBytes) && cgBytes > 0 && cgBytes < 1125899906842624) {
+            effMem = Math.min(effMem, cgBytes);
+            break;
+          }
+        }
+      } catch {}
+    }
+  }
+  return effMem > 0 && effMem <= 4.5 * 1024 * 1024 * 1024;
+}
+const IS_LOW_MEM = detectLowMem();
 
 const HOST = process.env.EGRESS_HOST || '127.0.0.1';
 const PORT = Number(process.env.EGRESS_PORT || 7301);
@@ -31,10 +58,13 @@ const bad = (u) => { if (u) { u.ok = false; u.at = Date.now(); } };
 
 // Local segment proxy: video parcasini dogrudan bu cihazin kendi internetinden ceker
 const PX_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
-const PX_MAX_BYTES = Math.max(8, Number(process.env.EGRESS_CACHE_MB || 64)) * 1024 * 1024;
+const DEFAULT_CACHE_MB = IS_TERMUX ? 20 : IS_LOW_MEM ? 24 : 64;
+const PX_MAX_BYTES = Math.max(8, Number(process.env.EGRESS_CACHE_MB || DEFAULT_CACHE_MB) || DEFAULT_CACHE_MB) * 1024 * 1024;
 const PX_MAX_ITEM_BYTES = Math.min(12 * 1024 * 1024, Math.floor(PX_MAX_BYTES / 2));
 const PX_TTL_MS = Math.max(15000, Number(process.env.EGRESS_CACHE_TTL_MS || 90000));
-const PX_PREFETCH = Math.max(0, Math.min(3, Number(process.env.EGRESS_PREFETCH ?? 2)));
+const DEFAULT_PREFETCH = (IS_TERMUX || IS_LOW_MEM) ? 0 : 2;
+const RAW_PREFETCH = (process.env.EGRESS_PREFETCH === undefined || process.env.EGRESS_PREFETCH === '') ? DEFAULT_PREFETCH : Number(process.env.EGRESS_PREFETCH);
+const PX_PREFETCH = Math.max(0, Math.min(3, Number.isFinite(RAW_PREFETCH) ? RAW_PREFETCH : DEFAULT_PREFETCH));
 const pxCache = new Map(); let pxBytes = 0;
 function isPriv4(ip) {
   const p = String(ip || '').split('.').map(Number);
@@ -288,4 +318,4 @@ server.on('connect', async (req, cs, head) => {
 
 server.on('clientError', (e, s) => { try { s.destroy(); } catch {} });
 process.on('uncaughtException', (e) => log('uncaught', e && e.message));
-server.listen(PORT, HOST, () => log('egress on', HOST + ':' + PORT, ups.length ? 'upstreams ' + ups.map((u) => u.host + ':' + u.port).join(',') : '(plain proxy)'));
+server.listen(PORT, HOST, () => log('egress on', HOST + ':' + PORT, ups.length ? 'upstreams ' + ups.map((u) => u.host + ':' + u.port).join(',') : '(plain proxy)', 'cache=' + Math.round(PX_MAX_BYTES / 1048576) + 'MB', 'prefetch=' + PX_PREFETCH, IS_LOW_MEM ? 'lowMem=1' : 'lowMem=0'));

@@ -18,13 +18,18 @@ import kotlinx.coroutines.BuildersKt;
 
 /** Runs CloudStream (.cs3) provider plugins on the JVM and exposes them over a small local HTTP API. */
 public class Host {
+  static final boolean IS_TERMUX = detectTermux();
+  static final boolean IS_LOW_MEM = detectLowMem();
   static final String PLUGINS_URL = env("BB_PLUGINS_URL", "https://raw.githubusercontent.com/F0Rextasy/bigbullapp-cs/builds/plugins.json");
   static final Path CACHE = Paths.get(env("BB_CACHE", "cache"));
   static final long SYNC_MS = Long.parseLong(env("BB_SYNC_MIN", "30")) * 60_000L;
-  static final ExecutorService POOL = boundedPool(envInt("BB_THREADS", 12), "bb-worker", true);
+  static final ExecutorService POOL = boundedPool(envInt("BB_THREADS", IS_TERMUX ? 4 : IS_LOW_MEM ? 5 : 12), "bb-worker", true);
   static final HttpClient HTTP = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(15)).build();
   static final ObjectMapper MAPPER = new ObjectMapper();
   static final Map<String, Entry> REG = new ConcurrentHashMap<>();   // plugin internalName -> entry
+  static final ConcurrentHashMap<String, Long> FAILED_KEYS = new ConcurrentHashMap<>();
+  static final long FAILED_KEY_TTL_MS = 86_400_000L;
+  static final AtomicBoolean OKHTTP_CONFIGURED = new AtomicBoolean(false);
   static final Object LOAD_LOCK = new Object();
   static final Object DYN_SYNC_LOCK = new Object();
   static final Map<String, List<String>> DYN_REPOS = new ConcurrentHashMap<>();
@@ -40,6 +45,54 @@ public class Host {
 
   static String env(String k, String d) { String v = System.getenv(k); return v == null || v.isBlank() ? d : v; }
   static int envInt(String k, int d) { try { return Integer.parseInt(env(k, String.valueOf(d)).trim()); } catch (Throwable t) { return d; } }
+  static boolean detectTermux() {
+    if ("1".equals(System.getenv("IS_TERMUX"))) return true;
+    String prefix = System.getenv("PREFIX");
+    return prefix != null && prefix.contains("com.termux");
+  }
+  static boolean detectLowMem() {
+    String explicit = System.getenv("IS_LOW_MEM");
+    if (explicit != null) {
+      String t = explicit.trim();
+      if (t.equals("1")) return true;
+      if (t.equals("0")) return false;
+    }
+    String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+    if (!os.contains("linux")) return false;
+    long effective = Long.MAX_VALUE;
+    long sentinel = 1L << 50;
+    for (String cgPath : new String[]{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"}) {
+      try {
+        Path p = Paths.get(cgPath);
+        if (Files.isReadable(p)) {
+          String s = Files.readString(p, StandardCharsets.UTF_8).trim();
+          if (!s.isEmpty() && !s.equalsIgnoreCase("max")) {
+            long v = Long.parseLong(s);
+            if (v > 0 && v < sentinel && v < effective) effective = v;
+          }
+        }
+      } catch (Throwable ignored) {}
+    }
+    try {
+      Path mi = Paths.get("/proc/meminfo");
+      if (Files.isReadable(mi)) {
+        for (String line : Files.readAllLines(mi, StandardCharsets.UTF_8)) {
+          if (line.startsWith("MemTotal:")) {
+            String[] parts = line.trim().split("\\s+");
+            if (parts.length >= 2) {
+              long kb = Long.parseLong(parts[1]);
+              if (kb > 0) {
+                long bytes = kb * 1024L;
+                if (bytes > 0 && bytes < effective) effective = bytes;
+              }
+            }
+            break;
+          }
+        }
+      }
+    } catch (Throwable ignored) {}
+    return effective != Long.MAX_VALUE && effective <= 4_831_838_208L;
+  }
   static ExecutorService boundedPool(int maxThreads, String name, boolean daemon) {
     int n = Math.max(2, Math.min(32, maxThreads));
     ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
@@ -57,6 +110,92 @@ public class Host {
     for (String c : new String[]{"com.lagradost.cloudstream3.MainAPIKt", "com.lagradost.cloudstream3.utils.AppUtils", "com.lagradost.cloudstream3.utils.ExtractorApiKt", "com.lagradost.cloudstream3.utils.Qualities"}) {
       try { Class.forName(c, true, Host.class.getClassLoader()); } catch (Throwable t) { log("warmup " + c + ": " + describe(t)); }
     }
+    configureOkHttpPool();
+  }
+
+  static void configureOkHttpPool() {
+    if (!(IS_LOW_MEM || IS_TERMUX)) return;
+    if (!OKHTTP_CONFIGURED.compareAndSet(false, true)) return;
+    try {
+      Class<?> mainAct = Class.forName("com.lagradost.cloudstream3.MainActivityKt");
+      Class<?> clientCls = Class.forName("okhttp3.OkHttpClient");
+      Class<?> poolCls = Class.forName("okhttp3.ConnectionPool");
+      Constructor<?> poolCtor = poolCls.getConstructor(int.class, long.class, TimeUnit.class);
+      for (String getter : new String[]{"getApp", "getInsecureApp"}) {
+        try {
+          Object req = mainAct.getMethod(getter).invoke(null);
+          if (req == null) continue;
+          Object client = req.getClass().getMethod("getBaseClient").invoke(req);
+          if (client == null) continue;
+          Object builder = client.getClass().getMethod("newBuilder").invoke(client);
+          Object pool = poolCtor.newInstance(8, 30L, TimeUnit.SECONDS);
+          builder.getClass().getMethod("connectionPool", poolCls).invoke(builder, pool);
+          Object nextClient = builder.getClass().getMethod("build").invoke(builder);
+          req.getClass().getMethod("setBaseClient", clientCls).invoke(req, nextClient);
+        } catch (Throwable ignored) {}
+      }
+    } catch (Throwable ignored) {}
+  }
+
+  static void evictOkHttpPools() {
+    try {
+      Class<?> mainAct = Class.forName("com.lagradost.cloudstream3.MainActivityKt");
+      for (String getter : new String[]{"getApp", "getInsecureApp"}) {
+        try {
+          Object req = mainAct.getMethod(getter).invoke(null);
+          if (req == null) continue;
+          Object client = req.getClass().getMethod("getBaseClient").invoke(req);
+          if (client == null) continue;
+          Object pool = client.getClass().getMethod("connectionPool").invoke(client);
+          if (pool != null) pool.getClass().getMethod("evictAll").invoke(pool);
+        } catch (Throwable ignored) {}
+      }
+    } catch (Throwable ignored) {}
+  }
+
+  static boolean isCoreVodPlugin(JsonNode p, String name) {
+    if (p == null || name == null || name.isEmpty()) return false;
+    if (p.path("url").asText("").isEmpty() || p.path("status").asInt(1) == 0) return false;
+    if (name.matches("(?i).*(porn|xham|spank|hentai|uncut|xnxx|xvideo|torrent|magnet|iptv|live[-_ ]?tv|canli[-_ ]?tv|pluto[-_ ]?tv|radio|manga|novel|comic|audiobook|podcast|sports?live|spor(paketi|ts)|trgoals|betmatik|catcast|ardaspor|papazsports|mahsunsports|beyazelma|ailetv|mrc-live|newtvlive).*")) return false;
+    JsonNode tv = p.path("tvTypes");
+    if (tv.isArray() && tv.size() > 0) {
+      boolean hasVod = false;
+      for (JsonNode t : tv) {
+        String v = t.asText("");
+        if (v.equalsIgnoreCase("NSFW")) return false;
+        if (v.equalsIgnoreCase("Movie") || v.equalsIgnoreCase("TvSeries") || v.equalsIgnoreCase("Anime") || v.equalsIgnoreCase("AnimeMovie") || v.equalsIgnoreCase("OVA") || v.equalsIgnoreCase("Cartoon") || v.equalsIgnoreCase("AsianDrama") || v.equalsIgnoreCase("Documentary")) hasVod = true;
+      }
+      if (!hasVod) return false;
+    }
+    return true;
+  }
+
+  static Set<String> loadHiddenCs3Names() {
+    Set<String> out = new HashSet<>();
+    if (!"1".equals(env("BB_SKIP_HIDDEN", "0").trim())) return out;
+    try {
+      Path sf = Paths.get(env("BB_TRHUB_SETTINGS", "../trhub/settings.json"));
+      if (!Files.isReadable(sf)) return out;
+      JsonNode root = MAPPER.readTree(Files.readAllBytes(sf));
+      JsonNode arr = root.path("hidden");
+      if (!arr.isArray()) return out;
+      for (JsonNode n : arr) {
+        if (!n.isTextual()) continue;
+        String raw = n.asText("").trim();
+        if (raw.isEmpty()) continue;
+        int idx = raw.indexOf("::");
+        if (idx < 0) {
+          out.add(raw.toLowerCase(Locale.ROOT));
+        } else {
+          String scope = raw.substring(0, idx).trim().toLowerCase(Locale.ROOT);
+          if ("cs3".equals(scope)) {
+            String target = raw.substring(idx + 2).trim().toLowerCase(Locale.ROOT);
+            if (!target.isEmpty()) out.add(target);
+          }
+        }
+      }
+    } catch (Throwable ignored) {}
+    return out;
   }
 
   static synchronized void sync() {
@@ -64,24 +203,42 @@ public class Host {
       warmUp();
       Files.createDirectories(CACHE);
       JsonNode arr = collectPlugins();
+      Set<String> hidden = loadHiddenCs3Names();
+      long now = System.currentTimeMillis();
+      FAILED_KEYS.entrySet().removeIf(en -> now - en.getValue() >= FAILED_KEY_TTL_MS);
       int loaded = 0, skipped = 0, failed = 0; List<String> seen = new ArrayList<>();
       for (JsonNode p : arr) {
-        String name = p.path("internalName").asText(); int status = p.path("status").asInt(1);
+        String name = p.path("internalName").asText("").trim();
+        String dispName = p.path("name").asText("").trim();
+        int status = p.path("status").asInt(1);
         String hash = p.path("fileHash").asText(""); String url = p.path("url").asText("");
-        if (name.isEmpty() || url.isEmpty() || status == 0) { skipped++; continue; }
+        if (!isCoreVodPlugin(p, name)) { skipped++; continue; }
+        if (hidden.contains(name.toLowerCase(Locale.ROOT)) || (!dispName.isEmpty() && hidden.contains(dispName.toLowerCase(Locale.ROOT)))) { skipped++; continue; }
         seen.add(name);
-        boolean adult = false; for (JsonNode t : p.path("tvTypes")) if (t.asText().equalsIgnoreCase("NSFW")) adult = true;
-        if (adult || name.matches("(?i).*(porn|xham|spank|hentai|uncut|xnxx|xvideo).*")) { skipped++; continue; }
-        String key = (name + "-" + hash.replace("sha256-", "").substring(0, Math.min(10, hash.replace("sha256-", "").length()))).replaceAll("[^A-Za-z0-9._-]", "_");
+        String cleanHash = hash.replace("sha256-", "").trim();
+        String verTag = cleanHash.isEmpty() ? p.path("version").asText("").trim() : cleanHash.substring(0, Math.min(10, cleanHash.length()));
+        String key = (name + "-" + verTag).replaceAll("[^A-Za-z0-9._-]", "_");
         Entry old = REG.get(name);
         if (old != null && old.key.equals(key) && old.error == null) { old.status = status; old.scope = "core"; continue; }
-        try { loadPlugin(p, name, key, hash, url, status, old, "core", "", null); loaded++; }
-        catch (Throwable t) { failed++; Entry e = old != null ? old : new Entry(); e.name = name; e.key = key; e.error = String.valueOf(t); e.status = status; e.scope = "core"; REG.putIfAbsent(name, e); log("plugin " + name + " FAILED: " + t); }
+        Long failedAt = FAILED_KEYS.get(key);
+        if (failedAt != null && (now - failedAt) < FAILED_KEY_TTL_MS) { skipped++; continue; }
+        try { loadPlugin(p, name, key, hash, url, status, old, "core", "", null); FAILED_KEYS.remove(key); loaded++; }
+        catch (Throwable t) {
+          FAILED_KEYS.put(key, now);
+          failed++;
+          if (old == null || old.error != null) {
+            Entry e = old != null ? old : new Entry();
+            e.name = name; e.key = key; e.error = String.valueOf(t); e.status = status; e.scope = "core";
+            REG.putIfAbsent(name, e);
+          }
+          log("plugin " + name + " FAILED: " + t);
+        }
       }
       for (String n : new ArrayList<>(REG.keySet())) {
         Entry cur = REG.get(n);
         if (cur != null && "core".equals(cur.scope) && !seen.contains(n)) { removeProviders(REG.remove(n)); log("plugin removed from repo: " + n); }
       }
+      if (loaded > 0) { evictOkHttpPools(); System.gc(); }
       lastSync = System.currentTimeMillis(); lastSyncNote = "loaded=" + loaded + " failed=" + failed + " skipped=" + skipped + " total=" + REG.size();
       log("sync: " + lastSyncNote);
     } catch (Throwable t) { lastSyncNote = "sync error: " + t; log(lastSyncNote); }
@@ -165,8 +322,8 @@ public class Host {
             }
           }
         }
-        int maxPerLang = Math.max(5, Math.min(80, envInt("BB_DYN_MAX_PER_LANG", 30)));
-        int maxTotal = Math.max(10, Math.min(240, envInt("BB_DYN_MAX_TOTAL", 120)));
+        int maxPerLang = Math.max(5, Math.min(80, envInt("BB_DYN_MAX_PER_LANG", IS_TERMUX ? 10 : IS_LOW_MEM ? 15 : 30)));
+        int maxTotal = Math.max(10, Math.min(240, envInt("BB_DYN_MAX_TOTAL", IS_TERMUX ? 32 : IS_LOW_MEM ? 48 : 120)));
         Map<String, List<JsonNode>> fetchedCache = new HashMap<>();
         Map<String, JsonNode> desiredNode = new LinkedHashMap<>();
         Map<String, String> desiredRepo = new HashMap<>();
@@ -232,6 +389,7 @@ public class Host {
         }
         int activeDyn = 0;
         for (Entry e : REG.values()) if ("dyn".equals(e.scope) && e.error == null) activeDyn++;
+        if (loaded > 0 || unloaded > 0) { evictOkHttpPools(); System.gc(); }
         lastDynSync = System.currentTimeMillis();
         lastDynSyncNote = "loaded=" + loaded + " reused=" + reused + " unloaded=" + unloaded + " failed=" + failed + " activeDyn=" + activeDyn;
         log("dyn-sync: " + lastDynSyncNote);
@@ -315,11 +473,37 @@ public class Host {
 
   static void dex2jar(Path in, Path out) throws Exception {
     boolean win = System.getProperty("os.name").toLowerCase().contains("win");
-    Path tool = Paths.get(env("BB_DEX2JAR", "tools/dex-tools-v2.4")).resolve(win ? "d2j-dex2jar.bat" : "d2j-dex2jar.sh");
-    ProcessBuilder pb = new ProcessBuilder(tool.toAbsolutePath().toString(), "-f", "-o", out.toAbsolutePath().toString(), in.toAbsolutePath().toString());
+    Path d2jDir = Paths.get(env("BB_DEX2JAR", "tools/dex-tools-v2.4")).toAbsolutePath();
+    Path libDir = d2jDir.resolve("lib");
+    ProcessBuilder pb;
+    if (Files.isDirectory(libDir)) {
+      String javaBin = Paths.get(System.getProperty("java.home"), "bin", win ? "java.exe" : "java").toString();
+      String cp = libDir.toString() + File.separator + "*";
+      pb = new ProcessBuilder(javaBin, "-Xms32m", "-Xmx256m", "-XX:+UseSerialGC", "-cp", cp, "com.googlecode.dex2jar.tools.Dex2jarCmd", "-f", "-o", out.toAbsolutePath().toString(), in.toAbsolutePath().toString());
+      Map<String, String> envMap = pb.environment();
+      envMap.remove("JAVA_TOOL_OPTIONS");
+      envMap.remove("_JAVA_OPTIONS");
+    } else {
+      Path tool = d2jDir.resolve(win ? "d2j-dex2jar.bat" : "d2j-dex2jar.sh");
+      pb = new ProcessBuilder(tool.toAbsolutePath().toString(), "-f", "-o", out.toAbsolutePath().toString(), in.toAbsolutePath().toString());
+      Map<String, String> envMap = pb.environment();
+      envMap.remove("JAVA_TOOL_OPTIONS");
+      envMap.put("_JAVA_OPTIONS", "-Xms64m -Xmx256m");
+    }
+    Files.createDirectories(CACHE);
+    Path tmpOut = Files.createTempFile(CACHE, "d2j-", ".log");
     pb.redirectErrorStream(true);
-    Process pr = pb.start(); String outp = new String(pr.getInputStream().readAllBytes());
-    if (!pr.waitFor(120, TimeUnit.SECONDS) || pr.exitValue() != 0 || !Files.exists(out)) throw new IOException("dex2jar failed: " + outp);
+    pb.redirectOutput(tmpOut.toFile());
+    try {
+      Process pr = pb.start();
+      boolean ok = pr.waitFor(120, TimeUnit.SECONDS);
+      if (!ok) { pr.destroyForcibly(); pr.waitFor(5, TimeUnit.SECONDS); }
+      String outp = Files.exists(tmpOut) ? new String(Files.readAllBytes(tmpOut), StandardCharsets.UTF_8) : "";
+      if (!ok) throw new IOException("dex2jar timeout: " + outp);
+      if (pr.exitValue() != 0 || !Files.exists(out)) throw new IOException("dex2jar failed: " + outp);
+    } finally {
+      try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
+    }
   }
 
   static String get(String url) throws Exception { return new String(getBytes(url), StandardCharsets.UTF_8); }
@@ -549,12 +733,13 @@ public class Host {
   public static void main(String[] a) throws Exception {
     int port = Integer.parseInt(env("BB_PORT", "7200"));
     HttpServer s = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
-    s.setExecutor(boundedPool(envInt("BB_HTTP_THREADS", 16), "bb-http", false));
+    s.setExecutor(boundedPool(envInt("BB_HTTP_THREADS", IS_TERMUX ? 6 : IS_LOW_MEM ? 8 : 16), "bb-http", false));
     s.createContext("/", Host::handle); s.start();
     log("bigbull host on http://127.0.0.1:" + port);
     POOL.submit(Host::sync);
     ScheduledExecutorService sch = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "bb-sync"); t.setDaemon(true); return t; });
     sch.scheduleWithFixedDelay(() -> { sync(); if (!DYN_REPOS.isEmpty()) syncDynamic(new LinkedHashMap<>(DYN_REPOS)); }, SYNC_MS, SYNC_MS, TimeUnit.MILLISECONDS);
+    sch.scheduleWithFixedDelay(Host::evictOkHttpPools, 5, 5, TimeUnit.MINUTES);
   }
 }
 

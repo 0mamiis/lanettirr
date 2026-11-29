@@ -11,6 +11,23 @@ import { fileURLToPath } from "node:url";
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 6 * 1024 * 1024;
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === "1" || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes("com.termux")));
+const IS_LOW_MEM = (() => {
+	if (process.env.IS_LOW_MEM === "1") return true;
+	if (process.env.IS_LOW_MEM === "0") return false;
+	if (IS_TERMUX) return true;
+	let memBytes = os.totalmem();
+	if (process.platform === "linux") {
+		for (const cg of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
+			try {
+				const raw = fs.readFileSync(cg, "utf8").trim();
+				if (!raw || raw === "max") continue;
+				const n = Number(raw);
+				if (Number.isFinite(n) && n > 0 && n < 1125899906842624) memBytes = Math.min(memBytes, n);
+			} catch {}
+		}
+	}
+	return memBytes > 0 && memBytes <= 4.5 * 1024 * 1024 * 1024;
+})();
 
 function privateIp(ip) {
 	if (net.isIPv4(ip)) {
@@ -167,7 +184,7 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 	if (signal?.aborted) return Promise.reject(Object.assign(new Error("aborted"), { logs: [] }));
 	return new Promise((resolve, reject) => {
 		code = TIMER_SHIM + code;
-		const resourceLimits = IS_TERMUX
+		const resourceLimits = IS_LOW_MEM
 			? { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 32 }
 			: { maxOldGenerationSizeMb: 256 };
 		const w = new Worker(path.join(dir, "nvwrk.mjs"), { resourceLimits });

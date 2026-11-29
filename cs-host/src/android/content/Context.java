@@ -7,6 +7,15 @@ public class Context {
   public String getPackageName() { return "com.lagradost.cloudstream3"; }
   public synchronized SharedPreferences getSharedPreferences(String name, int mode) { return prefs.computeIfAbsent(name, n -> new MemPrefs()); }
   public android.content.res.Resources getResources() { return null; }
+  private static java.io.File ctxDir(String sub) {
+    String base = System.getenv("BB_CACHE");
+    if (base == null || base.isBlank()) base = "cache";
+    java.io.File d = new java.io.File(base, sub).getAbsoluteFile();
+    if (!d.exists()) d.mkdirs();
+    return d;
+  }
+  public java.io.File getFilesDir() { return ctxDir("ctx-files"); }
+  public java.io.File getCacheDir() { return ctxDir("ctx-cache"); }
   public static class MemPrefs implements SharedPreferences {
     final Map<String, Object> m = Collections.synchronizedMap(new HashMap<>());
     public Map<String, ?> getAll() { return new HashMap<>(m); }
