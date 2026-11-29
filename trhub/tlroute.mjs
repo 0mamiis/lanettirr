@@ -1,5 +1,24 @@
 import * as TL from './tl.mjs';
 import crypto from 'node:crypto';
+import net from 'node:net';
+const ALLOWED_LOCAL_PORTS = new Set([String(process.env.BRIDGE_PORT || 7000), String(process.env.EGRESS_PORT || 7301), String(process.env.MEGA_PORT || 17410)]);
+function isSafeMxSource(raw) {
+  let u; try { u = new URL(String(raw || '').trim()); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return false;
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  if (host === '127.0.0.1' && ALLOWED_LOCAL_PORTS.has(port)) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  const v = net.isIP(host);
+  if (v === 4) {
+    const p = host.split('.').map(Number);
+    if (p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224) return false;
+  } else if (v === 6) {
+    if (host === '::' || host === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(host) || /^::ffff:/i.test(host)) return false;
+  }
+  return true;
+}
 export function makeServeTl(getAgg, log) {
   return async function serveTl(req, res, st, m, url) {
     const [, hash, idxS, type, encId, name] = m;
@@ -19,6 +38,7 @@ export function makeServeTl(getAgg, log) {
       let s;
       if (hash.startsWith('mx')) {
         const src = Buffer.from(hash.slice(2), 'base64url').toString();
+        if (!isSafeMxSource(src)) return fail(403, 'forbidden source');
         const prov = url.searchParams.get('p') || '';
         const own = async () => (await dubsProvider()).filter((d) => String(d.title).split(' · ')[0] !== prov);
         s = await TL.sessionUrl({ key: 'mx-' + crypto.createHash('sha1').update(src).digest('hex'), url: src, maxDubs: st.torrentlio.maxDubs ?? 8, dubsProvider: own });

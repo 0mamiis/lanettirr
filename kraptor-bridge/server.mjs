@@ -4,6 +4,8 @@ import http from "node:http";
 import fs from "node:fs";
 import pathMod from "node:path";
 import crypto from "node:crypto";
+import dns from "node:dns";
+import net from "node:net";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { canPlayDirect, fixTargetDuration, createMediaCache } from './playback-compat.mjs';
@@ -45,7 +47,7 @@ function txSpawn(job) {
 	if (job.p) return;
 	job.exited = false;
 	job.code = null;
-	const args = ["-hide_banner", "-loglevel", "error", "-rw_timeout", "20000000", "-allowed_extensions", "ALL", "-extension_picky", "0", "-i", job.u, "-map", "0:v:0", "-map", "0:a:0?", ...(job.copy ? ["-c:v", "copy", "-c:a", "copy"] : ["-vf", "scale=-2:'min(1080,ih)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*" + SEG + ")", "-c:a", "aac", "-b:a", "160k"]), "-f", "hls", "-hls_time", String(SEG), "-hls_list_size", "0", "-start_number", "0", "-hls_flags", "independent_segments", "-hls_segment_filename", pathMod.join(job.dir, "s%05d.ts"), pathMod.join(job.dir, "idx_0.m3u8")];
+	const args = ["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto,data", "-rw_timeout", "20000000", "-allowed_extensions", "ALL", "-extension_picky", "0", "-i", job.u, "-map", "0:v:0", "-map", "0:a:0?", ...(job.copy ? ["-c:v", "copy", "-c:a", "copy"] : ["-vf", "scale=-2:'min(1080,ih)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*" + SEG + ")", "-c:a", "aac", "-b:a", "160k"]), "-f", "hls", "-hls_time", String(SEG), "-hls_list_size", "0", "-start_number", "0", "-hls_flags", "independent_segments", "-hls_segment_filename", pathMod.join(job.dir, "s%05d.ts"), pathMod.join(job.dir, "idx_0.m3u8")];
 	const p = spawn(FFMPEG, args, { windowsHide: true });
 	p.on("error", (e) => { log("ffmpeg spawn error", e.message); if (job.p === p) { job.exited = true; job.code = -1; job.error = e.message; job.finishedAt = Date.now(); } });
 	p.stderr.on("data", (x) => log("ffmpeg", String(x).slice(0, 160)));
@@ -192,38 +194,100 @@ function pick(results, titles, year) {
 
 const PROXY_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const CURL_MAX_BYTES = Math.max(8, Math.min(128, Number(process.env.CURL_MAX_MB || 48) || 48)) * 1024 * 1024;
+function isPriv4(ip) {
+	const p = String(ip || "").split(".").map(Number);
+	if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+	const [a, b, c] = p;
+	if (a === 0 || a === 10 || a === 127) return true;
+	if (a === 100 && b >= 64 && b <= 127) return true;
+	if (a === 169 && b === 254) return true;
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+	if (a === 192 && b === 168) return true;
+	if (a === 198 && (b === 18 || b === 19)) return true;
+	if (a === 198 && b === 51 && c === 100) return true;
+	if (a === 203 && b === 0 && c === 113) return true;
+	if (a >= 224) return true;
+	return false;
+}
+function isPriv6(rawHost) {
+	const host = String(rawHost || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
+	if (!host) return true;
+	if (host === "::" || host === "::1" || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
+	if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
+	const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+	if (m4) return isPriv4(m4[1]);
+	const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+	if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return isPriv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join(".")); }
+	return false;
+}
+function isPrivIp(ip) {
+	const v = netCP.isIP(ip);
+	if (v === 4) return isPriv4(ip);
+	if (v === 6) return isPriv6(ip);
+	return true;
+}
 function isSafeProxyTarget(raw) {
 	let u; try { u = new URL(String(raw || "")); } catch { return false; }
 	if (u.protocol !== "http:" && u.protocol !== "https:") return false;
 	const host = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
 	if (!host || host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal" || host === "metadata") return false;
-	const isPriv4 = (ip) => { const p = ip.split(".").map(Number); return p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168); };
 	const ver = netCP.isIP(host);
 	if (ver === 4) return !isPriv4(host);
-	if (ver === 6) {
-		if (host === "::" || host === "::1" || /^(fe[89ab]|fc|fd)/i.test(host)) return false;
-		const m4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-		if (m4) return !isPriv4(m4[1]);
-		const m4h = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-		if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return !isPriv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join(".")); }
-	}
+	if (ver === 6) return !isPriv6(host);
 	return true;
 }
-function curlBuf(url, referer, origin) {
-	const args = ["-s", "-L", "-m", "40", "--compressed", "-A", PROXY_UA, "-w", "\n__STATUS__%{http_code}__CT__%{content_type}"];
-	if (referer) args.push("-e", referer);
-	if (origin) args.push("-H", "Origin: " + origin);
-	args.push(url);
+const proxyDnsCache = new Map();
+async function isSafeProxyTargetAsync(raw) {
+	if (!isSafeProxyTarget(raw)) return false;
+	let u; try { u = new URL(String(raw || "")); } catch { return false; }
+	const host = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+	if (netCP.isIP(host)) return !isPrivIp(host);
+	const now = Date.now();
+	const hit = proxyDnsCache.get(host);
+	if (hit && now - hit.t < 60000) return hit.ok;
+	try {
+		const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+		const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIp(a.address));
+		proxyDnsCache.set(host, { ok, t: now });
+		while (proxyDnsCache.size > 512) proxyDnsCache.delete(proxyDnsCache.keys().next().value);
+		return ok;
+	} catch {
+		return false;
+	}
+}
+function curlBufOnce(url, referer, origin) {
+	const cleanRef = String(referer || "").replace(/[\r\n\0]+/g, "").trim();
+	const cleanOrg = String(origin || "").replace(/[\r\n\0]+/g, "").trim();
+	const args = ["-s", "-m", "40", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-A", PROXY_UA, "-w", "\n__STATUS__%{http_code}__CT__%{content_type}__RED__%{redirect_url}"];
+	if (cleanRef) args.push("-e", cleanRef);
+	if (cleanOrg) args.push("-H", "Origin: " + cleanOrg);
+	args.push("--", url);
 	return new Promise((resolve, reject) => {
 		execFile(process.platform === "win32" ? "curl.exe" : "curl", args, { maxBuffer: CURL_MAX_BYTES, encoding: "buffer", windowsHide: true }, (e, out) => {
 			if (e) return reject(new Error("curl transport failed: " + (e.code || e.message)));
 			if (!out || !out.length) return reject(new Error("curl returned an empty response"));
 			const idx = out.lastIndexOf("\n__STATUS__");
-			const m = out.subarray(idx).toString("utf8").match(/__STATUS__(\d+)__CT__(.*)/);
+			const m = out.subarray(idx).toString("utf8").match(/__STATUS__(\d+)__CT__(.*?)__RED__(.*)/);
 			if (idx < 0 || !m || Number(m[1]) < 100) return reject(new Error("curl response ended without a valid HTTP status"));
-			resolve({ status: m ? Number(m[1]) : 0, ct: m ? m[2].trim() : "", body: idx >= 0 ? out.subarray(0, idx) : out });
+			resolve({ status: Number(m[1]), ct: m[2].trim(), redirectUrl: m[3].trim(), body: out.subarray(0, idx) });
 		});
 	});
+}
+async function curlBuf(url, referer, origin, maxRedirects = 5) {
+	let cur = String(url || "").trim();
+	for (let hop = 0; hop <= maxRedirects; hop++) {
+		if (!(await isSafeProxyTargetAsync(cur))) throw Object.assign(new Error("forbidden target"), { status: 403 });
+		const r = await curlBufOnce(cur, referer, origin);
+		if (r.status >= 300 && r.status < 400 && r.redirectUrl) {
+			let nextUrl;
+			try { nextUrl = new URL(r.redirectUrl, cur).href; } catch { throw Object.assign(new Error("forbidden redirect"), { status: 403 }); }
+			cur = nextUrl;
+			continue;
+		}
+		return { status: r.status, ct: r.ct, body: r.body };
+	}
+	throw new Error("too many redirects");
 }
 const pxUrl = (u, r, o, ext = "") => ORIGIN + "/px" + ext + "?u=" + encodeURIComponent(u) + "&r=" + encodeURIComponent(r || "") + "&o=" + encodeURIComponent(o || "");
 // FFmpeg/mpv re-reads playlists with Range requests. Without 206 + Content-Length it hits a false EOF,
@@ -414,16 +478,16 @@ const server = http.createServer(async (req, res) => {
 				// Accept both /px and token-prefixed /<token>/px paths (mobile bridge uses a token).
 				const proxyPath = direct ? direct.pathname.replace(/^\//, "").replace(/^[0-9a-f]{16,}\//, "") : "";
 				if (!direct || (direct.origin !== ORIGIN && direct.origin !== "http://127.0.0.1:" + PORT) || !(proxyPath === "px" || proxyPath.startsWith("px/"))) { res.writeHead(400, h); return res.end(JSON.stringify({ error: "copy mode requires a local proxied HLS URL" })); }
-				res.writeHead(302, { location: u, "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end();
+				res.writeHead(302, { location: direct.href, "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end();
 			}
 			let parsedInput;
 			try { parsedInput = new URL(u); } catch { res.writeHead(400, h); return res.end(JSON.stringify({ error: "invalid url" })); }
 			const txProxyPath = parsedInput.pathname.replace(/^\//, "").replace(/^[0-9a-f]{16,}\//, "");
 			const localProxy = (parsedInput.origin === ORIGIN || parsedInput.origin === 'http://127.0.0.1:' + PORT) && (txProxyPath === 'px' || txProxyPath.startsWith('px/'));
-			if (!localProxy && !isSafeProxyTarget(u)) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
-			if (localProxy && await canPlayDirect(u, FFMPEG.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1'))) {
+			if (!localProxy && !(await isSafeProxyTargetAsync(u))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
+			if (localProxy && await canPlayDirect(parsedInput.href, FFMPEG.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1'))) {
 				log('direct compatible VOD; transcoding bypassed');
-				res.writeHead(302, {location:u, 'access-control-allow-origin':'*', 'cache-control':'no-store'}); return res.end();
+				res.writeHead(302, {location:parsedInput.href, 'access-control-allow-origin':'*', 'cache-control':'no-store'}); return res.end();
 			}
 			const job = await txStart(u, false);
 			job.lastAccess = Date.now();
@@ -453,15 +517,18 @@ const server = http.createServer(async (req, res) => {
 		}
 
 		if (path === "/px/s.ts" && !process.env.NO_CLIENT_PX) {   // video parcasi: izleyen cihazin kendi internetinden cekilsin
-			const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim().replace(/^::ffff:/, "").replace(/^::1$/, "127.0.0.1");
-			if (CLIENT_PX[ip] && await clientUp(ip)) { const qs = req.url.slice(req.url.indexOf("?") + 1); const nx = NEXT_SEG.get(qs); res.writeHead(302, { location: "http://" + ip + ":" + EGRESS_PORT + "/px/s.ts?" + qs + (nx && nx.length ? "&nx=" + encodeURIComponent(JSON.stringify(nx)) : ""), "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end(); }
+			const pxTarget = new URL(req.url, "http://x").searchParams.get("u");
+			if (!pxTarget || !/^https?:\/\//.test(pxTarget)) { res.writeHead(400, h); return res.end("{}"); }
+			if (!(await isSafeProxyTargetAsync(pxTarget))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
+			const ip = String(req.socket.remoteAddress || "").trim().replace(/^::ffff:/, "").replace(/^::1$/, "127.0.0.1");
+			if (net.isIP(ip) && CLIENT_PX[ip] && await clientUp(ip)) { const qs = req.url.slice(req.url.indexOf("?") + 1); const nx = NEXT_SEG.get(qs); res.writeHead(302, { location: "http://" + ip + ":" + EGRESS_PORT + "/px/s.ts?" + qs + (nx && nx.length ? "&nx=" + encodeURIComponent(JSON.stringify(nx)) : ""), "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end(); }
 		}
 		if (path === "/px" || path.startsWith("/px/")) {
 			{ const t0 = Date.now(); const uq = (new URL(req.url, "http://x").searchParams.get("u") || "").slice(-45); res.on("close", () => log("PXRES", res.statusCode, res.writableFinished ? "ok" : "ABORTED", (Date.now() - t0) + "ms", res.getHeader("content-length") || (res.getHeader("transfer-encoding") || ""), uq)); }
 			const q = new URL(req.url, "http://x").searchParams;
 			const target = q.get("u");
 			if (!target || !/^https?:\/\//.test(target)) { res.writeHead(400, h); return res.end("{}"); }
-			if (!isSafeProxyTarget(target)) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
+			if (!(await isSafeProxyTargetAsync(target))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
 			const load = async () => {
 				try { return await curlBuf(target, q.get('r') || '', q.get('o') || ''); }
 				catch (first) {
@@ -526,7 +593,7 @@ const server = http.createServer(async (req, res) => {
 	} catch (err) {
 		log("error", err.message);
 		if (path === "/tx/start") { res.writeHead(err.code === "busy" ? 429 : 502, h); return res.end(JSON.stringify({ error: err.message })); }
-		if (path === "/px" || path.startsWith("/px/")) { res.writeHead(502, h); return res.end(JSON.stringify({ error: "upstream proxy request failed", detail: err.message })); }
+		if (path === "/px" || path.startsWith("/px/")) { res.writeHead(err?.status === 403 ? 403 : 502, h); return res.end(JSON.stringify({ error: err?.status === 403 ? "forbidden target" : "upstream proxy request failed", detail: err.message })); }
 		res.writeHead(200, h); res.end(JSON.stringify({ streams: [] }));
 	}
 });

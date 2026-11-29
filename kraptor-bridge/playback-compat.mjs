@@ -2,12 +2,16 @@ import { execFile } from 'node:child_process';
 const probes = new Map();
 // Prefer original VOD timelines for formats the native player already decodes.
 export async function canPlayDirect(url, ffprobe) {
-  const prior = probes.get(url);
+  let parsed;
+  try { parsed = new URL(String(url || '').trim()); } catch { return false; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const safeUrl = parsed.href;
+  const prior = probes.get(safeUrl);
   if (prior && Date.now() - prior.time < 300000) return prior.promise;
   const promise = (async () => {
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(10000) });
-      if (!r.ok) return false;
+      const r = await fetch(safeUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      if (!r.ok) { try { await r.body?.cancel(); } catch {} return false; }
       const text = await r.text();
       if (!text.trimStart().startsWith('#EXTM3U')) return false;
       const variants = text.split(/\r?\n/).filter(l => l.startsWith('#EXT-X-STREAM-INF:'));
@@ -16,7 +20,7 @@ export async function canPlayDirect(url, ffprobe) {
         if (codecs.every(c => c && c.split(',').every(x => /^(avc[13]\.|mp4a\.)/i.test(x.trim())))) return true;
       }
       return await new Promise(resolve => {
-        execFile(ffprobe, ['-v','error','-analyzeduration','1000000','-probesize','1000000','-select_streams','v:0','-show_entries','stream=codec_name','-of','json',url],
+        execFile(ffprobe, ['-v','error','-protocol_whitelist','http,https,tcp,tls,crypto','-analyzeduration','1000000','-probesize','1000000','-select_streams','v:0','-show_entries','stream=codec_name','-of','json','-i',safeUrl],
           {windowsHide:true, timeout:18000, maxBuffer:1048576}, (error,out) => {
             if(error) return resolve(false);
             try { const streams=JSON.parse(out).streams; resolve(streams.length>0 && streams.every(s => s.codec_name==='h264')); }
@@ -25,7 +29,7 @@ export async function canPlayDirect(url, ffprobe) {
       });
     } catch { return false; }
   })();
-  probes.set(url,{time:Date.now(),promise});
+  probes.set(safeUrl,{time:Date.now(),promise});
   if(probes.size>100)probes.delete(probes.keys().next().value);
   return promise;
 }

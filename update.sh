@@ -100,7 +100,7 @@ say "=== Lanettirr Guncelleyici ==="
 write_status true "starting" 5 "Starting update..." false ""
 
 if command -v curl >/dev/null 2>&1; then
-  RV="$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/${REPO}/${BRANCH}/VERSION" 2>/dev/null | tr -d '\r\n ' | sed 's/^v//' || true)"
+  RV="$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/${REPO}/${BRANCH}/VERSION?t=$(date +%s 2>/dev/null || echo 1)" 2>/dev/null | tr -d '\r\n ' | sed 's/^v//' || true)"
   if [ -n "$RV" ]; then TARGET_VER="$RV"; fi
 fi
 
@@ -155,7 +155,7 @@ else
     mv -f "${dst}.upd.$$" "$dst"
   }
   if [ "$MB_DIR" = "$ROOT" ] && [ -d "$SRC_ROOT/mega-bridge" ]; then
-    for f in index.js configure-ui.js configure-i18n.js badges-custom.json lang-repos.json package.json package-lock.json VERSION; do
+    for f in index.js muxer.js telemetry.js configure-ui.js configure-i18n.js brand-icon.jpg badges-custom.json lang-repos.json package.json package-lock.json VERSION; do
       if [ -f "$SRC_ROOT/mega-bridge/$f" ]; then copy_atomic "$SRC_ROOT/mega-bridge/$f" "$ROOT/$f"; fi
     done
     if [ -f "$SRC_ROOT/mega-bridge/cs3/classes.dex" ]; then copy_atomic "$SRC_ROOT/mega-bridge/cs3/classes.dex" "$ROOT/cs3/classes.dex"; fi

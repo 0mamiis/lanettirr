@@ -24,7 +24,11 @@ if [ -f "$ROOT/.env" ]; then
         val="${val%?}"
       fi
     fi
-    if [ -n "$key" ]; then export "$key=$val"; fi
+    case "$key" in
+      ""|[0-9]*|*[!A-Za-z0-9_]*) continue ;;
+      LD_PRELOAD|LD_LIBRARY_PATH|DYLD_INSERT_LIBRARIES|DYLD_LIBRARY_PATH|BASH_ENV|ENV|IFS|PROMPT_COMMAND|SHELLOPTS|BASHOPTS|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|PATH) continue ;;
+      *) export "$key=$val" ;;
+    esac
   done < "$ROOT/.env"
 fi
 

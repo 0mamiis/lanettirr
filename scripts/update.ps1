@@ -3,16 +3,22 @@ param(
     [string]$Branch = 'main',
     [string]$StatusFile = '',
     [string]$TargetVersion = '',
+    [string]$RootDir = '',
     [switch]$FromUi,
     [switch]$NoRestart,
-    [switch]$SkipNpm
+    [switch]$SkipNpm,
+    [switch]$CleanupSelf
 )
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Root = Split-Path -Parent $PSScriptRoot
+if ((-not [string]::IsNullOrWhiteSpace($RootDir)) -and (Test-Path -LiteralPath $RootDir)) {
+    $Root = (Resolve-Path -LiteralPath $RootDir).Path
+} else {
+    $Root = Split-Path -Parent $PSScriptRoot
+}
 $RuntimeDir = Join-Path $Root '.runtime'
 New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
 if ([string]::IsNullOrWhiteSpace($StatusFile)) {
@@ -58,6 +64,7 @@ function Write-UpdateStatus {
         targetVersion = $script:TargetVer
         startedAt = $script:StartedAt
         updatedAt = (Get-Date).ToString("o")
+        pid = $PID
     }
     $jsonText = $obj | ConvertTo-Json -Depth 4
     $tmp = $StatusFile + ".tmp." + $PID
@@ -85,6 +92,8 @@ function Test-IsProtectedRelativePath {
         'cloudflared.exe',
         'mega-bridge/saved-config.json',
         'mega-bridge/blacklist.json',
+        'saved-config.json',
+        'blacklist.json',
         'trhub/speed.json',
         'trhub/provstat.json'
     )
@@ -154,14 +163,15 @@ function Resolve-MegaPort {
 
 $tempWork = Join-Path $env:TEMP ("lanettirr-upd-" + [Guid]::NewGuid().ToString("N"))
 $backupDir = Join-Path $tempWork "backup"
-$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json")
+$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json", "saved-config.json", "blacklist.json")
+$stoppedForUpdate = $false
 
 try {
     Say "=== Lanettirr Guncelleyici ===" "Cyan"
     Write-UpdateStatus -Running $true -Stage "starting" -Percent 5 -Message "Starting update..."
 
     try {
-        $verUrl = "https://raw.githubusercontent.com/" + $Repo + "/" + $Branch + "/VERSION"
+        $verUrl = "https://raw.githubusercontent.com/" + $Repo + "/" + $Branch + "/VERSION?t=" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $rv = (Invoke-WebRequest -UseBasicParsing -Uri $verUrl -TimeoutSec 10).Content
         if ($rv) { $script:TargetVer = ($rv.Trim() -replace "^v", "") }
     } catch {}
@@ -239,7 +249,24 @@ try {
             if ($destDir -and (-not (Test-Path -LiteralPath $destDir))) {
                 New-Item -ItemType Directory -Path $destDir -Force | Out-Null
             }
-            Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+            try {
+                Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+            } catch {
+                if ((-not $NoRestart) -and (-not $stoppedForUpdate)) {
+                    $stopLock = Join-Path $Root "scripts\stop-all.ps1"
+                    if (Test-Path -LiteralPath $stopLock) {
+                        if ($FromUi) { Start-Sleep -Milliseconds 300 }
+                        try { & $stopLock -ExcludePid $PID | Out-Null } catch {}
+                        Start-Sleep -Milliseconds 800
+                        $stoppedForUpdate = $true
+                        Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
+                    } else {
+                        throw
+                    }
+                } else {
+                    throw
+                }
+            }
         }
         try { Get-ChildItem -Path $Root -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue } catch {}
     }
@@ -255,15 +282,14 @@ try {
     }
 
     Write-UpdateStatus -Running $true -Stage "install" -Percent 75 -Message "Checking dependencies..."
-    $stoppedForUpdate = $false
     if (-not $SkipNpm) {
         $trChanged = (-not (Test-Path -LiteralPath (Join-Path $Root "trhub\node_modules"))) -or ($trPkgBefore -ne (Get-FileSha256Safe (Join-Path $Root "trhub\package.json"))) -or ($trLockBefore -ne (Get-FileSha256Safe (Join-Path $Root "trhub\package-lock.json")))
         $mbChanged = (-not (Test-Path -LiteralPath (Join-Path $Root "mega-bridge\node_modules"))) -or ($mbPkgBefore -ne (Get-FileSha256Safe (Join-Path $Root "mega-bridge\package.json"))) -or ($mbLockBefore -ne (Get-FileSha256Safe (Join-Path $Root "mega-bridge\package-lock.json")))
-        if ((-not $NoRestart) -and ($trChanged -or $mbChanged)) {
+        if ((-not $NoRestart) -and (-not $stoppedForUpdate) -and ($trChanged -or $mbChanged)) {
             $stopPre = Join-Path $Root "scripts\stop-all.ps1"
             if (Test-Path -LiteralPath $stopPre) {
                 if ($FromUi) { Start-Sleep -Milliseconds 500 }
-                try { & $stopPre | Out-Null } catch {}
+                try { & $stopPre -ExcludePid $PID | Out-Null } catch {}
                 Start-Sleep -Milliseconds 800
                 $stoppedForUpdate = $true
             }
@@ -288,7 +314,7 @@ try {
         $startScript = Join-Path $Root "scripts\start-all.ps1"
         if ((-not $stoppedForUpdate) -and (Test-Path -LiteralPath $stopScript)) {
             if ($FromUi) { Start-Sleep -Milliseconds 500 }
-            try { & $stopScript | Out-Null } catch {}
+            try { & $stopScript -ExcludePid $PID | Out-Null } catch {}
             Start-Sleep -Milliseconds 800
         }
         if (Test-Path -LiteralPath $startScript) {
@@ -319,5 +345,12 @@ try {
 } finally {
     if (Test-Path -LiteralPath $tempWork) {
         Remove-Item -LiteralPath $tempWork -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($CleanupSelf -and $PSCommandPath -and (Test-Path -LiteralPath $PSCommandPath)) {
+        $tmpRoot = [System.IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
+        $selfFull = [System.IO.Path]::GetFullPath($PSCommandPath)
+        if ($selfFull.StartsWith($tmpRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }

@@ -134,7 +134,7 @@ function run(cmd, args, { timeout = 120000, binary = false } = {}) {
   });
 }
 async function probe(url) {
-  const j = JSON.parse(await run(FFPROBE, ['-v', 'error', '-show_entries', 'format=duration:stream=index,codec_type,codec_name,width,height,color_transfer,color_primaries:stream_tags=language,title', '-of', 'json', url], { timeout: 90000 }));
+  const j = JSON.parse(await run(FFPROBE, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-show_entries', 'format=duration:stream=index,codec_type,codec_name,width,height,color_transfer,color_primaries:stream_tags=language,title', '-of', 'json', url], { timeout: 90000 }));
   const audios = (j.streams || []).filter((s) => s.codec_type === 'audio').map((s, i) => ({ i, lang: (s.tags?.language || '').toLowerCase(), title: s.tags?.title || '' }));
   const v = (j.streams || []).find((s) => s.codec_type === 'video') || {};
   return { duration: Number(j.format?.duration) || 0, audios, width: v.width || 1920, height: v.height || 1080, hevc: /hevc|h265/i.test(String(v.codec_name || '')), hdr: /smpte2084|arib-std-b67/.test(String(v.color_transfer || '')) };
@@ -158,23 +158,23 @@ const videoSegmentRaw = (s, n) => cached(cachePath(s.key, 'v' + n + '.ts'), () =
   const T = n * SEG;
   const LITE = process.env.TL_LITE === '1';
   const h = Math.min(LITE ? 720 : 1080, s.info.height);
-  return run(FFMPEG, ['-v', 'error', ...(process.platform === 'win32' && (s.info.height > 1080 || s.info.hevc) ? ['-hwaccel', 'd3d11va'] : []), '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:v:0', '-an', '-vf', 'scale=-2:' + h + ',format=yuv420p', '-c:v', 'libx264', '-preset', LITE ? 'ultrafast' : 'veryfast', '-crf', LITE ? '26' : '21', '-maxrate', LITE ? '4M' : '9M', '-bufsize', LITE ? '8M' : '18M', '-g', '48', '-force_key_frames', 'expr:gte(t,0)', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 150000, binary: true });
+  return run(FFMPEG, ['-v', 'error', ...(process.platform === 'win32' && (s.info.height > 1080 || s.info.hevc) ? ['-hwaccel', 'd3d11va'] : []), '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:v:0', '-an', '-vf', 'scale=-2:' + h + ',format=yuv420p', '-c:v', 'libx264', '-preset', LITE ? 'ultrafast' : 'veryfast', '-crf', LITE ? '26' : '21', '-maxrate', LITE ? '4M' : '9M', '-bufsize', LITE ? '8M' : '18M', '-g', '48', '-force_key_frames', 'expr:gte(t,0)', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 150000, binary: true });
 }, 'v');
 function audioArgs(src, T, shift, aidx) {
   const start = T - shift;           // kaynak zamani
   const lead = start < 0 ? Math.min(SEG, -start) : 0;
-  const pre = ['-ss', ts(Math.max(0, start))];
+  const pre = ['-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-ss', ts(Math.max(0, start))];
   const pad = lead > 0 ? ['-af', 'adelay=' + Math.round(lead * 1000) + ':all=1'] : [];
   return [...pre, '-i', src, '-t', String(SEG - lead), '-map', '0:a:' + aidx, '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', ...pad, '-output_ts_offset', ts(T + lead), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'];
 }
 async function dubAudioIndex(d) {
-  if (d.aidx === undefined) d.aidx = run(FFPROBE, ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream_tags=language', '-of', 'csv=p=0', d.probe], { timeout: 60000 }).then((o) => { const l = o.split(/\r?\n/).map((x) => x.trim().toLowerCase()).filter(Boolean); const i = l.findIndex((x) => /^(tur|tr)/.test(x)); return i >= 0 ? i : 0; }).catch(() => 0);
+  if (d.aidx === undefined) d.aidx = run(FFPROBE, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-select_streams', 'a', '-show_entries', 'stream_tags=language', '-of', 'csv=p=0', d.probe], { timeout: 60000 }).then((o) => { const l = o.split(/\r?\n/).map((x) => x.trim().toLowerCase()).filter(Boolean); const i = l.findIndex((x) => /^(tur|tr)/.test(x)); return i >= 0 ? i : 0; }).catch(() => 0);
   return d.aidx;
 }
 const silence = (T) => run(FFMPEG, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', String(SEG), '-c:a', 'aac', '-b:a', '64k', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { binary: true });
 export const origAudioSegment = (s, k, n) => cached(cachePath(s.key, 'o' + k + '_' + n + '.ts'), async () => {
   const T = n * SEG;
-  try { return await run(FFMPEG, ['-v', 'error', '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:a:' + k + '?', '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 120000, binary: true }); }
+  try { return await run(FFMPEG, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:a:' + k + '?', '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 120000, binary: true }); }
   catch { return silence(T); }
 });
 export async function dubDelay(s, k) {

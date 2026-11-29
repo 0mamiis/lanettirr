@@ -26,10 +26,11 @@ const vm    = require('vm');
 const zlib  = require('zlib');
 const crypto = require('crypto');
 const net   = require('net');
+const dns   = require('dns');
 const { Readable, pipeline } = require('stream');
 const cheerio = require('cheerio');
 const CHEERIO_WRAP = Object.assign({}, cheerio, { default: cheerio });
-const HOST = (process.env.HOST || '').trim();
+const HOST = (process.env.MEGA_HOST || process.env.HOST || '127.0.0.1').trim();
 const HUB_URL = (process.env.HUB_URL || 'http://127.0.0.1:7100').replace(/\/+$/, '');
 const HUB_PARSED = (() => { try { const u = new URL(HUB_URL); return { host: u.hostname.toLowerCase(), port: u.port || (u.protocol === 'https:' ? '443' : '80') }; } catch { return { host: '127.0.0.1', port: '7100' }; } })();
 function capMap(m, max) { while (m.size > max) m.delete(m.keys().next().value); }
@@ -68,7 +69,16 @@ function isLikelyHlsUrl(u) {
 }
 const DEFAULT_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 function ensureBrowserHeaders(rawH) {
-  const h = (rawH && typeof rawH === "object") ? { ...rawH } : {};
+  const h = {};
+  if (rawH && typeof rawH === "object") {
+    for (const [k, v] of Object.entries(rawH)) {
+      const ck = String(k || "").trim();
+      if (!/^[!#$%&'*+\-.^_\x60|~0-9a-z]+$/i.test(ck)) continue;
+      if (/^(host|connection|content-length|transfer-encoding|x-forwarded-for|x-real-ip|cf-connecting-ip|proxy-authorization)$/i.test(ck)) continue;
+      const cv = String(v ?? "").replace(/[\r\n\0]+/g, " ").trim();
+      if (cv) h[ck] = cv;
+    }
+  }
   if (!Object.keys(h).some(k => k.toLowerCase() === "user-agent")) {
     h["User-Agent"] = DEFAULT_BROWSER_UA;
   }
@@ -82,11 +92,47 @@ function looksLikeHtmlBuf(buf) {
 function isPrivateOrLoopbackIpv4(ip) {
   const parts = ip.split('.').map(n => parseInt(n, 10));
   if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-  const [a, b] = parts;
+  const [a, b, c] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
+  return false;
+}
+function isPrivateOrLoopbackIpv6(rawHost) {
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!host) return true;
+  if (host === '::' || host === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
+  if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
+  const v4m = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+  if (v4m) return isPrivateOrLoopbackIpv4(v4m[1]);
+  const v4hex = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (v4hex) {
+    const hi = parseInt(v4hex[1], 16), lo = parseInt(v4hex[2], 16);
+    const ip4 = [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.');
+    return isPrivateOrLoopbackIpv4(ip4);
+  }
+  return false;
+}
+function isPrivateOrLoopbackIp(ip) {
+  const ver = net.isIP(ip);
+  if (ver === 4) return isPrivateOrLoopbackIpv4(ip);
+  if (ver === 6) return isPrivateOrLoopbackIpv6(ip);
+  return true;
+}
+function isInternalHubUrl(u) {
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  if ((host === '127.0.0.1' && port === '7100') || (host === HUB_PARSED.host && port === HUB_PARSED.port)) return true;
+  const bridgePort = String(process.env.BRIDGE_PORT || '7000');
+  const p = String(u.pathname || '');
+  if (host === '127.0.0.1' && port === bridgePort && /^\/(?:[0-9a-f]{16,}\/)?(?:px(?:\/|$)|tx\/)/.test(p)) return true;
   return false;
 }
 function isAllowedProxyUrl(rawUrl) {
@@ -95,24 +141,93 @@ function isAllowedProxyUrl(rawUrl) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   if (!host) return false;
-  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
-  if ((host === '127.0.0.1' && port === '7100') || (host === HUB_PARSED.host && port === HUB_PARSED.port)) return true;
+  if (isInternalHubUrl(u)) return true;
   if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
   const ipVer = net.isIP(host);
   if (ipVer === 4) return !isPrivateOrLoopbackIpv4(host);
-  if (ipVer === 6) {
-    if (host === '::' || host === '::1' || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return false;
-    if (/^(fe[89ab]|fc|fd)/i.test(host)) return false;
-    const v4m = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-    if (v4m) return !isPrivateOrLoopbackIpv4(v4m[1]);
-    const v4hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-    if (v4hex) {
-      const hi = parseInt(v4hex[1], 16), lo = parseInt(v4hex[2], 16);
-      const ip4 = [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.');
-      return !isPrivateOrLoopbackIpv4(ip4);
-    }
-  }
+  if (ipVer === 6) return !isPrivateOrLoopbackIpv6(host);
   return true;
+}
+const dnsCheckCache = new Map();
+async function resolveAllowedProxyUrl(rawUrl) {
+  if (!isAllowedProxyUrl(rawUrl)) return false;
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
+  if (isInternalHubUrl(u)) return true;
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (net.isIP(host)) return !isPrivateOrLoopbackIp(host);
+  const now = Date.now();
+  const hit = dnsCheckCache.get(host);
+  if (hit && now - hit.t < 60000) return hit.ok;
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivateOrLoopbackIp(a.address));
+    dnsCheckCache.set(host, { ok, t: now });
+    capMap(dnsCheckCache, 512);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
+  let currentUrl = String(rawUrl || '').trim();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!(await resolveAllowedProxyUrl(currentUrl))) {
+      throw Object.assign(new Error('Forbidden proxy target'), { status: 403 });
+    }
+    const r = await fetch(currentUrl, { ...init, redirect: 'manual' });
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      if (loc) {
+        try { await r.body?.cancel(); } catch {}
+        let nextUrl;
+        try { nextUrl = new URL(loc, currentUrl).href; } catch { throw Object.assign(new Error('Invalid redirect target'), { status: 403 }); }
+        currentUrl = nextUrl;
+        continue;
+      }
+    }
+    return { res: r, finalUrl: currentUrl };
+  }
+  throw Object.assign(new Error('Too many redirects'), { status: 502 });
+}
+function safeOrigin(req) {
+  const rawProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const proto = (rawProto === 'https' || rawProto === 'http') ? rawProto : 'http';
+  const rawHost = String(req.headers.host || '').trim();
+  const host = (rawHost && rawHost.length <= 255 && /^[a-z0-9.\-\[\]:]+$/i.test(rawHost)) ? rawHost : ('127.0.0.1:' + PORT);
+  return proto + '://' + host;
+}
+function isLoopbackHostName(h) {
+  const clean = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
+}
+function isAllowedAdminHost(hostname) {
+  const clean = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!clean) return false;
+  if (isLoopbackHostName(clean)) return true;
+  if (net.isIP(clean) && isPrivateOrLoopbackIp(clean)) return true;
+  if (clean.endsWith('.trycloudflare.com')) return true;
+  const pub = String(process.env.LANETTIRR_PUBLIC_HOST || '').trim().toLowerCase();
+  if (pub && clean === pub) return true;
+  return false;
+}
+function isSameOriginAdminRequest(req) {
+  const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
+  const rawHost = String(req.headers.host || ('127.0.0.1:' + PORT)).trim().toLowerCase();
+  let hu;
+  try { hu = new URL('http://' + rawHost); } catch { return false; }
+  if (!isAllowedAdminHost(hu.hostname)) return false;
+  const rawOrigin = String(req.headers.origin || '').trim();
+  if (!rawOrigin) return true;
+  if (rawOrigin === 'null') return false;
+  let ou;
+  try { ou = new URL(rawOrigin); } catch { return false; }
+  if (ou.protocol !== 'http:' && ou.protocol !== 'https:') return false;
+  if (ou.host.toLowerCase() === rawHost) return true;
+  const oPort = ou.port || (ou.protocol === 'https:' ? '443' : '80');
+  const hPort = hu.port || '80';
+  return isLoopbackHostName(ou.hostname) && isLoopbackHostName(hu.hostname) && oPort === hPort;
 }
 function canonicalizeStreamUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
@@ -188,6 +303,8 @@ process.on('unhandledRejection', (err) => { console.error('[UnhandledRejection]'
 process.on('uncaughtException', (err) => { console.error('[UncaughtException]', err && err.message ? err.message : err); });
 const LANG_CATALOG = require('./lang-repos.json');
 const { renderConfigureHtml } = require('./configure-ui');
+const MUXER = require('./muxer');
+const { createTelemetryManager } = require('./telemetry');
 const DATA_DIR = process.env.NUVIO_DATA_DIR || __dirname;
 const SAVED_CFG_PATH = path.join(DATA_DIR, "saved-config.json");
 function writeJsonAtomic(filePath, content) {
@@ -227,13 +344,29 @@ function writeJsonAtomic(filePath, content) {
 }
 let savedCfgMem = null;
 let autoUpdateMem = null;
+function readSavedPrefsFile() {
+  try {
+    if (!fs.existsSync(SAVED_CFG_PATH)) return {};
+    const j = JSON.parse(fs.readFileSync(SAVED_CFG_PATH, "utf8"));
+    return (j && typeof j === "object" && !Array.isArray(j)) ? j : {};
+  } catch {
+    return {};
+  }
+}
+function writeSavedPrefsFile(patch) {
+  const current = readSavedPrefsFile();
+  const merged = Object.assign({}, current, (patch && typeof patch === "object") ? patch : {}, { updatedAt: Date.now() });
+  writeJsonAtomic(SAVED_CFG_PATH, JSON.stringify(merged, null, 2));
+  if (typeof merged.cfg === "string") savedCfgMem = merged.cfg;
+  if (typeof merged.autoUpdate === "boolean") autoUpdateMem = merged.autoUpdate;
+  return merged;
+}
 function loadAutoUpdatePref() {
   if (autoUpdateMem !== null) return autoUpdateMem;
   const envVal = String(process.env.AUTO_UPDATE || "").trim().toLowerCase();
   if (envVal === "0" || envVal === "false" || envVal === "off") { autoUpdateMem = false; return false; }
   try {
-    if (!fs.existsSync(SAVED_CFG_PATH)) { autoUpdateMem = true; return true; }
-    const j = JSON.parse(fs.readFileSync(SAVED_CFG_PATH, "utf8"));
+    const j = readSavedPrefsFile();
     autoUpdateMem = typeof j?.autoUpdate === "boolean" ? j.autoUpdate : true;
     return autoUpdateMem;
   } catch { autoUpdateMem = true; return true; }
@@ -241,25 +374,46 @@ function loadAutoUpdatePref() {
 function saveAutoUpdatePref(enabled) {
   const val = Boolean(enabled);
   const cfgStr = loadSavedConfigStr();
-  writeJsonAtomic(SAVED_CFG_PATH, JSON.stringify({ cfg: cfgStr, autoUpdate: val, updatedAt: Date.now() }, null, 2));
+  writeSavedPrefsFile({ cfg: cfgStr, autoUpdate: val });
   autoUpdateMem = val;
   return val;
 }
 function loadSavedConfigStr() {
   if (savedCfgMem !== null) return savedCfgMem;
   try {
-    if (!fs.existsSync(SAVED_CFG_PATH)) { savedCfgMem = ""; return ""; }
-    const j = JSON.parse(fs.readFileSync(SAVED_CFG_PATH, "utf8"));
+    const j = readSavedPrefsFile();
     savedCfgMem = typeof j?.cfg === "string" ? j.cfg : "";
     return savedCfgMem;
   } catch { savedCfgMem = ""; return ""; }
 }
 function saveConfigStr(cfgStr) {
   const clean = String(cfgStr || "").trim().slice(0, 65536);
-  writeJsonAtomic(SAVED_CFG_PATH, JSON.stringify({ cfg: clean, autoUpdate: loadAutoUpdatePref(), updatedAt: Date.now() }, null, 2));
+  writeSavedPrefsFile({ cfg: clean, autoUpdate: loadAutoUpdatePref() });
   savedCfgMem = clean;
   return clean;
 }
+const telemetry = createTelemetryManager({
+  dataDir: DATA_DIR,
+  rootDir: path.resolve(__dirname, ".."),
+  getLocalVersion,
+  getConfigSummary: () => {
+    const c = parseConfig(loadSavedConfigStr());
+    return {
+      langCount: Array.isArray(c.langs) ? c.langs.length : 0,
+      mixOn: Boolean(c.mixOn),
+      mixMode: String(c.mixMode || "hub"),
+      mixOnly: Boolean(c.mixOnly),
+      mixLim: Number.isInteger(c.mixLim) ? c.mixLim : 1,
+      mixSync: Boolean(c.mixSync),
+      failover: Boolean(c.failover),
+      hubSeq: Boolean(c.hubSeq),
+      autoUpdate: Boolean(loadAutoUpdatePref()),
+      providersLoaded: Array.isArray(providers) ? providers.length : 0,
+    };
+  },
+  readSavedPrefs: readSavedPrefsFile,
+  writeSavedPrefs: writeSavedPrefsFile,
+});
 function slugRepo(s) { return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""); }
 function enRepoSlugFromFilename(fn) {
   const parts = String(fn || "").split("/");
@@ -277,6 +431,9 @@ const EN_REPO_LABELS = {
   "hihihihihiiray/nuvio-plugins": "Ray's Plugins",
   "PirateZoro9/asura-providers": "Asura Synthesis",
   "flix-dlp/All-in-One-Nuvio": "Flix-DLP (Net77)",
+  "Wiojelt/Nuvio-Addons": "Wiojelt Addons",
+  "phuanh004/direct-streams-providers": "Direct Streams EN",
+  "davybrieu/vixeo-providers": "Vixeo Providers",
 };
 let trHubGroupsCache = null;
 const trHubGroupsInflight = new Map();
@@ -1294,11 +1451,12 @@ function buildTrHubProvider() {
         const stType = kind === 'tv' ? 'series' : 'movie';
         const stId = stType === 'series' ? `${imdb}:${season || 1}:${episode || 1}` : imdb;
         const remMs = Math.max(4000, trTimeout - (Date.now() - startAt));
-        const softWait = isOnlyTr
+        const reqTimeout = Math.max(5000, remMs - 500);
+        const rawSoft = isOnlyTr
           ? Math.min(Math.max(rawMs, 13000), Math.max(6000, remMs - 6000))
           : Math.max(4000, Math.min(remMs - 2500, 12000));
-        const reqTimeout = Math.max(5000, remMs - 500);
-        const hardWait = Math.max(4000, Math.min(reqTimeout - 3500, Math.max(softWait, softWait + 7000)));
+        const hardWait = Math.max(4000, Math.min(reqTimeout - 3000, Math.max(rawSoft, rawSoft + 7000)));
+        const softWait = Math.min(rawSoft, hardWait);
         const txt = await httpGet(`${HUB_URL}/g/tr/stream/${stType}/${encodeURIComponent(stId)}.json?wait=${Math.round(softWait)}&hard=${Math.round(hardWait)}`, {}, reqTimeout, 0, { signal });
         const j = safeJson(txt);
         return ((j && j.streams) || []).map((s) => {
@@ -1400,7 +1558,7 @@ function isQualAllowed(res, cfg) {
 function parseConfig(raw) {
   const defMap = { "2160p": 1, "1440p": 1, "1080p": 1, "720p": 1, "480p": 1 };
   const def = {
-    langs: ["tr", "en"],
+    langs: ["en", "tr"],
     quals: DEFAULT_QUALS.slice(),
     qualSet: new Set(DEFAULT_QUALS),
     mode: "direct",
@@ -1418,6 +1576,15 @@ function parseConfig(raw) {
     failover: false,
     failoverSec: 15,
     timeoutSec: 45,
+    mixOn: false,
+    mixMode: "hub",
+    mixOnly: false,
+    mixLim: 1,
+    mixBy: "qual",
+    mixAud: "audio",
+    mixScope: "all",
+    mixLangs: [],
+    mixSync: true,
     disabledRepos: [],
     disabledProvs: [],
     raw: "",
@@ -1425,8 +1592,9 @@ function parseConfig(raw) {
   if (!raw) return def;
   let dec = raw; try { dec = decodeURIComponent(raw); } catch {}
   const p = new URLSearchParams(dec);
-  const langsRaw = (p.get("langs") || "").split(",").map(s => s.trim().toLowerCase()).filter(c => c && LANG_CATALOG[c]);
-  const langs = langsRaw.length ? [...new Set(langsRaw)] : ["tr", "en"];
+  const normLangCode = (s) => { const c = String(s || "").trim().toLowerCase().replace(/-/g, "_"); return (c === "en_us" || c === "en_uk" || c === "en_gb") ? "en" : c; };
+  const langsRaw = (p.get("langs") || "").split(",").map(normLangCode).filter(c => c && LANG_CATALOG[c]);
+  const langs = langsRaw.length ? [...new Set(langsRaw)] : ["en", "tr"];
   const mode = "direct";
   const mega = false;
   const no4kParam = p.get("no4k") === "1" || p.get("no4k") === "true";
@@ -1468,12 +1636,25 @@ function parseConfig(raw) {
   const failover = p.get("fb") === "1" || p.get("fb") === "true";
   const failoverSec = clampInt(p.get("fbto"), 5, 45, 15);
   const timeoutSec = clampInt(p.get("to"), 10, 90, 45);
+  const mixOn = p.get("mix") === "1" || p.get("mix") === "true";
+  const mixMode = p.get("mixm") === "mixhub" ? "mixhub" : "hub";
+  const mixOnly = p.get("mixonly") === "1" || p.get("mixonly") === "true";
+  const mixLim = clampInt(p.get("mixlim"), 1, 3, 1);
+  const VALID_MIXBY = new Set(["qual", "bitrate", "speed", "sort"]);
+  const mixByRaw = String(p.get("mixby") || "qual").trim().toLowerCase();
+  const mixBy = VALID_MIXBY.has(mixByRaw) ? mixByRaw : "qual";
+  const VALID_MIXAUD = new Set(["audio", "qual", "bitrate", "speed", "hub"]);
+  const mixAudRaw = String(p.get("mixaud") || "audio").trim().toLowerCase();
+  const mixAud = VALID_MIXAUD.has(mixAudRaw) ? mixAudRaw : "audio";
+  const mixScope = p.get("mixsc") === "custom" ? "custom" : "all";
+  const mixLangs = [...new Set((p.get("mixl") || "").split(",").map(normLangCode).filter(c => c && LANG_CATALOG[c]))];
+  const mixSync = !(p.get("mixsync") === "0" || p.get("mixsync") === "false");
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, disabledRepos, disabledProvs, raw: dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, disabledRepos, disabledProvs, raw: dec };
 }
-function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["tr", "en"]).map(s => s.toLowerCase()))].sort().join(","); }
+function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 async function loadLangProviders(code) {
   const def = LANG_CATALOG[code];
   if (!def || def.kind !== "nuvio" || !Array.isArray(def.repos)) return [];
@@ -1688,7 +1869,7 @@ function makeDynCs3Provider(p, code) {
   };
 }
 async function getProvidersForLangs(langs, disabledRepos = []) {
-  const want = new Set((langs && langs.length ? langs : ["tr", "en"]).map(s => s.toLowerCase()));
+  const want = new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()));
   await ensureProviders({ needEn: [...want].some(c => c !== "tr") });
   const out = [];
   const seenById = new Map();
@@ -1709,12 +1890,12 @@ async function getProvidersForLangs(langs, disabledRepos = []) {
   };
   for (const p of (providers || [])) {
     if (p.meta?.id === "trhub") { if (want.has("tr")) addP(p); }
-    else if ((want.has("en") || want.has("en_us") || want.has("en_uk")) && scraperMatchesLang(p.meta, "en")) addP(p);
+    else if (want.has("en") && scraperMatchesLang(p.meta, "en")) addP(p);
     else if (want.has("fa") && /persian/i.test(String(p.meta?.name || ""))) addP(p);
     else if (want.has("th") && /kisskh/i.test(String(p.meta?.name || ""))) addP(p);
     else {
       for (const c of want) {
-        if (c === "tr" || c === "en" || c === "en_us" || c === "en_uk") continue;
+        if (c === "tr" || c === "en") continue;
         if (scraperMatchesLangStrict(p.meta, c)) { addP(p); break; }
       }
     }
@@ -1739,7 +1920,7 @@ async function getProvidersForLangs(langs, disabledRepos = []) {
   return out;
 }
 function manifestForConfig(cfg) {
-  const ls = (cfg.langs || ["tr", "en"]).map(s => s.toUpperCase());
+  const ls = (cfg.langs || ["en", "tr"]).map(s => s.toUpperCase());
   const slug = cfg.langs.slice().sort().join("_");
   const shortName = ls.length === 1 ? ("Lanettirr \u00b7 " + ls[0]) : ls.length <= 3 ? ("Lanettirr \u00b7 " + ls.join("+")) : ("Lanettirr \u00b7 " + ls.length + " Lang");
   return {
@@ -1751,7 +1932,7 @@ function manifestForConfig(cfg) {
   };
 }
 function orderHubLangs(cfg) {
-  const langs = (cfg.langs || ["tr", "en"]).slice();
+  const langs = (cfg.langs || ["en", "tr"]).slice();
   const catalogOrder = Object.keys(LANG_CATALOG);
   const sortMode = cfg.hubSort || "custom";
   if (sortMode === "catalog") {
@@ -1887,6 +2068,373 @@ const videoInfoInflight = new Map();
 const streamMetricsCache = new Map();
 const videoInfoCache = new Map();
 const crossHubAudioCache = new Map();
+const enrichedHubCache = new Map();
+const enrichedHubInflight = new Map();
+
+function compareVideoForMix(a, b, cfg) {
+  const deadA = a?._isDead ? 1 : 0;
+  const deadB = b?._isDead ? 1 : 0;
+  if (deadA !== deadB) return deadA - deadB;
+  const aliveA = (a?._latencyMs > 0 || a?._mediaMeta?.vcodec || a?._realRes) ? 0 : 1;
+  const aliveB = (b?._latencyMs > 0 || b?._mediaMeta?.vcodec || b?._realRes) ? 0 : 1;
+  if (aliveA !== aliveB) return aliveA - aliveB;
+  const rA = RES_RANK[a?._realRes || detectResolution(a?.name) || detectResolution(a?.title)] ?? 9;
+  const rB = RES_RANK[b?._realRes || detectResolution(b?.name) || detectResolution(b?.title)] ?? 9;
+  const verA = (a?._mediaMeta?.vcodec || a?._realRes) ? 0 : 1;
+  const verB = (b?._mediaMeta?.vcodec || b?._realRes) ? 0 : 1;
+  const mode = cfg?.mixBy || "qual";
+  if (mode === "bitrate") {
+    return compareByMetric(a?._kbps, b?._kbps, true)
+      || (rA - rB)
+      || (verA - verB)
+      || compareByMetric(a?._latencyMs, b?._latencyMs, false);
+  }
+  if (mode === "speed") {
+    return compareByMetric(a?._latencyMs, b?._latencyMs, false)
+      || (rA - rB)
+      || (verA - verB)
+      || compareByMetric(a?._kbps, b?._kbps, true);
+  }
+  if (mode === "sort") {
+    const rules = ((cfg && Array.isArray(cfg.sortRules)) ? cfg.sortRules : []).filter(r => r.k !== "dub" && r.k !== "prov");
+    for (const rule of rules) {
+      let diff = 0;
+      if (rule.k === "qual") {
+        if (rule.d === "asc") {
+          const qA = rA < 9 ? (5 - rA) : 9;
+          const qB = rB < 9 ? (5 - rB) : 9;
+          diff = qA - qB;
+        } else diff = rA - rB;
+      } else if (rule.k === "bitrate") {
+        diff = compareByMetric(a?._kbps, b?._kbps, rule.d === "desc");
+      } else if (rule.k === "speed") {
+        diff = compareByMetric(a?._latencyMs, b?._latencyMs, rule.d === "desc");
+      }
+      if (diff !== 0) return diff;
+    }
+  }
+  return (rA - rB)
+    || (verA - verB)
+    || compareByMetric(a?._kbps, b?._kbps, true)
+    || compareByMetric(a?._latencyMs, b?._latencyMs, false);
+}
+
+function isSubOnlyForLang(s, langCode) {
+  const lc = String(langCode || "").toLowerCase();
+  const base = lc.slice(0, 2);
+  if (Array.isArray(s?._audioLangs) && s._audioLangs.length > 0) {
+    if (s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base)) return false;
+    if (Array.isArray(s?._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)) return true;
+  }
+  const nm = String(s?.name || "");
+  return /\bSub\b|Altyaz/i.test(nm) && !/\bDub\b|Dublaj/i.test(nm);
+}
+
+function collectAudioLangCodes(s, fallbackLang) {
+  const out = [];
+  const seenBase = new Set();
+  const add = (raw) => {
+    const c = String(raw || "").toLowerCase().trim();
+    if (!c || c === "und") return;
+    const b = c.slice(0, 2);
+    if (seenBase.has(b)) return;
+    seenBase.add(b);
+    out.push(c);
+  };
+  if (Array.isArray(s?._audioLangs) && s._audioLangs.length > 0) {
+    for (const c of s._audioLangs) add(c);
+  }
+  if (!out.length) add(s?._hubLang || fallbackLang);
+  return out;
+}
+
+function cleanProviderNameText(raw) {
+  let t = String(raw || "").replace(/[\u200B\u200C]/g, "").trim();
+  t = t.replace(/\[([^\][\u00b7\u2022,|]+?)\s*[\u00b7\u2022,|][^\]]*\]/g, " $1 ");
+  t = t.replace(/\[[^\]]*(?:[\u00b7\u2022,|]|(?:eng|tur|ger|deu|spa|fre|fra|ita|pol|por|rus|ara|hin|jpn|kor|multi|dual|sub|dub|4k|2160p|1080p|720p))[^\]]*\]/gi, " ");
+  const segs = t.split(/\s*[\u00b7\u2022]\s*/).map(x => x.trim()).filter(Boolean);
+  const resRe = /^(?:4320p|2160p|1440p|1080p|720p|576p|480p|360p|240p|8k|4k|2k|uhd|qhd|fhd|hd|sd)$/i;
+  const metRe = /^(\d+(?:\.\d+)?\s*(?:mbps|kbps|ms|gb|mb|gib|mib|tb))$/i;
+  const langTagRe = /^(?:[a-z]{2,3}\s+)?(?:turkish|english|german|spanish|french|italian|polish|portuguese|russian|arabic|hindi|japanese|korean|chinese|dutch|swedish|romanian|hungarian|czech|persian|greek|ukrainian|tr|en|de|es|fr|it|pl|pt|ru|ar|hi|ja|ko|zh)(?:\s+(?:dub|sub|dublaj|altyaz[ıi]))?$/i;
+  const kept = [];
+  for (const seg of segs) {
+    if (resRe.test(seg) || metRe.test(seg) || langTagRe.test(seg)) continue;
+    let c = stripUnverifiedTechTags(seg);
+    c = c.replace(/\s*\|\s*\|\s*.*$/, "").replace(/\s*\|\s*(?:english|turkish|german|spanish|french|italian|multi|dual)\b.*$/i, "").trim();
+    c = c.replace(/\b\d+(?:\.\d+)?\s*(?:gb|mb|gib|mib|tb|mbps|kbps)\b/gi, " ").replace(/\s{2,}/g, " ").trim();
+    if (!c || resRe.test(c) || metRe.test(c) || langTagRe.test(c)) continue;
+    kept.push(c);
+  }
+  return kept.join(" · ").trim();
+}
+
+function cleanProviderForMix(s, fallback) {
+  const cleaned = cleanProviderNameText(s?.name);
+  if (cleaned) return cleaned;
+  const raw = stripUnverifiedTechTags(streamProviderName(s))
+    .replace(/\b\d+(?:\.\d+)?\s*(?:gb|mb|gib|mib|tb|mbps|kbps|ms)\b/gi, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return raw || fallback || "Stream";
+}
+
+function donorAudioQualityScore(s) {
+  const m = s?._mediaMeta;
+  if (!m) return 0;
+  let sc = 0;
+  const ch = String(m.channels || "");
+  if (ch === "7.1") sc += 90;
+  else if (ch === "6.1") sc += 80;
+  else if (ch === "5.1") sc += 70;
+  else if (ch === "2.1") sc += 30;
+  else if (m.acodec) sc += 15;
+  const ac = String(m.acodec || "").toUpperCase();
+  if (ac === "ATMOS") sc += 200;
+  else if (ac === "TRUEHD" || ac === "DTS-HD MA") sc += 160;
+  else if (ac === "DDP" || ac === "DTS-HD HRA" || ac === "AC-4") sc += 120;
+  else if (ac === "DTS" || ac === "DTS-ES") sc += 100;
+  else if (ac === "FLAC" || ac === "ALAC") sc += 95;
+  else if (ac === "DD") sc += 80;
+  else if (ac === "OPUS") sc += 55;
+  else if (ac === "AAC") sc += 50;
+  else if (ac === "VORBIS") sc += 35;
+  else if (ac === "MP3") sc += 20;
+  return sc;
+}
+
+function pickAudioDonorsForLang(streams, langCode, excludeUrl, cfg = null) {
+  const lc = String(langCode || "").toLowerCase();
+  const base = lc.slice(0, 2);
+  const mode = (cfg && cfg.mixAud) || "audio";
+  const pool = filterLiveStreams(streams).filter(s => {
+    if (!s.url || s._isMergedMux || s._muxThrottled || isTorrentStream(s)) return false;
+    if (excludeUrl && s.url === excludeUrl) return false;
+    if (isSubOnlyForLang(s, lc)) return false;
+    return true;
+  });
+  if (!pool.length) return [];
+  const idxMap = new Map(pool.map((s, i) => [s, i]));
+  const sorted = pool.slice().sort((a, b) => {
+    const aliveA = a._latencyMs > 0 ? 0 : 1;
+    const aliveB = b._latencyMs > 0 ? 0 : 1;
+    if (aliveA !== aliveB) return aliveA - aliveB;
+    if (mode === "hub") {
+      return (idxMap.get(a) ?? 0) - (idxMap.get(b) ?? 0);
+    }
+    const aqA = donorAudioQualityScore(a);
+    const aqB = donorAudioQualityScore(b);
+    const rA = RES_RANK[a._realRes || detectResolution(a.name)] ?? 9;
+    const rB = RES_RANK[b._realRes || detectResolution(b.name)] ?? 9;
+    if (mode === "qual") {
+      return (rA - rB)
+        || (aqB - aqA)
+        || compareByMetric(a._kbps, b._kbps, true)
+        || compareByMetric(a._latencyMs, b._latencyMs, false);
+    }
+    if (mode === "bitrate") {
+      return compareByMetric(a._kbps, b._kbps, true)
+        || (aqB - aqA)
+        || (rA - rB)
+        || compareByMetric(a._latencyMs, b._latencyMs, false);
+    }
+    if (mode === "speed") {
+      return compareByMetric(a._latencyMs, b._latencyMs, false)
+        || (aqB - aqA)
+        || (rA - rB)
+        || compareByMetric(a._kbps, b._kbps, true);
+    }
+    // default "audio": highest audio quality (5.1/Atmos/codec) -> verified lang -> dub -> bitrate -> speed -> res
+    if (aqA !== aqB) return aqB - aqA;
+    const verA = (Array.isArray(a._audioLangs) && a._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base)) ? 0 : 1;
+    const verB = (Array.isArray(b._audioLangs) && b._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base)) ? 0 : 1;
+    if (verA !== verB) return verA - verB;
+    const dubA = /\bDub\b|Dublaj/i.test(String(a.name || "")) ? 0 : 1;
+    const dubB = /\bDub\b|Dublaj/i.test(String(b.name || "")) ? 0 : 1;
+    if (dubA !== dubB) return dubA - dubB;
+    return compareByMetric(a._kbps, b._kbps, true)
+      || compareByMetric(a._latencyMs, b._latencyMs, false)
+      || (rA - rB);
+  });
+  const out = [];
+  const seenProv = new Set();
+  for (const s of sorted) {
+    const pk = cleanProviderForMix(s).toLowerCase();
+    if (seenProv.has(pk) && out.length >= 1) continue;
+    seenProv.add(pk);
+    out.push(s);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+function filterLiveStreams(streams) {
+  return (Array.isArray(streams) ? streams : []).filter(s => s && s._isDead !== true);
+}
+
+function resolveMixTargetLanguages(cfg, orderedLangs) {
+  if (cfg?.mixScope !== "custom") return orderedLangs.slice();
+  return (Array.isArray(cfg.mixLangs) ? cfg.mixLangs : []).filter(c => orderedLangs.includes(c));
+}
+
+function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, mediaKey, cfg, videoFallbacks = []) {
+  const vidLang = String(videoStream?._hubLang || "en").toLowerCase();
+  const vidProv = cleanProviderForMix(videoStream, vidLang.toUpperCase());
+  const titleParts = [vidProv];
+  const titleSeen = new Set([vidProv.toLowerCase()]);
+  for (const g of donorGroups) {
+    const dp = cleanProviderForMix(g.primary, g.langCode.toUpperCase());
+    if (!titleSeen.has(dp.toLowerCase())) {
+      titleSeen.add(dp.toLowerCase());
+      titleParts.push(dp);
+    }
+  }
+  const mergedTitle = titleParts.join(" + ");
+
+  const combinedCodes = [];
+  const seenBase = new Set();
+  const pushCode = (c) => {
+    const norm = String(c || "").toLowerCase().trim();
+    if (!norm || norm === "und") return;
+    const b = norm.slice(0, 2);
+    if (seenBase.has(b)) return;
+    seenBase.add(b);
+    combinedCodes.push(norm);
+  };
+  for (const c of collectAudioLangCodes(videoStream, vidLang)) pushCode(c);
+  for (const g of donorGroups) {
+    pushCode(g.langCode);
+  }
+  const mergedLangNames = combinedCodes.map(c => MUXER.langDisplayName(c));
+
+  const subSeen = new Set();
+  const mergedSubs = [];
+  const addSubs = (arr) => {
+    if (!Array.isArray(arr)) return;
+    for (const sb of arr) {
+      const u = String(sb?.url || "").trim();
+      if (!u || subSeen.has(u)) continue;
+      subSeen.add(u);
+      mergedSubs.push(sb);
+    }
+  };
+  addSubs(videoStream.subtitles);
+  for (const g of donorGroups) addSubs(g.primary?.subtitles);
+
+  const localOrigin = "http://127.0.0.1:" + PORT;
+  const wrapMuxSrc = (st, langHint) => {
+    const rawUrl = String(st?.url || "");
+    const reqHdrs = st?.behaviorHints?.proxyHeaders?.request || {};
+    const isHls = !!st?._needsProxy || isLikelyHlsUrl(rawUrl);
+    if (isHls && rawUrl && !rawUrl.startsWith(localOrigin + "/p/")) {
+      return { url: proxyUrl(localOrigin, rawUrl, reqHdrs, "s.m3u8", st?._hubLang || langHint || ""), headers: {} };
+    }
+    return { url: rawUrl, headers: reqHdrs };
+  };
+  const vidSrc = wrapMuxSrc(videoStream, vidLang);
+  const vidFbs = (Array.isArray(videoFallbacks) ? videoFallbacks : [])
+    .filter(fb => fb && fb.url && fb.url !== videoStream.url && !fb._isDead && !fb._isMergedMux && !isTorrentStream(fb))
+    .slice(0, 4)
+    .map(fb => {
+      const fl = String(fb._hubLang || vidLang).toLowerCase();
+      const src = wrapMuxSrc(fb, fl);
+      return {
+        url: src.url,
+        headers: src.headers,
+        provider: cleanProviderForMix(fb, fl.toUpperCase()),
+        langCode: fl,
+        langName: MUXER.langDisplayName(fl),
+        kbps: fb._kbps || 0,
+      };
+    });
+
+  telemetry.recordMuxEvent('session');
+  const muxId = MUXER.registerMuxSession({
+    mediaKey,
+    defaultLangCode: defaultLangCode || (donorGroups[0]?.langCode || vidLang),
+    syncEnabled: cfg?.mixSync !== false,
+    video: {
+      url: vidSrc.url,
+      headers: vidSrc.headers,
+      provider: vidProv,
+      langCode: vidLang,
+      langName: MUXER.langDisplayName(vidLang),
+      kbps: videoStream._kbps || 0,
+    },
+    videoFallbacks: vidFbs,
+    dubs: donorGroups.map(g => {
+      const primSrc = wrapMuxSrc(g.primary, g.langCode);
+      return {
+        url: primSrc.url,
+        headers: primSrc.headers,
+        provider: cleanProviderForMix(g.primary, g.langCode.toUpperCase()),
+        langCode: g.langCode,
+        langName: MUXER.langDisplayName(g.langCode),
+        fallbacks: (g.fallbacks || []).map(fb => {
+          const fbSrc = wrapMuxSrc(fb, g.langCode);
+          return {
+            url: fbSrc.url,
+            headers: fbSrc.headers,
+            provider: cleanProviderForMix(fb, g.langCode.toUpperCase()),
+            langCode: g.langCode,
+          };
+        }),
+      };
+    }),
+  });
+
+  const vidAudioCnt = Math.max(
+    Number(videoStream?._mediaMeta?.audioCount) || 0,
+    Array.isArray(videoStream?._audioLangs) ? videoStream._audioLangs.length : 1
+  );
+  return {
+    _isMergedMux: true,
+    _muxId: muxId,
+    _mergedTitle: mergedTitle,
+    _mergedLangNames: mergedLangNames,
+    _mergedAudioCount: Math.max(mergedLangNames.length, vidAudioCnt + donorGroups.length),
+    _hubLang: defaultLangCode || vidLang,
+    _realRes: videoStream._realRes || detectResolution(videoStream.name) || detectResolution(videoStream.title) || "",
+    _kbps: videoStream._kbps,
+    _latencyMs: videoStream._latencyMs,
+    _mediaMeta: videoStream._mediaMeta ? Object.assign({}, videoStream._mediaMeta) : null,
+    _audioLangs: combinedCodes,
+    _subLangs: Array.isArray(videoStream._subLangs) ? videoStream._subLangs.slice() : [],
+    name: mergedTitle,
+    title: mergedTitle,
+    url: "__mux__/" + muxId,
+    ...(mergedSubs.length ? { subtitles: mergedSubs } : {}),
+  };
+}
+
+async function getEnrichedHubStreams(stType, sid, slug, effCfg) {
+  const mediaKey = stType + "|" + sid;
+  const cacheKey = [
+    mediaKey, slug,
+    (effCfg.quals || []).join(","),
+    effCfg.qlimMode, effCfg.qlimAll,
+    effCfg.qlimMode === "per" ? JSON.stringify(effCfg.qlimMap || {}) : "",
+    effCfg.hubLim, effCfg.streamSort,
+    (effCfg.disabledRepos || []).join(","),
+    (effCfg.disabledProvs || []).join(","),
+  ].join("|");
+  const hit = enrichedHubCache.get(cacheKey);
+  if (hit && Date.now() - hit.t < 90000) return hit.v;
+  return singleflight(enrichedHubInflight, cacheKey, async () => {
+    const hit2 = enrichedHubCache.get(cacheKey);
+    if (hit2 && Date.now() - hit2.t < 90000) return hit2.v;
+    const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs);
+    const picked = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug, mediaKey });
+    const allVerified = Array.isArray(picked._allVerified) ? picked._allVerified : picked;
+    for (const s of picked) if (s && !s._hubLang) s._hubLang = slug;
+    for (const s of allVerified) if (s && !s._hubLang) s._hubLang = slug;
+    const v = { picked, allVerified };
+    if (picked.length > 0 || allVerified.length > 0) {
+      enrichedHubCache.set(cacheKey, { t: Date.now(), v });
+      capMap(enrichedHubCache, 160);
+    }
+    return v;
+  });
+}
 const BLACKLIST_FILE = path.join(DATA_DIR, "blacklist.json");
 const playPlans = new Map();
 let blacklistMem = null;
@@ -2001,20 +2549,18 @@ async function verifyStreamReady(cand, timeoutMs) {
       const subLine = bestUri || lines.find(x => x && !x.startsWith("#"));
       if (!subLine) return { ok: false, reason: "empty_master" };
       mediaBase = new URL(subLine, mediaBase).href;
-      if (!isAllowedProxyUrl(mediaBase)) return { ok: false, reason: "blocked_url" };
-      const r2 = await fetch(mediaBase, { headers, signal: AbortSignal.timeout(rem()) });
-      if (r2.url && !isAllowedProxyUrl(r2.url)) { try { await r2.body?.cancel(); } catch {} return { ok: false, reason: "blocked_url" }; }
+      const f2 = await safeFetch(mediaBase, { headers, signal: AbortSignal.timeout(rem()) });
+      const r2 = f2.res;
       if (!r2.ok) return { ok: false, reason: "sub_http_" + r2.status };
-      mediaBase = r2.url || mediaBase;
+      mediaBase = f2.finalUrl || mediaBase;
       mediaTxt = (await readResponseBuf(r2, 2 * 1024 * 1024)).toString("utf8").replace(/^\uFEFF/, "");
       if (!/^#EXTM3U/i.test(mediaTxt.trim())) return { ok: false, reason: "sub_not_m3u8" };
     }
     const segLine = mediaTxt.split(/\r?\n/).map(x => x.trim()).find(x => x && !x.startsWith("#"));
     if (!segLine) return { ok: false, reason: "no_segments" };
     const segUrl = new URL(segLine, mediaBase).href;
-    if (!isAllowedProxyUrl(segUrl)) return { ok: false, reason: "blocked_url" };
-    const r3 = await fetch(segUrl, { headers, signal: AbortSignal.timeout(rem()) });
-    if (r3.url && !isAllowedProxyUrl(r3.url)) { try { await r3.body?.cancel(); } catch {} return { ok: false, reason: "blocked_url" }; }
+    const f3 = await safeFetch(segUrl, { headers, signal: AbortSignal.timeout(rem()) });
+    const r3 = f3.res;
     if (!r3.ok) { try { await r3.body?.cancel(); } catch {} return { ok: false, reason: "seg_http_" + r3.status }; }
     const ct3 = String(r3.headers.get("content-type") || "").toLowerCase();
     const reader = r3.body?.getReader();
@@ -2038,19 +2584,20 @@ async function verifyStreamReady(cand, timeoutMs) {
   };
   try {
     if (isHls) {
-      const r1 = await fetch(cand.url, { headers, signal: AbortSignal.timeout(rem()) });
-      if (r1.url && !isAllowedProxyUrl(r1.url)) { try { await r1.body?.cancel(); } catch {} return { ok: false, reason: "blocked_url" }; }
+      const f1 = await safeFetch(cand.url, { headers, signal: AbortSignal.timeout(rem()) });
+      const r1 = f1.res;
       if (!r1.ok) return { ok: false, reason: "http_" + r1.status };
       const t1 = (await readResponseBuf(r1, 2 * 1024 * 1024)).toString("utf8").replace(/^\uFEFF/, "");
       if (!/^#EXTM3U/i.test(t1.trim())) return { ok: false, reason: "not_m3u8" };
-      return await verifyHlsText(t1, r1.url || cand.url);
+      return await verifyHlsText(t1, f1.finalUrl || cand.url);
     } else {
-      let r = await fetch(cand.url, { headers: { ...headers, Range: "bytes=0-131071" }, signal: AbortSignal.timeout(rem()) });
+      let f = await safeFetch(cand.url, { headers: { ...headers, Range: "bytes=0-131071" }, signal: AbortSignal.timeout(rem()) });
+      let r = f.res;
       if (!r.ok && r.status !== 206 && (r.status === 400 || r.status === 403 || r.status === 405 || r.status === 416 || r.status === 501)) {
         try { await r.body?.cancel(); } catch {}
-        r = await fetch(cand.url, { headers, signal: AbortSignal.timeout(rem()) });
+        f = await safeFetch(cand.url, { headers, signal: AbortSignal.timeout(rem()) });
+        r = f.res;
       }
-      if (r.url && !isAllowedProxyUrl(r.url)) { try { await r.body?.cancel(); } catch {} return { ok: false, reason: "blocked_url" }; }
       if (!r.ok && r.status !== 206) { try { await r.body?.cancel(); } catch {} return { ok: false, reason: "http_" + r.status }; }
       const ct = String(r.headers.get("content-type") || "").toLowerCase();
       const reader = r.body?.getReader();
@@ -2486,8 +3033,52 @@ function stripUnverifiedTechTags(txt) {
     .replace(/\s{2,}/g, " ")
     .trim();
 }
+function cleanNonMixedDisplayText(value) {
+  return String(value || "").split(/\r?\n/).map(line => line
+    .split(/[\u00b7\u2022]/)
+    .map(part => part
+      .replace(/\bDubbed\b/gi, " ")
+      .replace(/\(\s*\)|\[\s*\]/g, " ")
+      .replace(/[ \t]{2,}/g, " ")
+      .trim())
+    .filter(Boolean)
+    .join(" · "))
+    .filter(Boolean)
+    .join("\n");
+}
+function finalStreamDisplayText(value, stream) {
+  if (stream && (stream._isMergedMux || stream._isMixed === true)) return String(value || "");
+  return cleanNonMixedDisplayText(value);
+}
 function buildVerifiedStreamDisplay(s, fallbackLabel) {
-  const rawName = String(s?.name || "").replace(/[\u200B\u200C]/g, "").trim();
+  if (s && s._isMergedMux) {
+    const res = s._realRes || detectResolution(s.name) || detectResolution(s.title) || "";
+    const prov = String(s._mergedTitle || s.name || fallbackLabel || "Mix Stream").trim();
+    const langList = Array.isArray(s._mergedLangNames) && s._mergedLangNames.length ? s._mergedLangNames : [];
+    const langPart = [...langList, "Dubbed"].filter(Boolean).join(" · ");
+    const metaCopy = Object.assign({}, s._mediaMeta || {});
+    const combinedAudioCnt = Math.max(metaCopy.audioCount || 0, langList.length, Number(s._mergedAudioCount) || 0);
+    metaCopy.audioCount = combinedAudioCnt;
+    const { container, hdr, tech, flags } = formatMediaTagsParts(metaCopy, langList, s._subLangs);
+    const met = formatMetricsSuffix(s);
+    const qualityParts = [res, langPart, ...container, ...hdr, ...tech, ...flags, met].filter(Boolean);
+    const topQualityLine = [res, met].filter(Boolean).join(" · ");
+    const tagQualityLine = [langPart, ...container, ...hdr, ...tech, ...flags].filter(Boolean).join(" · ");
+    const qualityText = [topQualityLine, tagQualityLine].filter(Boolean).join("\n");
+    const fullParts = [...qualityParts, prov].filter(Boolean);
+    return {
+      res,
+      met,
+      name: prov,
+      title: fullParts.join(" · "),
+      line: fullParts.join(" · "),
+      quality: qualityText,
+    };
+  }
+  const rawName = String(s?.name || "")
+    .replace(/[\u200B\u200C]/g, "")
+    .replace(/\[[^\]]*(?:[\u00b7\u2022,|]|(?:eng|tur|ger|deu|spa|fre|fra|ita|pol|por|rus|ara|hin|jpn|kor|multi|dual))[^\]]*\]/gi, "")
+    .trim();
   const segs = rawName.split(/\s*[\u00b7\u2022]\s*/).map(x => x.trim()).filter(Boolean);
   const res = s?._realRes || detectResolution(s?.name) || detectResolution(s?.title) || "";
   const resRe = /^(?:4320p|2160p|1440p|1080p|720p|576p|480p|360p|240p|8k|4k|2k|uhd|qhd|fhd|hd|sd)$/i;
@@ -2496,7 +3087,8 @@ function buildVerifiedStreamDisplay(s, fallbackLabel) {
   let langDub = "";
   let prov = "";
   if (bodySegs.length >= 2) {
-    langDub = bodySegs[0];
+    // Remove always-on "Dub" word on normal streams so DUBBED badge appears ONLY on merged/hybrid streams
+    langDub = bodySegs[0].replace(/\s+Dub$/i, "").trim();
     prov = stripUnverifiedTechTags(bodySegs.slice(1).join(" · "));
   } else if (bodySegs.length === 1) {
     prov = stripUnverifiedTechTags(bodySegs[0]);
@@ -2513,15 +3105,16 @@ function buildVerifiedStreamDisplay(s, fallbackLabel) {
   return {
     res,
     met,
-    name: cleanHead,
-    title: fullParts.join(" · "),
-    line: fullParts.join(" · "),
-    quality: qualityText,
+    name: finalStreamDisplayText(cleanHead, s),
+    title: finalStreamDisplayText(fullParts.join(" · "), s),
+    line: finalStreamDisplayText(fullParts.join(" · "), s),
+    quality: finalStreamDisplayText(qualityText, s),
   };
 }
 function probeStreamVideoInfo(s) {
   const u = String(s?.url || "");
   if (!u) return Promise.resolve({ res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null });
+  if (!isAllowedProxyUrl(u)) return Promise.resolve({ res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null });
   const hit = videoInfoCache.get(u);
   if (hit && Date.now() - hit.t < (hit.v?.res ? 600000 : 60000)) return Promise.resolve(hit.v);
   return singleflight(videoInfoInflight, u, () => withFfprobeSlot(() => {
@@ -2532,9 +3125,12 @@ function probeStreamVideoInfo(s) {
     const headers = hasUa ? { ...rawHeaders } : { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", ...rawHeaders };
     const isHls = isLikelyHlsUrl(u);
     const target = isHls ? proxyUrl("http://127.0.0.1:" + PORT, u, headers) : u;
-    const args = ["-v", "error", "-rw_timeout", "4500000", "-allowed_extensions", "ALL", "-extension_picky", "0", "-analyzeduration", "2500000", "-probesize", "2500000"];
+    const args = ["-v", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto,data", "-rw_timeout", "4500000", ...(isHls ? ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"] : []), "-analyzeduration", "2500000", "-probesize", "2500000"];
     if (!isHls) {
-      const hdrLines = Object.entries(headers).map(([k, v]) => k + ": " + String(v).replace(/[\r\n]+/g, " ")).join("\r\n");
+      const hdrLines = Object.entries(headers)
+        .filter(([k]) => /^[!#$%&'*+\-.^_\x60|~0-9a-z]+$/i.test(String(k || "")))
+        .map(([k, v]) => String(k).replace(/[\r\n]+/g, "") + ": " + String(v).replace(/[\r\n]+/g, " "))
+        .join("\r\n");
       if (hdrLines) args.push("-headers", hdrLines + "\r\n");
     }
     args.push("-show_entries", "stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,pix_fmt,color_transfer,field_order,avg_frame_rate,r_frame_rate,channels,channel_layout:stream_disposition=default,comment,visual_impaired,hearing_impaired:stream_tags=language,title:stream_side_data=side_data_type,dv_profile,el_present_flag,dv_bl_signal_compatibility_id:format=bit_rate,format_name", "-of", "json", target);
@@ -2610,48 +3206,82 @@ async function probeOneStreamMetric(s, isTv) {
     let subLangs = [];
     let needsProxy = false;
     let mediaMeta = null;
+    let isDead = false;
     const isHls = isLikelyHlsUrl(u);
     const t0 = Date.now();
     try {
       if (isHls) {
-        const r = await fetch(u, { headers, signal: AbortSignal.timeout(3200) });
+        const { res: r, finalUrl: probedFinalUrl } = await safeFetch(u, { headers, signal: AbortSignal.timeout(3200) });
         if (r.ok) {
           latencyMs = Math.max(1, Date.now() - t0);
-          const baseUrl = r.url || u;
+          const baseUrl = probedFinalUrl || u;
           const txt = (await r.text()).replace(/^\uFEFF/, "");
-          res = masterPlaylistRes(txt);
-          audioLangs = masterPlaylistAudioLangs(txt);
-          subLangs = masterPlaylistSubLangs(txt);
-          mediaMeta = parseHlsMediaMeta(txt, baseUrl);
-          if (/^#EXTM3U/i.test(txt.trim())) needsProxy = true;
-          const bw = declaredBitrate(txt);
-          if (bw) kbps = Math.round(bw / 1000);
-          else if (!kbps) {
-            const segs = segmentsOf(txt, 1);
-            if (segs.length) {
-              const segUrl = new URL(segs[0].url, baseUrl).href;
-              try {
-                const n = await headSize(segUrl, headers, 1500);
-                if (n && segs[0].dur > 0) kbps = Math.round((n * 8 / 1000) / segs[0].dur);
-              } catch {}
+          if (!/^#EXTM3U/i.test(txt.trim())) {
+            isDead = true;
+            latencyMs = null;
+            kbps = null;
+          } else {
+            res = masterPlaylistRes(txt);
+            audioLangs = masterPlaylistAudioLangs(txt);
+            subLangs = masterPlaylistSubLangs(txt);
+            mediaMeta = parseHlsMediaMeta(txt, baseUrl);
+            needsProxy = true;
+            const bw = declaredBitrate(txt);
+            if (bw) kbps = Math.round(bw / 1000);
+            else if (!kbps) {
+              const segs = segmentsOf(txt, 1);
+              if (segs.length) {
+                const segUrl = new URL(segs[0].url, baseUrl).href;
+                try {
+                  const n = await headSize(segUrl, headers, 1500);
+                  if (n && segs[0].dur > 0) kbps = Math.round((n * 8 / 1000) / segs[0].dur);
+                } catch {}
+              }
             }
           }
+        } else {
+          if (r.status === 404 || r.status === 410 || r.status === 451) isDead = true;
+          try { await r.body?.cancel(); } catch {}
         }
       } else {
-        let r = await fetch(u, { headers: { ...headers, Range: "bytes=0-0" }, signal: AbortSignal.timeout(3200) });
+        let { res: r } = await safeFetch(u, { headers: { ...headers, Range: "bytes=0-511" }, signal: AbortSignal.timeout(3200) });
         let ok = r.ok || r.status === 206;
         if (!ok && (r.status === 400 || r.status === 403 || r.status === 405 || r.status === 416 || r.status === 501)) {
           try { await r.body?.cancel(); } catch {}
           const t1 = Date.now();
-          r = await fetch(u, { headers, signal: AbortSignal.timeout(3200) });
+          ({ res: r } = await safeFetch(u, { headers, signal: AbortSignal.timeout(3200) }));
           ok = r.ok || r.status === 206;
           if (ok) latencyMs = Math.max(1, Date.now() - t1);
         }
+        if (!ok && (r.status === 404 || r.status === 410 || r.status === 451)) isDead = true;
+        if (!ok && r.status === 429) {
+          const ct429 = String(r.headers.get("content-type") || "").toLowerCase();
+          if (ct429.includes("text/html")) isDead = true;
+        }
         if (ok && latencyMs === null) latencyMs = Math.max(1, Date.now() - t0);
+        const ct = ok ? String(r.headers.get("content-type") || "").toLowerCase() : "";
+        let headBuf = null;
+        if (ok && r.body) {
+          try {
+            const rd = r.body.getReader();
+            const ch = await rd.read();
+            if (ch && ch.value && ch.value.length) headBuf = Buffer.from(ch.value.subarray(0, 512));
+            try { await rd.cancel(); } catch {}
+          } catch {}
+        }
+        try { await r.body?.cancel(); } catch {}
+        const headStr = headBuf ? headBuf.toString("utf8").replace(/^\uFEFF/, "").trimStart() : "";
+        if (ok && (ct.includes("text/html") || ct.includes("application/xhtml") || looksLikeHtmlBuf(headBuf))) {
+          isDead = true;
+          ok = false;
+          latencyMs = null;
+          kbps = null;
+        } else if (ok && (headStr.startsWith("#EXTM3U") || /mpegurl/i.test(ct))) {
+          needsProxy = true;
+        }
         let n = ok ? sizeFromHeaders(r) : null;
         const ctCont = ok ? containerFromUrlOrType(r.url || u, r.headers.get("content-type")) : null;
         if (ctCont) mediaMeta = { container: ctCont };
-        try { await r.body?.cancel(); } catch {}
         if (ok && !n) {
           try { n = await headSize(r.url || u, headers, 1500); } catch {}
         }
@@ -2663,11 +3293,116 @@ async function probeOneStreamMetric(s, isTv) {
     } catch {}
     if (!Number.isFinite(kbps) || kbps <= 0) kbps = null;
     if (latencyMs === null) kbps = null;
-    const v = { kbps, latencyMs, res, audioLangs, subLangs, needsProxy, mediaMeta };
+    const v = { kbps, latencyMs, res, audioLangs, subLangs, needsProxy, mediaMeta, isDead };
     streamMetricsCache.set(u, { t: Date.now(), v });
     capMap(streamMetricsCache, 600);
     return v;
   });
+}
+const directRangeHealthCache = new Map();
+async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
+  const u = String(url || "");
+  if (!/^https?:\/\//i.test(u) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(u) || isLikelyHlsUrl(u)) {
+    return { throttled: false };
+  }
+  const now = Date.now();
+  const hit = directRangeHealthCache.get(u);
+  if (hit && now - hit.t < 60000) return hit.v;
+  const headers = ensureBrowserHeaders(rawHeaders);
+  const minRequiredKbps = Math.max(2500, Math.round(Math.min(Number(declaredKbps) || 5000, 35000) * 0.75));
+  const checkRange = async (rangeVal, targetBytes, budgetMs) => {
+    const ctrl = new AbortController();
+    const t0 = Date.now();
+    let bytes = 0;
+    let gotHeaders = false;
+    const timer = setTimeout(() => ctrl.abort(), budgetMs);
+    try {
+      const { res: r } = await safeFetch(u, { headers: { ...headers, Range: rangeVal }, signal: ctrl.signal });
+      if (r.status === 416) {
+        try { await r.body?.cancel(); } catch {}
+        return { retryStart: true };
+      }
+      if (!r.ok && r.status !== 206) {
+        try { await r.body?.cancel(); } catch {}
+        return { throttled: true };
+      }
+      const ct = String(r.headers.get("content-type") || "").toLowerCase();
+      if (ct.includes("text/html") || ct.includes("application/xhtml")) {
+        try { await r.body?.cancel(); } catch {}
+        return { throttled: true };
+      }
+      gotHeaders = true;
+      if (r.body && typeof r.body.getReader === "function") {
+        const rd = r.body.getReader();
+        while (bytes < targetBytes) {
+          const { done, value } = await rd.read();
+          if (done) break;
+          if (value) bytes += value.byteLength;
+        }
+        try { await rd.cancel(); } catch {}
+      } else {
+        bytes = (await r.arrayBuffer()).byteLength;
+      }
+    } catch {
+      if (!gotHeaders) return { throttled: true };
+    } finally {
+      clearTimeout(timer);
+    }
+    const dt = Math.max(1, Date.now() - t0);
+    const kbpsMeasured = Math.round((bytes * 8) / dt);
+    return { throttled: bytes < 65536 || kbpsMeasured < minRequiredKbps, kbpsMeasured };
+  };
+  let v = await checkRange("bytes=16777216-20971519", 4 * 1024 * 1024, 2200);
+  if (v && v.retryStart) v = await checkRange("bytes=0-1048575", 1024 * 1024, 2000);
+  directRangeHealthCache.set(u, { t: Date.now(), v });
+  capMap(directRangeHealthCache, 300);
+  return v;
+}
+async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, maxCandidates = 6) {
+  const ranked = filterLiveStreams(candidates).slice().sort((a, b) => compareVideoForMix(a, b, cfg));
+  const seen = new Set();
+  const topUnprobed = [];
+  const topDirect = [];
+  for (const s of ranked.slice(0, maxCandidates)) {
+    const u = String(s?.url || "");
+    if (!u || seen.has(u)) continue;
+    seen.add(u);
+    if (!Number.isFinite(s._latencyMs) || s._latencyMs <= 0) topUnprobed.push(s);
+    if (!s._needsProxy && !isLikelyHlsUrl(u)) topDirect.push(s);
+  }
+  if (topUnprobed.length || topDirect.length) {
+    let timer;
+    try {
+      await Promise.race([
+        Promise.allSettled([
+          ...topUnprobed.map(async (s) => {
+            const m = await probeOneStreamMetric(s, isTv);
+            s._kbps = m.kbps;
+            s._latencyMs = m.latencyMs;
+            if (m.isDead) s._isDead = true;
+            if (m.needsProxy) s._needsProxy = true;
+            if (m.res) applyVerifiedResolution(s, m.res);
+            if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
+            if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
+              s._audioLangs = m.audioLangs;
+              if (mediaKey) recordCrossHubAudio(mediaKey, s, m.audioLangs);
+            }
+            if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
+          }),
+          ...topDirect.map(async (s) => {
+            const reqHdrs = s?.behaviorHints?.proxyHeaders?.request || {};
+            const estKbps = s._kbps || parseHintBitrate((s.name || "") + " " + (s.title || ""), isTv) || 0;
+            const dh = await probeDirectRangeHealth(s.url, reqHdrs, estKbps);
+            if (dh.throttled) s._muxThrottled = true;
+          }),
+        ]),
+        new Promise(resolve => { timer = setTimeout(resolve, 3500); }),
+      ]);
+    } finally { clearTimeout(timer); }
+  }
+  const live = filterLiveStreams(candidates);
+  const unthrottled = live.filter(s => !s._muxThrottled);
+  return (unthrottled.length ? unthrottled : live).sort((a, b) => compareVideoForMix(a, b, cfg));
 }
 async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   const basePool = (list && Array.isArray(list.all) && list.all.length) ? list.all : (Array.isArray(list) ? list : []);
@@ -2717,6 +3452,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
           const m = await probeOneStreamMetric(s, isTv);
           s._kbps = m.kbps;
           s._latencyMs = m.latencyMs;
+          if (m.isDead) s._isDead = true;
           if (m.needsProxy) s._needsProxy = true;
           if (m.res) applyVerifiedResolution(s, m.res);
           if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
@@ -2760,6 +3496,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     } finally { clearTimeout(ffTimer); }
   }
   const verified = filtered.filter(s => {
+    if (s._isDead) return false;
     const r = s._realRes || detectResolution(s.name) || detectResolution(s.title);
     if (s._realRes && !ALLOWED_RES.has(s._realRes)) return false;
     if (hubCtx?.slug && Array.isArray(s._audioLangs) && s._audioLangs.length > 0) {
@@ -2811,13 +3548,21 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
       const m = await probeOneStreamMetric(s, isTv);
       if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; updated = true; }
       if (m.latencyMs) { s._latencyMs = m.latencyMs; updated = true; }
+      if (m.isDead) { s._isDead = true; updated = true; }
+      if (m.needsProxy) s._needsProxy = true;
       if (m.res && !s._realRes) { applyVerifiedResolution(s, m.res); updated = true; }
       if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
+      if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
+        s._audioLangs = m.audioLangs;
+        if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, m.audioLangs);
+      }
+      if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
     }));
     if (updated) sortStreamsForCfg(capped, cfg);
   }
-  capped._allVerified = verified;
-  return capped;
+  const liveCapped = filterLiveStreams(capped);
+  liveCapped._allVerified = filterLiveStreams(verified);
+  return liveCapped;
 }
 function formatMetricsSuffix(s) {
   const parts = [];
@@ -2909,7 +3654,22 @@ function buildNuvioRepoManifest(cfg) {
       contentLanguage: [code],
     });
   }
-  const scrapers = langScrapers;
+  let scrapers = langScrapers;
+  if (cfg && cfg.mixOn && cfg.mixMode === "mixhub") {
+    const mixScraper = {
+      id: "hub_mix",
+      name: "Mix Hub",
+      description: "Best video + merged multi-language audio tracks",
+      version: "2.0.0",
+      author: "Lanettirr",
+      supportedTypes: ["movie", "tv"],
+      filename: "p/mix.js",
+      enabled: true,
+      hasSettings: true,
+      contentLanguage: orderedLangs.slice(),
+    };
+    scrapers = cfg.mixOnly ? [mixScraper] : [mixScraper, ...langScrapers];
+  }
   scrapers.forEach((sc, idx) => { sc.name = zwSortPrefix(idx) + sc.name; });
   return {
     name: "Lanettirr",
@@ -3045,7 +3805,7 @@ function detectResolutionFromUrl(url) {
 }
 async function probeHlsResolution(url, headers) {
   try {
-    const r = await fetch(url, { headers: headers || {}, signal: AbortSignal.timeout(2800) });
+    const { res: r } = await safeFetch(url, { headers: ensureBrowserHeaders(headers), signal: AbortSignal.timeout(2800) });
     if (!r.ok) return null;
     const txt = await r.text();
     let bestH = 0;
@@ -3099,7 +3859,7 @@ function recordProviderFailure(pid, err) {
   providerHealth.set(pid, cur);
   capMap(providerHealth, 300);
 }
-async function getStreams(type, id, langs = ["tr", "en"], timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
+async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
   const { tmdbId, mediaType, season, episode } = parseId(type, id);
   const info = await getTmdbInfo(tmdbId, mediaType);
   const effectiveTmdbId = info.tmdbId || tmdbId;
@@ -3318,21 +4078,28 @@ async function getStreams(type, id, langs = ["tr", "en"], timeoutSec = 45, disab
 }
 
 // ─── HTTP server ──────────────────────────────────────────────────────────────
-function json(res, status, data) {
-  res.writeHead(status, {
+function json(res, status, data, opts = {}) {
+  const hdrs = {
     'Content-Type'                : 'application/json; charset=utf-8',
     'Cache-Control'               : 'no-store, no-cache, must-revalidate',
-    'Access-Control-Allow-Origin' : '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-  });
+    'X-Content-Type-Options'      : 'nosniff',
+  };
+  if (opts.cors !== false) {
+    hdrs['Access-Control-Allow-Origin']  = '*';
+    hdrs['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
+    hdrs['Access-Control-Allow-Headers'] = 'Content-Type';
+  }
+  res.writeHead(status, hdrs);
   res.end(JSON.stringify(data));
+}
+function adminJson(res, status, data) {
+  return json(res, status, data, { cors: false });
 }
 
 // ---- Mega HLS master: single card, quality + audio selectable in player ----
 const streamCache = new Map();
 const inflightStreams = new Map();
-async function getStreamsCached(type, id, langs = ["tr", "en"], timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
+async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
   const offKey = [...new Set((disabledRepos || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const offPKey = [...new Set((disabledProvs || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const k = langKey(langs) + "|" + type + "|" + id + (offKey ? ("|off=" + offKey) : "") + (offPKey ? ("|offp=" + offPKey) : "");
@@ -3354,9 +4121,7 @@ const RES = {
   '576p': ['1024x576', 1800000], '360p': ['640x360', 800000], '240p': ['426x240', 400000],
 };
 const LANGS = [
-  ['English', '\u0130ngilizce', 'en', /\b(english|en-us|en-gb)\b|(?:\[|\()eng(?:\]|\))|\bENG\b/i],
-  ['English (US)', '\u0130ngilizce (ABD)', 'en_us', /\b(en-us|english\s*\(?us\)?)\b/i],
-  ['English (UK)', '\u0130ngilizce (BK)', 'en_uk', /\b(en-gb|en-uk|english\s*\(?uk\)?)\b/i],
+  ['English', '\u0130ngilizce', 'en', /\b(english|en-us|en-gb|en-uk)\b|(?:\[|\()eng(?:\]|\))|\bENG\b/i],
   ['German', 'Almanca', 'de', /\b(german|deutsch)\b|(?:\[|\()(?:ger|deu)(?:\]|\))/i],
   ['French', 'Frans\u0131zca', 'fr', /\b(french|fran[c\u00e7]ais|vostfr|vff|vfq)\b|(?:\[|\()(?:fra|fre|vf)(?:\]|\))/i],
   ['French (Canada)', 'Frans\u0131zca (Kanada)', 'fr_ca', /\b(fr-ca|vfq|quebec|french\s*\(?canada\)?)\b/i],
@@ -3470,7 +4235,7 @@ function markPlayCandidateFailed(spec, reason, timedOut) {
 }
 async function resolveMedia(url, headers) {
   try {
-    const r = await fetch(url, { headers: headers || {}, signal: AbortSignal.timeout(7000) });
+    const { res: r } = await safeFetch(url, { headers: ensureBrowserHeaders(headers), signal: AbortSignal.timeout(7000) });
     if (!r.ok) return null;
     const t = await r.text();
     if (!t.includes('#EXTM3U')) return null;
@@ -3501,7 +4266,7 @@ function streamLangInfo(p) {
   }
   return { code: "en", label: "\u0130ngilizce" };
 }
-async function buildMaster(type, id, base, want, langs = ["tr", "en"], wantLang = "", timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
+async function buildMaster(type, id, base, want, langs = ["en", "tr"], wantLang = "", timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
   const plist = await probeAll(type, id, langs, timeoutSec, disabledRepos, disabledProvs);
   const byLang = wantLang ? plist.filter(x => streamLangInfo(x).code === wantLang) : plist;
   const pool = byLang.length ? byLang : plist;
@@ -3707,8 +4472,9 @@ function cleanAudioLabels(list, fallbackName) {
   return out;
 }
 function probeWidth(u) {
+  if (!isAllowedProxyUrl(u)) return Promise.resolve(null);
   return withFfprobeSlot(() => new Promise(resolve => {
-    require('child_process').execFile(FFPROBE, ['-v', 'error', '-rw_timeout', '4500000', '-allowed_extensions', 'ALL', '-extension_picky', '0', '-select_streams', 'v:0',
+    require('child_process').execFile(FFPROBE, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-rw_timeout', '4500000', '-allowed_extensions', 'ALL', '-extension_picky', '0', '-select_streams', 'v:0',
       '-show_entries', 'stream=width', '-of', 'csv=p=0', u], { timeout: 15000, windowsHide: true }, (err, out) => {
       const w = parseInt(String(out || '').trim());
       resolve(Number.isFinite(w) ? w : null);
@@ -3742,14 +4508,14 @@ function sizeFromHeaders(r) {
   return null;
 }
 async function headSize(url, headers) {
-  const base = { ...(headers || {}) };
+  const base = ensureBrowserHeaders(headers);
   try {
-    const r = await fetch(url, { method: 'HEAD', headers: base, signal: AbortSignal.timeout(7000) });
+    const { res: r } = await safeFetch(url, { method: 'HEAD', headers: base, signal: AbortSignal.timeout(7000) });
     const n = sizeFromHeaders(r);
     if (n) return n;
   } catch {}
   try {
-    const r = await fetch(url, { headers: { ...base, Range: 'bytes=0-0' }, signal: AbortSignal.timeout(8000) });
+    const { res: r } = await safeFetch(url, { headers: { ...base, Range: 'bytes=0-0' }, signal: AbortSignal.timeout(8000) });
     const n = sizeFromHeaders(r);
     try { await r.body?.cancel(); } catch {}
     return n;
@@ -3785,7 +4551,7 @@ const resRank = (r) => ({ '2160p': 0, '1440p': 1, '1080p': 2, '720p': 3, '480p':
 const betterStream = (a, b) => (langRankG(a.s.name) - langRankG(b.s.name)) || (resRank(a.res[0]) - resRank(b.res[0])) || ((b.kbps || 0) - (a.kbps || 0));
 // Probe every HLS candidate once: real resolution (measured), audio tracks, playlist text.
 const probeCache = new Map();
-async function probeAll(type, id, langs = ["tr", "en"], timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
+async function probeAll(type, id, langs = ["en", "tr"], timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
   const offKey = [...new Set((disabledRepos || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const offPKey = [...new Set((disabledProvs || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const k = langKey(langs) + "|" + type + "|" + id + (offKey ? ("|off=" + offKey) : "") + (offPKey ? ("|offp=" + offPKey) : "");
@@ -3833,13 +4599,13 @@ async function pickPrimary(type, id, want, only) {
     langRankG(a.name) - langRankG(b.name) || (parseInt(detectResolution(b.name)) || 0) - (parseInt(detectResolution(a.name)) || 0));
   let v = null;
   for (const s of cand) {
-    const h = s.behaviorHints?.proxyHeaders?.request || {};
+    const h = ensureBrowserHeaders(s.behaviorHints?.proxyHeaders?.request);
     try {
       const ft0 = Date.now();
-      const r = await fetch(s.url, { headers: h, signal: AbortSignal.timeout(8000) });
+      const { res: r, finalUrl: resolvedFinalUrl } = await safeFetch(s.url, { headers: h, signal: AbortSignal.timeout(8000) });
       if (!r.ok) continue;
       const fetchMs = Math.max(1, Date.now() - ft0);
-      const finalUrl = r.url || s.url;
+      const finalUrl = resolvedFinalUrl || s.url;
       const text = (await r.text()).replace(/^\uFEFF/, '');
       if (!text.trimStart().startsWith('#EXTM3U')) continue;
       const lines = text.split(/\r?\n/);
@@ -3847,7 +4613,7 @@ async function pickPrimary(type, id, want, only) {
       if (text.includes('#EXT-X-STREAM-INF')) {
         const firstVar = lines.find((l, i) => i > 0 && l && !l.startsWith('#') && lines[i - 1].startsWith('#EXT-X-STREAM-INF'));
         if (!firstVar) continue;
-        const vr = await fetch(new URL(firstVar.trim(), finalUrl).href, { headers: h, signal: AbortSignal.timeout(8000) });
+        const { res: vr } = await safeFetch(new URL(firstVar.trim(), finalUrl).href, { headers: h, signal: AbortSignal.timeout(8000) });
         if (!vr.ok || !(await vr.text()).replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) continue;
         for (const l of lines) {
           const m = l.match(/RESOLUTION=(\d+)x\d+/);
@@ -3966,13 +4732,9 @@ async function fetchBody(u, h, extSignal) {
     if (reHit && Date.now() - reHit.t < 120000) return reHit;
     const sig = combineSignals(30000, extSignal);
     try {
-      const r = await fetch(u, { headers: effH, signal: sig.signal });
-      if (r.url && !isAllowedProxyUrl(r.url)) {
-        try { await r.body?.cancel(); } catch {}
-        throw Object.assign(new Error('Forbidden proxy target'), { status: 403 });
-      }
+      const { res: r, finalUrl } = await safeFetch(u, { headers: effH, signal: sig.signal });
       if (!r.ok) throw Object.assign(new Error('upstream ' + r.status), { status: r.status });
-      const v = { t: Date.now(), buf: await readResponseBuf(r, 16 * 1024 * 1024), ct: r.headers.get('content-type'), finalUrl: r.url || u };
+      const v = { t: Date.now(), buf: await readResponseBuf(r, 16 * 1024 * 1024), ct: r.headers.get('content-type'), finalUrl: finalUrl || u };
       if (v.buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, v);
       return v;
     } finally {
@@ -3987,7 +4749,7 @@ async function handleProxy(req, res, token) {
   if (!spec || typeof spec !== 'object' || typeof spec.u !== 'string' || !spec.u.trim()) {
     res.writeHead(400, { 'Content-Length': 0 }); res.end(); return;
   }
-  if (!isAllowedProxyUrl(spec.u)) {
+  if (!(await resolveAllowedProxyUrl(spec.u))) {
     const msg = Buffer.from('Forbidden proxy target');
     res.writeHead(403, { 'Content-Length': msg.length, 'Access-Control-Allow-Origin': '*' });
     res.end(msg);
@@ -3995,8 +4757,7 @@ async function handleProxy(req, res, token) {
   }
   const ac = new AbortController();
   res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-  const proto = req.headers['x-forwarded-proto'] || 'http';
-  const base = proto + '://' + (req.headers.host || ('127.0.0.1:' + PORT));
+  const base = safeOrigin(req);
   try {
     const effH = ensureBrowserHeaders(spec.h);
     const cacheKey = spec.u + '|' + stableHeaderKey(effH);
@@ -4009,15 +4770,10 @@ async function handleProxy(req, res, token) {
       const sig = combineSignals(30000, ac.signal);
       let up;
       try {
-        up = await fetch(spec.u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: upHdrs, signal: sig.signal });
+        const fUp = await safeFetch(spec.u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: upHdrs, signal: sig.signal });
+        up = fUp.res;
       } finally {
         sig.cleanup();
-      }
-      if (up.url && !isAllowedProxyUrl(up.url)) {
-        try { await up.body?.cancel(); } catch {}
-        res.writeHead(403, { 'Content-Length': 0, 'Access-Control-Allow-Origin': '*' });
-        res.end();
-        return;
       }
       if (!up.ok && up.status !== 206) {
         markPlayCandidateFailed(spec, 'proxy_http_' + up.status, false);
@@ -4036,22 +4792,18 @@ async function handleProxy(req, res, token) {
     let r;
     if (!hasFreshCache && !isPlaylistHint) {
       const sig = combineSignals(30000, ac.signal);
-      let up;
+      let up, upFinalUrl;
       try {
-        up = await fetch(spec.u, { headers: effH, signal: sig.signal });
+        const fUp = await safeFetch(spec.u, { headers: effH, signal: sig.signal });
+        up = fUp.res;
+        upFinalUrl = fUp.finalUrl;
       } finally {
         sig.cleanup();
-      }
-      if (up.url && !isAllowedProxyUrl(up.url)) {
-        try { await up.body?.cancel(); } catch {}
-        res.writeHead(403, { 'Content-Length': 0, 'Access-Control-Allow-Origin': '*' });
-        res.end();
-        return;
       }
       if (!up.ok) throw Object.assign(new Error('upstream ' + up.status), { status: up.status });
       const ct = String(up.headers.get('content-type') || '');
       const cl = parseInt(up.headers.get('content-length') || '0', 10);
-      if ((cl === 0 || cl > BODY_CACHE_MAX_ITEM_BYTES) && !/mpegurl/i.test(ct) && !isLikelyHlsUrl(up.url || spec.u)) {
+      if ((cl === 0 || cl > BODY_CACHE_MAX_ITEM_BYTES) && !/mpegurl/i.test(ct) && !isLikelyHlsUrl(upFinalUrl || spec.u)) {
         const outH = { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes' };
         const hasEnc = Boolean(up.headers.get('content-encoding'));
         for (const hk of ['content-type', 'content-length', 'content-range']) { if (hk === 'content-length' && hasEnc) continue; const hv = up.headers.get(hk); if (hv) outH[hk] = hv; }
@@ -4064,7 +4816,7 @@ async function handleProxy(req, res, token) {
         return;
       }
       const buf = await readResponseBuf(up, BODY_CACHE_MAX_ITEM_BYTES);
-      r = { t: Date.now(), buf, ct: up.headers.get('content-type'), finalUrl: up.url || spec.u };
+      r = { t: Date.now(), buf, ct: up.headers.get('content-type'), finalUrl: upFinalUrl || spec.u };
       if (buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, r);
     } else {
       r = await fetchBody(spec.u, effH, ac.signal);
@@ -4246,7 +4998,9 @@ function resolveUpdaterScript() {
   const custom = (process.env.LANETTIRR_UPDATER || "").trim();
   if (custom && fs.existsSync(custom)) {
     const type = custom.toLowerCase().endsWith(".ps1") ? "ps1" : "sh";
-    return { type, scriptPath: custom, rootDir: path.dirname(custom) };
+    const parent = path.dirname(custom);
+    const rootDir = path.basename(parent).toLowerCase() === "scripts" ? path.dirname(parent) : parent;
+    return { type, scriptPath: custom, rootDir };
   }
   if (process.platform === "win32") {
     const cands = [
@@ -4384,6 +5138,9 @@ function startSelfUpdate(targetVersion) {
   const statusFile = getUpdateStatusFile();
   const curVer = getLocalVersion();
   const cleanTarget = String(targetVersion || "").trim().replace(/^v/i, "");
+  if (cleanTarget && !/^\d+(?:\.\d+){1,3}(?:-[a-z0-9.-]+)?$/i.test(cleanTarget)) {
+    return { ok: false, status: 400, error: "invalid_target_version" };
+  }
   const now = new Date().toISOString();
   const initStatus = {
     running: true,
@@ -4404,7 +5161,16 @@ function startSelfUpdate(targetVersion) {
   if (upd.type === "ps1") {
     const sysPs = path.join(process.env.WINDIR || "C:/Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     cmd = fs.existsSync(sysPs) ? sysPs : "powershell.exe";
-    args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", upd.scriptPath, "-FromUi", "-StatusFile", statusFile, "-Repo", UPDATE_REPO, "-Branch", UPDATE_BRANCH];
+    let runPsPath = upd.scriptPath;
+    let cleanupSelf = false;
+    try {
+      const tmpCopy = path.join(require("os").tmpdir(), "lanettirr-update-" + process.pid + "-" + Date.now() + ".ps1");
+      fs.copyFileSync(upd.scriptPath, tmpCopy);
+      runPsPath = tmpCopy;
+      cleanupSelf = true;
+    } catch {}
+    args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", runPsPath, "-FromUi", "-RootDir", upd.rootDir, "-StatusFile", statusFile, "-Repo", UPDATE_REPO, "-Branch", UPDATE_BRANCH];
+    if (cleanupSelf) args.push("-CleanupSelf");
     if (cleanTarget) args.push("-TargetVersion", cleanTarget);
   } else {
     let runScriptPath = upd.scriptPath;
@@ -4425,17 +5191,76 @@ function startSelfUpdate(targetVersion) {
     const childEnv = Object.assign({}, process.env);
     delete childEnv.PORT;
     delete childEnv.MEGA_PORT;
-    const child = spawn(cmd, args, { cwd: upd.rootDir, env: childEnv, detached: true, stdio: "ignore", windowsHide: true });
-    if (child && Number.isInteger(child.pid) && child.pid > 0) {
-      initStatus.pid = child.pid;
-      try { writeUpdateStatusFile(initStatus); } catch {}
+    if (upd.type === "ps1") {
+      // Windows PowerShell 5.1 exits 0 without executing -File when spawned with Node's detached:true (DETACHED_PROCESS).
+      // Launch via Start-Process -WindowStyle Hidden -PassThru so the updater runs hidden in its own independent process tree.
+      const quoteWinArg = (s) => {
+        const str = String(s);
+        if (str.length > 0 && !/[\s"]/.test(str)) return str;
+        return '"' + str.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
+      };
+      const launcherEnv = Object.assign({}, childEnv, {
+        LANETTIRR_UPD_PS: cmd,
+        LANETTIRR_UPD_CWD: upd.rootDir,
+        LANETTIRR_UPD_ARGLINE: args.map(quoteWinArg).join(" "),
+      });
+      const launcherCmd =
+        "$p = Start-Process -FilePath $env:LANETTIRR_UPD_PS -ArgumentList $env:LANETTIRR_UPD_ARGLINE -WorkingDirectory $env:LANETTIRR_UPD_CWD -WindowStyle Hidden -PassThru;" +
+        " if ($p) { Write-Output $p.Id }";
+      const launcher = spawn(cmd, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", launcherCmd], {
+        cwd: upd.rootDir,
+        env: launcherEnv,
+        detached: false,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
+      let outBuf = "";
+      let errBuf = "";
+      if (launcher.stdout) launcher.stdout.on("data", (d) => { outBuf += String(d); });
+      if (launcher.stderr) launcher.stderr.on("data", (d) => { errBuf += String(d); });
+      launcher.on("error", (err) => {
+        try {
+          writeUpdateStatusFile(Object.assign({}, initStatus, { running: false, stage: "error", error: String(err && err.message ? err.message : err), updatedAt: new Date().toISOString() }));
+        } catch {}
+      });
+      launcher.on("close", (code) => {
+        const spawnedPid = parseInt(outBuf.trim().split(/\r?\n/).pop() || "", 10);
+        if (code === 0 && Number.isInteger(spawnedPid) && spawnedPid > 0) {
+          initStatus.pid = spawnedPid;
+          try {
+            const latest = readUpdateStatus();
+            if (!latest || (latest.stage === "starting" && !latest.pid)) {
+              writeUpdateStatusFile(initStatus);
+            }
+          } catch {}
+        } else if (code !== 0) {
+          try {
+            const latest = readUpdateStatus();
+            if (!latest || latest.stage === "starting") {
+              writeUpdateStatusFile(Object.assign({}, initStatus, { running: false, stage: "error", error: (errBuf.trim() || ("Updater launcher exited with code " + code)), updatedAt: new Date().toISOString() }));
+            }
+          } catch {}
+        }
+      });
+      launcher.unref();
+    } else {
+      const child = spawn(cmd, args, { cwd: upd.rootDir, env: childEnv, detached: true, stdio: "ignore", windowsHide: true });
+      if (child && Number.isInteger(child.pid) && child.pid > 0) {
+        initStatus.pid = child.pid;
+        try {
+          const latest = readUpdateStatus();
+          if (!latest || (latest.stage === "starting" && !latest.pid)) {
+            writeUpdateStatusFile(initStatus);
+          }
+        } catch {}
+      }
+      child.on("error", (err) => {
+        try {
+          writeUpdateStatusFile(Object.assign({}, initStatus, { running: false, stage: "error", error: String(err && err.message ? err.message : err), updatedAt: new Date().toISOString() }));
+        } catch {}
+      });
+      child.unref();
     }
-    child.on("error", (err) => {
-      try {
-        writeUpdateStatusFile(Object.assign({}, initStatus, { running: false, stage: "error", error: String(err && err.message ? err.message : err), updatedAt: new Date().toISOString() }));
-      } catch {}
-    });
-    child.unref();
     return { ok: true, status: 200, started: true, update: initStatus };
   } catch (err) {
     const errObj = Object.assign({}, initStatus, { running: false, stage: "error", error: String(err && err.message ? err.message : err), updatedAt: new Date().toISOString() });
@@ -4671,13 +5496,23 @@ function cs3LinkType(urlStr, isHls) {
 let badgesJsonCache = null;
 const server = http.createServer(async (req, res) => {
  try {
+  const url = req.url.split('?')[0];
+  const isAdminApiPath = url.startsWith('/api/') || url.startsWith('/saved/api/');
   if (req.method === 'OPTIONS') {
+    if (isAdminApiPath) {
+      if (!isSameOriginAdminRequest(req)) {
+        adminJson(res, 403, { ok: false, error: 'Cross-origin request blocked' });
+        return;
+      }
+      const oHdr = req.headers.origin ? { 'Access-Control-Allow-Origin': String(req.headers.origin), 'Vary': 'Origin' } : {};
+      res.writeHead(204, { ...oHdr, 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+      res.end();
+      return;
+    }
     res.writeHead(204, { 'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Methods':'GET,POST,OPTIONS', 'Access-Control-Allow-Headers':'Content-Type' });
     res.end();
     return;
   }
-
-  const url = req.url.split('?')[0];
   if (url === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
     json(res, 200, { ok: true, version: getLocalVersion(), uptimeSec: Math.round(process.uptime()), providersLoaded: Array.isArray(providers) ? providers.length : 0, port: PORT });
     return;
@@ -4704,59 +5539,62 @@ const server = http.createServer(async (req, res) => {
     console.log('REQ ' + new Date().toISOString().slice(11, 19) + ' ' + url.slice(0, 70) + ' range=' + (req.headers.range || '-') + ' ua=' + String(req.headers['user-agent'] || '-').slice(0, 40));
   }
 
-  const proto = req.headers["x-forwarded-proto"] || "http";
-  const origin = proto + "://" + (req.headers.host || ("127.0.0.1:" + PORT));
+  const origin = safeOrigin(req);
+  if (isAdminApiPath && !isSameOriginAdminRequest(req)) {
+    adminJson(res, 403, { ok: false, error: "Cross-origin request blocked" });
+    return;
+  }
   if (url === "/api/save-config" && req.method === "POST") {
     try {
       const parsed = await readJsonBody(req, 65536);
       if (!parsed || typeof parsed !== "object" || typeof parsed.cfg !== "string") {
-        json(res, 400, { ok: false, error: "Missing string cfg" });
+        adminJson(res, 400, { ok: false, error: "Missing string cfg" });
         return;
       }
       const saved = saveConfigStr(parsed.cfg);
       const savedCfg = parseConfig(saved);
       syncDynamicCs3(savedCfg.langs, savedCfg.disabledRepos, { async: true, force: true }).catch(() => {});
-      json(res, 200, { ok: true, cfg: saved, url: origin + "/saved/nuvio-repo/manifest.json", stremioUrl: origin + "/saved/manifest.json", cs3Url: origin + "/saved/cs3/repo.json" });
+      adminJson(res, 200, { ok: true, cfg: saved, url: origin + "/saved/nuvio-repo/manifest.json", stremioUrl: origin + "/saved/manifest.json", cs3Url: origin + "/saved/cs3/repo.json" });
     } catch (e) {
-      json(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
     }
     return;
   }
   if (url === "/api/saved-config") {
-    json(res, 200, { ok: true, cfg: loadSavedConfigStr() });
+    adminJson(res, 200, { ok: true, cfg: loadSavedConfigStr() });
     return;
   }
   if (url === "/api/repo-sources") {
     const q = new URL(req.url, origin).searchParams;
     const sources = await getSourcesForRepo(q.get("lang"), q.get("repo"));
-    json(res, 200, { ok: true, sources });
+    adminJson(res, 200, { ok: true, sources });
     return;
   }
   if (url === "/api/blacklist" && req.method === "GET") {
-    json(res, 200, { ok: true, items: loadBlacklist() });
+    adminJson(res, 200, { ok: true, items: loadBlacklist() });
     return;
   }
   if (url === "/api/blacklist/add" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 65536);
       const items = addBlacklistEntry({ mediaKey: p.mediaKey || "*", mediaLabel: p.mediaLabel || p.mediaKey || "*", provider: p.provider || "", url: p.url || "", reason: "manual" });
-      json(res, 200, { ok: true, items });
+      adminJson(res, 200, { ok: true, items });
     } catch (e) {
-      json(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
     }
     return;
   }
   if (url === "/api/blacklist/remove" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 65536);
-      json(res, 200, { ok: true, items: removeBlacklistEntry(p.id) });
+      adminJson(res, 200, { ok: true, items: removeBlacklistEntry(p.id) });
     } catch (e) {
-      json(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
     }
     return;
   }
   if (url === "/api/blacklist/clear" && req.method === "POST") {
-    json(res, 200, { ok: true, items: clearBlacklist() });
+    adminJson(res, 200, { ok: true, items: clearBlacklist() });
     return;
   }
   if (url === "/api/update/check" && req.method === "GET") {
@@ -4766,11 +5604,11 @@ const server = http.createServer(async (req, res) => {
       force = (f === "1" || f === "true");
     } catch {}
     const info = await checkRemoteUpdate(force);
-    json(res, 200, Object.assign({}, info, { autoUpdate: loadAutoUpdatePref() }));
+    adminJson(res, 200, Object.assign({}, info, { autoUpdate: loadAutoUpdatePref() }));
     return;
   }
   if (url === "/api/update/status" && req.method === "GET") {
-    json(res, 200, Object.assign({ ok: true, canSelfUpdate: Boolean(resolveUpdaterScript()), autoUpdate: loadAutoUpdatePref() }, readUpdateStatus()));
+    adminJson(res, 200, Object.assign({ ok: true, canSelfUpdate: Boolean(resolveUpdaterScript()), autoUpdate: loadAutoUpdatePref() }, readUpdateStatus()));
     return;
   }
   if (url === "/api/update/auto" && req.method === "POST") {
@@ -4781,7 +5619,7 @@ const server = http.createServer(async (req, res) => {
     } catch {}
     const saved = saveAutoUpdatePref(enabled);
     if (saved) { setTimeout(() => { runAutoUpdateCheck("enabled").catch(() => {}); }, 300); }
-    json(res, 200, { ok: true, autoUpdate: saved });
+    adminJson(res, 200, { ok: true, autoUpdate: saved });
     return;
   }
   if (url === "/api/update/start" && req.method === "POST") {
@@ -4791,7 +5629,41 @@ const server = http.createServer(async (req, res) => {
       if (p && typeof p === "object" && typeof p.targetVersion === "string") targetVersion = p.targetVersion;
     } catch {}
     const r = startSelfUpdate(targetVersion);
-    json(res, r.status || 200, r);
+    adminJson(res, r.status || 200, r);
+    return;
+  }
+  const telemetryApiPath = url.startsWith("/saved/api/") ? url.slice(6) : url;
+  if (telemetryApiPath === "/api/telemetry/status" && req.method === "GET") {
+    adminJson(res, 200, Object.assign({ ok: true }, telemetry.getUiState()));
+    return;
+  }
+  if (telemetryApiPath === "/api/telemetry/consent" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 4096);
+      if (!p || typeof p !== "object" || typeof p.consent !== "boolean") {
+        adminJson(res, 400, { ok: false, error: "Boolean consent is required" });
+        return;
+      }
+      const uiState = telemetry.setConsent(p.consent);
+      adminJson(res, 200, Object.assign({ ok: true }, uiState));
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
+    return;
+  }
+  if (telemetryApiPath === "/api/bug-report" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 32768);
+      const r = await telemetry.submitBugReport({
+        reason: p?.reason,
+        description: p?.description,
+        acceptLogs: p?.acceptLogs,
+      });
+      if (r.ok) adminJson(res, 200, { ok: true, reportId: r.reportId });
+      else adminJson(res, r.status || 400, { ok: false, error: r.error || "Bug report failed" });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
     return;
   }
   const playM = url.match(/^\/play\/([a-z0-9_]+)\/(\d+)\/s\.(m3u8|mp4)$/i);
@@ -4847,6 +5719,17 @@ const server = http.createServer(async (req, res) => {
     json(res, 503, { error: "no working candidate" });
     return;
   }
+  const muxM = url.match(/^\/mux\/(mx_[a-z0-9]+)\/([a-z0-9_.-]+)$/i);
+  if (muxM) {
+    await MUXER.handleMuxRequest(req, res, muxM[1], muxM[2]);
+    return;
+  }
+  if (url === "/api/mux/status") {
+    const q = new URL(req.url, origin).searchParams;
+    const id = (q.get("id") || "").trim();
+    adminJson(res, 200, { ok: true, session: id ? MUXER.getMuxSessionStatus(id) : null });
+    return;
+  }
   let cfgRaw = "";
   let routeUrl = url;
   let routePrefix = "";
@@ -4864,14 +5747,17 @@ const server = http.createServer(async (req, res) => {
       acceptLanguage: String(req.headers["accept-language"] || ""),
       uiLang: qUiLang,
       appVersion: getLocalVersion(),
+      telemetryState: telemetry.getUiState(),
     });
     const etag = 'W/"' + crypto.createHash("sha1").update(html).digest("hex") + '"';
     const baseHdrs = {
       "Content-Type": "text/html; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
       "Cache-Control": "no-cache",
       "ETag": etag,
       "Vary": "Accept-Encoding, Accept-Language",
+      "X-Content-Type-Options": "nosniff",
+      "X-Frame-Options": "SAMEORIGIN",
+      "Referrer-Policy": "no-referrer",
     };
     if (req.headers["if-none-match"] === etag) {
       res.writeHead(304, baseHdrs);
@@ -4891,7 +5777,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (routeUrl === "/manifest.json") {
-    await ensureProviders({ needEn: (cfg.langs || ["tr", "en"]).some(c => c !== "tr") });
+      await ensureProviders({ needEn: (cfg.langs || ["en", "tr"]).some(c => c !== "tr") });
     if (!stremioMeta) { json(res, 503, { error:"Loading providers, retry in 30s" }); return; }
     if (cfgRaw) { json(res, 200, manifestForConfig(cfg)); return; }
     json(res, 200, { ...stremioMeta, behaviorHints: { configurable: true, configurationRequired: false } });
@@ -4907,6 +5793,15 @@ const server = http.createServer(async (req, res) => {
     const png = buildCs3IconPng();
     res.writeHead(200, { "Content-Type": "image/png", "Content-Length": png.length, "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400" });
     res.end(req.method === "HEAD" ? undefined : png);
+    return;
+  }
+
+  if (routeUrl === "/brand-icon.jpg" && (req.method === "GET" || req.method === "HEAD")) {
+    const p = path.join(__dirname, "brand-icon.jpg");
+    if (!fs.existsSync(p)) { res.writeHead(404); res.end(); return; }
+    const jpg = fs.readFileSync(p);
+    res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": jpg.length, "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400" });
+    res.end(req.method === "HEAD" ? undefined : jpg);
     return;
   }
 
@@ -4985,11 +5880,14 @@ const server = http.createServer(async (req, res) => {
       const sid = stType === "series" ? (idBase + ":" + se + ":" + ep) : idBase;
       const mediaKey = stType + "|" + sid;
       const list = await getStreamsCached(stType, sid, orderedLangs, effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs);
-      const picked = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey });
+      const enriched = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey });
+      const picked = filterLiveStreams(enriched);
+      sortStreamsForCfg(picked, effCfg);
+      const liveVerified = filterLiveStreams(enriched._allVerified || enriched);
       let planId = null;
       if (effCfg.failover && picked.length) {
         planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
-        const allVer = Array.isArray(picked._allVerified) ? picked._allVerified : picked;
+        const allVer = liveVerified;
         const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
         const slots = picked.map(prim => {
           const pRes = prim._realRes || detectResolution(prim.name) || "720p";
@@ -5056,6 +5954,7 @@ const server = http.createServer(async (req, res) => {
 
   const nrh = routeUrl.match(/^\/nuvio-repo\/hub\/([a-z0-9_]+)$/i);
   if (nrh) {
+    const hubStartMs = Date.now();
     let seqGate = null;
     let slug = nrh[1].toLowerCase();
     await ensureProviders({ needEn: slug !== "tr" });
@@ -5082,23 +5981,128 @@ const server = http.createServer(async (req, res) => {
         }
         return parseConfig(params.toString());
       })();
-      const hubOrder = orderHubLangs(effCfg);
+      const orderedLangs = orderHubLangs(effCfg);
+      const hubOrder = (effCfg.mixOn && effCfg.mixMode === "mixhub")
+        ? (effCfg.mixOnly ? ["mix"] : ["mix", ...orderedLangs])
+        : orderedLangs;
       seqGate = effCfg.hubSeq ? getHubSeqGate(prefix + "|" + stType + "|" + sid, slug) : null;
       if (seqGate) seqGate.seen.add(slug);
       const sendOrdered = async (payload) => {
         if (seqGate) { await waitHubTurn(seqGate, slug, hubOrder); markHubDone(seqGate, slug); }
         json(res, 200, payload);
       };
-      if (!LANG_CATALOG[slug]) { json(res, 200, []); return; }
-      const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs);
       const mediaKey = stType + "|" + sid;
-      const picked = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug, mediaKey });
+      let picked = [];
+      let allVerPool = [];
+
+      if (slug === "mix") {
+        const targetLangs = resolveMixTargetLanguages(effCfg, orderedLangs);
+        if (effCfg.mixScope === "custom" && targetLangs.length === 0) {
+          await sendOrdered([]);
+          return;
+        }
+        await ensureProviders({ needEn: orderedLangs.some(c => c !== "tr") });
+        const hubEntries = await Promise.all(orderedLangs.map(async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, effCfg)]));
+        const hubMap = new Map(hubEntries);
+        let allCands = [];
+        for (const [lc, entry] of hubEntries) {
+          for (const s of filterLiveStreams(entry.allVerified)) {
+            if (!s || !s.url || isTorrentStream(s)) continue;
+            if (!s._hubLang) s._hubLang = lc;
+            allCands.push(s);
+          }
+        }
+        allCands = filterLiveStreams(allCands);
+        allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey);
+        const maxMixCards = Math.min(3, Math.max(1, Number.isInteger(effCfg.mixLim) ? effCfg.mixLim : 1));
+        const topVideos = [];
+        const seenVidProv = new Set();
+        for (const v of allCands) {
+          const vp = cleanProviderForMix(v).toLowerCase();
+          if (seenVidProv.has(vp)) continue;
+          seenVidProv.add(vp);
+          topVideos.push(v);
+          if (topVideos.length >= maxMixCards) break;
+        }
+        const defLang = orderedLangs[0] || targetLangs[0] || "tr";
+        for (const vid of topVideos) {
+          if (vid._isDead === true) continue;
+          const vidCodes = collectAudioLangCodes(vid, vid._hubLang);
+          const vidBases = new Set(vidCodes.map(c => c.slice(0, 2)));
+          const donorGroups = [];
+          for (const lc of targetLangs) {
+            if (vidBases.has(lc.slice(0, 2))) continue;
+            const hEntry = hubMap.get(lc);
+            const donors = pickAudioDonorsForLang(filterLiveStreams(hEntry ? hEntry.allVerified : []), lc, vid.url, effCfg);
+            if (donors.length) {
+              donorGroups.push({ langCode: lc, primary: donors[0], fallbacks: donors.slice(1) });
+            }
+          }
+          if (donorGroups.length > 0) {
+            const vidFbs = filterLiveStreams(allCands).filter(x => x.url !== vid.url);
+            picked.push(buildMergedStreamEntry(vid, donorGroups, defLang, mediaKey, effCfg, vidFbs));
+          } else {
+            picked.push(vid);
+          }
+        }
+        allVerPool = filterLiveStreams(allCands);
+      } else {
+        if (!LANG_CATALOG[slug]) { await sendOrdered([]); return; }
+        const curHub = await getEnrichedHubStreams(stType, sid, slug, effCfg);
+        picked = filterLiveStreams(curHub.picked);
+        allVerPool = filterLiveStreams(curHub.allVerified);
+
+        const shouldInjectHubMix = effCfg.mixOn && effCfg.mixMode === "hub" && orderedLangs.length >= 2
+          && (effCfg.mixScope === "all" || effCfg.mixLangs.includes(slug));
+        if (shouldInjectHubMix) {
+          await ensureProviders({ needEn: orderedLangs.some(c => c !== "tr") });
+          const otherLangs = orderedLangs.filter(c => c !== slug);
+          const otherEntries = await Promise.all(otherLangs.map(async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, effCfg)]));
+          picked = filterLiveStreams(picked);
+          sortStreamsForCfg(picked, effCfg);
+          let allCands = filterLiveStreams(curHub.allVerified);
+          for (const [lc, entry] of otherEntries) {
+            for (const s of filterLiveStreams(entry.allVerified)) {
+              if (!s || !s.url || isTorrentStream(s)) continue;
+              if (!s._hubLang) s._hubLang = lc;
+              allCands.push(s);
+            }
+          }
+          allCands = filterLiveStreams(allCands);
+          allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey);
+          const bestVideo = allCands[0] || null;
+          if (bestVideo && bestVideo._hubLang !== slug) {
+            const vidCodes = collectAudioLangCodes(bestVideo, bestVideo._hubLang);
+            const alreadyHasLang = vidCodes.some(c => c === slug || c.slice(0, 2) === slug.slice(0, 2));
+            if (!alreadyHasLang) {
+              const donors = pickAudioDonorsForLang(filterLiveStreams(curHub.allVerified), slug, bestVideo.url, effCfg);
+              if (donors.length) {
+                const vidFbs = filterLiveStreams(allCands).filter(x => x.url !== bestVideo.url);
+                const mergedCard = buildMergedStreamEntry(
+                  bestVideo,
+                  [{ langCode: slug, primary: donors[0], fallbacks: donors.slice(1) }],
+                  slug,
+                  mediaKey,
+                  effCfg,
+                  vidFbs
+                );
+                picked.unshift(mergedCard);
+              }
+            }
+          }
+        }
+      }
+
+      picked = filterLiveStreams(picked);
+      allVerPool = filterLiveStreams(allVerPool);
       let planId = null;
-      if (effCfg.failover && picked.length) {
+      const hasDirectPlayables = picked.some(x => x && !x._isMergedMux);
+      if (effCfg.failover && hasDirectPlayables) {
         planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
-        const allVer = Array.isArray(picked._allVerified) ? picked._allVerified : picked;
+        const allVer = allVerPool.filter(x => x && !x._isMergedMux);
         const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
         const slots = picked.map(prim => {
+          if (prim._isMergedMux) return [];
           const pRes = prim._realRes || detectResolution(prim.name) || "720p";
           const pRank = RES_RANK[pRes] ?? 3;
           const rest = allVer.filter(x => x.url !== prim.url).slice().sort((a, b) => {
@@ -5116,7 +6120,16 @@ const server = http.createServer(async (req, res) => {
         capMap(playPlans, 200);
       }
       const out = picked.map((s, idx) => {
-          const disp = buildVerifiedStreamDisplay(s, slug.toUpperCase() + " Hub");
+          const disp = buildVerifiedStreamDisplay(s, slug === "mix" ? "Mix Hub" : (slug.toUpperCase() + " Hub"));
+          if (s._isMergedMux) {
+            return {
+              name: zwSortPrefix(idx) + disp.name,
+              title: disp.title,
+              quality: disp.quality,
+              url: origin + "/mux/" + s._muxId + "/master.m3u8",
+              headers: {},
+            };
+          }
           const reqHdrs = s.behaviorHints?.proxyHeaders?.request || {};
           const isHlsPlay = !!s._needsProxy || isLikelyHlsUrl(s.url);
           const finalUrl = planId ? (origin + "/play/" + planId + "/" + idx + (isHlsPlay ? "/s.m3u8" : "/s.mp4")) : (s._needsProxy ? proxyUrl(origin, s.url, reqHdrs, "s.m3u8", slug) : s.url);
@@ -5129,9 +6142,12 @@ const server = http.createServer(async (req, res) => {
           };
         });
       await sendOrdered(out);
+      telemetry.recordHubRequest({ slug, ms: Date.now() - hubStartMs, streamCount: out.length, ok: true });
       console.log("[HUB] " + slug + " " + mediaKey + " streams=" + out.length + " fb=" + (effCfg.failover ? ("1(" + effCfg.failoverSec + "s)") : "0"));
     } catch (e) {
       if (seqGate) markHubDone(seqGate, slug);
+      telemetry.recordHubRequest({ slug, ms: Date.now() - hubStartMs, streamCount: 0, ok: false });
+      telemetry.recordProviderError('hub_error');
       console.error("Nuvio repo hub error:", e.message);
       json(res, 200, []);
     }
@@ -5140,7 +6156,7 @@ const server = http.createServer(async (req, res) => {
 
   const m = routeUrl.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
   if (m) {
-    await ensureProviders({ needEn: (cfg.langs || ["tr", "en"]).some(c => c !== "tr") });
+      await ensureProviders({ needEn: (cfg.langs || ["en", "tr"]).some(c => c !== "tr") });
     if (!providers?.length) { json(res, 200, { streams:[] }); return; }
     try {
       const sid = decodeURIComponent(m[2]);
@@ -5148,11 +6164,14 @@ const server = http.createServer(async (req, res) => {
       if (cfg.mode !== "mega") {
         const mediaKey = m[1] + "|" + sid;
         const orderedLangs = orderHubLangs(cfg);
-        const picked = await enrichAndApplyStreamControls(list, cfg, m[1] === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey });
+        const enriched = await enrichAndApplyStreamControls(list, cfg, m[1] === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey });
+        const picked = filterLiveStreams(enriched);
+        sortStreamsForCfg(picked, cfg);
+        const liveVerified = filterLiveStreams(enriched._allVerified || enriched);
         let planId = null;
         if (cfg.failover && picked.length) {
           planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
-          const allVer = Array.isArray(picked._allVerified) ? picked._allVerified : picked;
+          const allVer = liveVerified;
           const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
           const slots = picked.map(prim => {
             const pRes = prim._realRes || detectResolution(prim.name) || "720p";
@@ -5206,15 +6225,17 @@ const server = http.createServer(async (req, res) => {
         const met = [mbps, msText].filter(Boolean).join(" \u00b7 ");
         const quality = [resName, met].filter(Boolean).join(" \u00b7 ");
         const cleanAudio = cleanAudioLabels(primary.audio, primary.s.name);
-        const provider = primary.s.name.split("\u00b7").pop().trim();
+        const provider = cleanNonMixedDisplayText(String(primary.s.name || "").split("\u00b7").pop().trim());
         const cardTitle = multiLang ? ("Mega \u00b7 " + linfo.label + " \u00b7 " + quality) : ("Mega - " + quality);
         const mSuffix = multiLang ? ("~" + linfo.code + "~" + real) : ("~" + real);
+        const description = cleanNonMixedDisplayText("Ses: " + cleanAudio.join(" / ") + "\nKalite: " + resName + (mbps ? "\nBitrate: " + mbps : "") + (msText ? "\nH\u0131z: " + msText : "") + "\nKaynak: " + provider);
+        const filename = cleanNonMixedDisplayText(["Mega", quality, ...megaTags([primary.s]), ...cleanAudio, provider].join(" \u00b7 "));
         megaCards.push({
-          name: cardTitle,
-          title: cardTitle,
-          description: "Ses: " + cleanAudio.join(" / ") + "\nKalite: " + resName + (mbps ? "\nBitrate: " + mbps : "") + (msText ? "\nH\u0131z: " + msText : "") + "\nKaynak: " + provider,
+          name: cleanNonMixedDisplayText(cardTitle),
+          title: cleanNonMixedDisplayText(cardTitle),
+          description,
           url: origin + prefix + "/m/" + m[1] + "/" + encodeURIComponent(sid) + mSuffix + ".m3u8",
-          behaviorHints: { filename: ["Mega", quality, ...megaTags([primary.s]), ...cleanAudio, provider].join(" \u00b7 ") },
+          behaviorHints: { filename },
         });
       }
       json(res, 200, { streams: megaCards });
@@ -5257,9 +6278,10 @@ const onListen = async () => {
   console.log(`  📡  http://${dispHost}:${PORT} (HUB_URL=${HUB_URL})`);
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   const initCfg = parseConfig(loadSavedConfigStr());
-  await ensureProviders({ needEn: (initCfg.langs || ["tr", "en"]).some(c => c !== "tr") });
+  await ensureProviders({ needEn: (initCfg.langs || ["en", "tr"]).some(c => c !== "tr") });
   syncDynamicCs3(initCfg.langs, initCfg.disabledRepos, { async: true }).catch(() => {});
   startAutoUpdateLoop();
+  telemetry.startScheduler();
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log(`  ✅  Configure UI : http://${dispHost}:${PORT}/configure`);
   console.log(`  ✅  Nuvio Repo   : http://${dispHost}:${PORT}/saved/nuvio-repo/manifest.json`);
@@ -5268,8 +6290,7 @@ const onListen = async () => {
   console.log(`  ✅  CloudStream  : http://${dispHost}:${PORT}/saved/cs3/repo.json`);
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
 };
-if (HOST) server.listen(PORT, HOST, onListen);
-else server.listen(PORT, onListen);
+server.listen(PORT, HOST, onListen);
 
 server.on('error', (e) => {
   if (e.code === 'EADDRINUSE') console.error(`❌  Port ${PORT} in use`);

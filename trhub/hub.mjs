@@ -2,6 +2,8 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import net from 'node:net';
+import dns from 'node:dns';
 import { fileURLToPath } from 'node:url';
 import { runScraper } from '../kraptor-bridge/nuvio-host.mjs';
 import { loadScrapers, cachedText } from '../kraptor-bridge/plugins.mjs';
@@ -174,20 +176,105 @@ function dedupe(items) {
 const SPEED_FILE = 'speed.json';
 const speed = new Map((() => { try { return Object.entries(JSON.parse(fs.readFileSync(SPEED_FILE, 'utf8'))); } catch { return []; } })());
 const speedSave = () => { try { fs.writeFileSync(SPEED_FILE, JSON.stringify(Object.fromEntries(speed))); } catch {} };
+function isPriv4Probe(ip) {
+  const p = String(ip || '').split('.').map((n) => parseInt(n, 10));
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = p;
+  return a === 0 || a === 10 || a === 127
+    || (a === 100 && b >= 64 && b <= 127)
+    || (a === 169 && b === 254)
+    || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 0 && (c === 0 || c === 2))
+    || (a === 192 && b === 168)
+    || (a === 198 && (b === 18 || b === 19))
+    || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113)
+    || a >= 224;
+}
+function isPriv6Probe(raw) {
+  const host = String(raw || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!host) return true;
+  if (host === '::' || host === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
+  if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
+  const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+  if (m4) return isPriv4Probe(m4[1]);
+  const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (m4h) {
+    const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16);
+    return isPriv4Probe([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.'));
+  }
+  return false;
+}
+function isPrivIpProbe(ip) {
+  const v = net.isIP(ip);
+  return v === 4 ? isPriv4Probe(ip) : v === 6 ? isPriv6Probe(ip) : true;
+}
+const probeDnsCache = new Map();
+async function isSafeProbeUrlAsync(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  const p = String(u.pathname || '');
+  const bridgePort = String(process.env.BRIDGE_PORT || '7000');
+  if ((host === '127.0.0.1' || host === 'localhost') && port === bridgePort && /^\/(?:[0-9a-f]{16,}\/)?(?:px(?:\/|$)|tx\/)/.test(p)) return true;
+  if ((host === '127.0.0.1' || host === 'localhost') && port === String(PORT) && p.startsWith('/tl/')) return true;
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  if (net.isIP(host)) return !isPrivIpProbe(host);
+  const now = Date.now();
+  const hit = probeDnsCache.get(host);
+  if (hit && now - hit.t < 60000) return hit.ok;
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIpProbe(a.address));
+    probeDnsCache.set(host, { ok, t: now });
+    while (probeDnsCache.size > 512) probeDnsCache.delete(probeDnsCache.keys().next().value);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+async function safeProbeFetch(rawUrl, init = {}, maxRedirects = 5) {
+  let cur = String(rawUrl || '').trim();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!(await isSafeProbeUrlAsync(cur))) throw new Error('forbidden probe target');
+    const r = await fetch(cur, { ...init, redirect: 'manual' });
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      if (loc) {
+        try { await r.body?.cancel(); } catch {}
+        cur = new URL(loc, cur).href;
+        continue;
+      }
+    }
+    return { res: r, finalUrl: cur };
+  }
+  throw new Error('too many redirects');
+}
 async function probeOne(url) {
   const t0 = Date.now(); const sig = AbortSignal.timeout(15000);
   let u = url.split('#')[0];
   if (/\.m3u8/i.test(url)) {
-    let txt = await (await fetch(u, { signal: sig })).text();
+    const first = await safeProbeFetch(u, { signal: sig });
+    if (!first.res.ok) return null;
+    u = first.finalUrl;
+    let txt = await first.res.text();
     for (let i = 0; i < 3; i++) {
       const lines = txt.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
       if (!lines.length) return null;
       const next = new URL(lines[0], u).href;
-      if (/#EXT-X-STREAM-INF/.test(txt)) { u = next; txt = await (await fetch(u, { signal: sig })).text(); continue; }
+      if (/#EXT-X-STREAM-INF/.test(txt)) {
+        const sub = await safeProbeFetch(next, { signal: sig });
+        if (!sub.res.ok) return null;
+        u = sub.finalUrl;
+        txt = await sub.res.text();
+        continue;
+      }
       u = next; break;
     }
   }
-  const r = await fetch(u, { signal: sig, headers: { range: 'bytes=0-1048575' } });
+  const { res: r } = await safeProbeFetch(u, { signal: sig, headers: { range: 'bytes=0-1048575' } });
   if (!r.ok || !r.body) return null;
   const rd = r.body.getReader(); let n = 0;
   while (n < 600000) { const { done, value } = await rd.read(); if (done) break; n += value.length; }
@@ -216,39 +303,58 @@ function order(items, st) {
 }
 
 const LIST_WAIT = Number(process.env.LIST_WAIT || 22000);
-async function collect(type, id, st, kinds = 'all', maxWait = LIST_WAIT) {
-  if (kinds === 'all') return (await Promise.all([collect(type, id, st, 'cs', maxWait), collect(type, id, st, 'nu', maxWait)])).flat();   // ortak onbellek: liste ve ses taramasi ayni sonucu kullanir
+function getCollectRun(type, id, st, kind) {
   const [imdb, se, ep] = id.split(':');
   const season = +se || 1, episode = +ep || 1;
-  const key = type + '|' + id + '|' + kinds + '|' + JSON.stringify([st.hidden, st.nuvioRepos, st.csRepos]);
+  const key = type + '|' + id + '|' + kind + '|' + JSON.stringify([st.hidden, st.nuvioRepos, st.csRepos]);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.t < TTL) return hit.items;
+  if (hit && Date.now() - hit.t < (hit.ttl || TTL)) return { key, cached: hit.items, run: null, wasInflight: false };
   let run = inflight.get(key);
-  if (run) maxWait = Math.min(maxWait, 3000);   // ikinci istek (yenile): beklemeden eldekini ver
+  const wasInflight = !!run;
   if (!run) {
     const sink = [];
-    run = { sink, done: null };
+    run = { sink, done: null, fin: false };
     run.done = (async () => {
       const m = await metaFor(type, imdb);
-      await Promise.allSettled([kinds !== 'nu' ? csStreams(type, m, season, episode, st, sink) : null, kinds !== 'cs' ? nuvioStreams(type, imdb, m, season, episode, st, sink) : null]);
+      await Promise.allSettled([kind !== 'nu' ? csStreams(type, m, season, episode, st, sink) : null, kind !== 'cs' ? nuvioStreams(type, imdb, m, season, episode, st, sink) : null]);
       const items = sink.map(describe);
-      cache.set(key, { t: Date.now(), items });
+      cache.set(key, { t: Date.now(), ttl: items.length > 0 ? TTL : 15000, items });
       capMap(cache, 80);
       if (TRHUB_SPEED_PROBE) setTimeout(() => probeSpeeds(items).catch(() => {}), 1000);
-    })().catch((e) => log('collect', e.message)).finally(() => inflight.delete(key));
+    })().catch((e) => log('collect', e.message)).finally(() => { run.fin = true; inflight.delete(key); });
     inflight.set(key, run);
   }
-  // Kaynaklar geldikce verilir: ilk sonuc geldikten ~18 sn sonra eldekini don, gerisi arka planda toplanir (yenileyince eklenir)
-  const t0 = Date.now(); let fin = false; run.done.then(() => { fin = true; });
-  // en az MIN_SRC kaynak gelene kadar bekle (en fazla HARD_WAIT); yeterli kaynak varsa maxWait sonunda don
-  const MIN_SRC = Number(process.env.MIN_SRC || 10), HARD = Math.max(maxWait, Number(process.env.HARD_WAIT || 55000));
-  while (!fin) { const el = Date.now() - t0; if (el >= HARD) break; if (el >= maxWait && (run.sink.length >= MIN_SRC || maxWait <= 3000)) break; await new Promise((r) => setTimeout(r, 400)); }
-  const done = cache.get(key);
-  return done ? done.items : run.sink.map(describe);
+  return { key, cached: null, run, wasInflight };
+}
+async function collect(type, id, st, kinds = 'all', maxWait = LIST_WAIT, hardWait = null) {
+  const kindList = kinds === 'all' ? ['cs', 'nu'] : [kinds];
+  const slots = kindList.map((k) => getCollectRun(type, id, st, k));
+  const pending = slots.filter((s) => !s.cached && s.run);
+  if (pending.length) {
+    const t0 = Date.now();
+    const MIN_SRC = Number(process.env.MIN_SRC || 10);
+    const soft = Math.max(1000, Number(maxWait) || LIST_WAIT);
+    const defHard = Math.max(soft, Number(process.env.HARD_WAIT || 55000));
+    const hard = Number.isFinite(Number(hardWait)) && Number(hardWait) > 0 ? Math.max(soft, Math.min(60000, Number(hardWait))) : defHard;
+    const allWereInflight = pending.every((s) => s.wasInflight);
+    while (pending.some((s) => !s.run.fin)) {
+      const el = Date.now() - t0;
+      const totalCount = slots.reduce((n, s) => n + (s.cached ? s.cached.length : s.run.sink.length), 0);
+      if (el >= hard) break;
+      if (allWereInflight && el >= Math.min(soft, 3000) && totalCount > 0) break;
+      if (el >= soft && (totalCount >= MIN_SRC || soft <= 3000)) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  return slots.flatMap((s) => {
+    if (s.cached) return s.cached;
+    const done = cache.get(s.key);
+    return done ? done.items : s.run.sink.map(describe);
+  });
 }
 
-export async function providerItems(type, id, st, kinds = 'all', maxWait = LIST_WAIT) {
-  let items = await collect(type, id, st, kinds, maxWait);
+export async function providerItems(type, id, st, kinds = 'all', maxWait = LIST_WAIT, hardWait = null) {
+  let items = await collect(type, id, st, kinds, maxWait, hardWait);
   if (st.minRes) items = items.filter((i) => !i.res || i.res >= st.minRes);
   if (st.dedupe) items = dedupe(items);
   return order(items, st);
@@ -303,13 +409,15 @@ export async function mxStreams(type, id) {
 }
 
 function prefetchNext(type, id, st) { if (!TRHUB_PREFETCH || type !== 'series') return; const [imdb, se, ep] = id.split(':'); if (!ep) return; const next = imdb + ':' + se + ':' + (Number(ep) + 1); const go = () => collect(type, next, st, 'all', 1).catch(() => {}); setTimeout(go, 5000); }
-export async function streamsFor(type, id, st, group = 'all') {
+export async function streamsFor(type, id, st, group = 'all', waitOpts = null) {
+  const maxWait = waitOpts && Number.isFinite(waitOpts.maxWait) ? waitOpts.maxWait : LIST_WAIT;
+  const hardWait = waitOpts && Number.isFinite(waitOpts.hardWait) ? waitOpts.hardWait : null;
   if (group === 'all' || group === 'cs' || group === 'nu') prefetchNext(type, id, st);
-  if (group === 'tr') { prefetchNext(type, id, st); return (await providerItems(type, id, st)).map(publicStream); }
+  if (group === 'tr') { prefetchNext(type, id, st); return (await providerItems(type, id, st, 'all', maxWait, hardWait)).map(publicStream); }
   if (group === 'mx') return mxStreams(type, id).catch((e) => { log('mx', e.message); return []; });
   if (group === 'tl') return torrentlio(type, id, st);
-  if (group === 'cs' || group === 'nu') return (await providerItems(type, id, st, group)).map(publicStream);
-  const [items, tl] = await Promise.all([providerItems(type, id, st), torrentlio(type, id, st)]);
+  if (group === 'cs' || group === 'nu') return (await providerItems(type, id, st, group, maxWait, hardWait)).map(publicStream);
+  const [items, tl] = await Promise.all([providerItems(type, id, st, 'all', maxWait, hardWait), torrentlio(type, id, st)]);
   return [...order(items, st).map(publicStream), ...tl];
 }
 
@@ -500,6 +608,9 @@ const EN_REPOS = [
   'https://raw.githubusercontent.com/rareanimeaddon-blip/Nuvio-plugins/main/manifest.json',
   'https://raw.githubusercontent.com/KhooLy/nuvio-providers/master/manifest.json',
   'https://raw.githubusercontent.com/flix-dlp/All-in-One-Nuvio/main/manifest.json',
+  'https://raw.githubusercontent.com/Wiojelt/Nuvio-Addons/main/manifest.json',
+  'https://raw.githubusercontent.com/phuanh004/direct-streams-providers/main/manifest.json',
+  'https://raw.githubusercontent.com/davybrieu/vixeo-providers/main/manifest.json',
 ];
 function enRepoManifest() {
   const seen = new Set();
@@ -613,23 +724,53 @@ function getAgg() {
   return aggP;
 }
 
+function isLoopbackHost(h) {
+  const c = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return c === '127.0.0.1' || c === 'localhost' || c === '::1';
+}
+function isSameOriginPost(req) {
+  const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
+  const rawHost = String(req.headers.host || ('127.0.0.1:' + PORT)).trim().toLowerCase();
+  let hu; try { hu = new URL('http://' + rawHost); } catch { return false; }
+  if (isLoopbackHost(HOST) && !isLoopbackHost(hu.hostname)) return false;
+  const rawOrigin = String(req.headers.origin || '').trim();
+  if (!rawOrigin) return true;
+  if (rawOrigin === 'null') return false;
+  let ou; try { ou = new URL(rawOrigin); } catch { return false; }
+  if (ou.protocol !== 'http:' && ou.protocol !== 'https:') return false;
+  if (ou.host.toLowerCase() === rawHost) return true;
+  const oPort = ou.port || (ou.protocol === 'https:' ? '443' : '80');
+  const hPort = hu.port || '80';
+  return isLoopbackHost(ou.hostname) && isLoopbackHost(hu.hostname) && oPort === hPort;
+}
 export function createServer() {
   const srv = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const p = url.pathname;
     if (/^\/(tl|mx)\//.test(p)) { appendLogCapped(path.join(HERE, 'req.log'), new Date().toISOString() + ' ' + req.method + ' ' + p.slice(-60) + ' range=' + (req.headers.range || '-') + ' ua=' + String(req.headers['user-agent'] || '').slice(0, 40) + '\n'); }
     const send = (code, body, h = JSON_H) => { res.writeHead(code, h); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
-    const html = (code, body) => send(code, body, { 'content-type': 'text/html; charset=utf-8' });
+    const html = (code, body) => send(code, body, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' });
+    const parseWaitOpts = (sp) => {
+      const wRaw = Number(sp.get('wait'));
+      const hRaw = Number(sp.get('hard'));
+      const maxWait = Number.isFinite(wRaw) && wRaw > 0 ? Math.max(1000, Math.min(60000, wRaw)) : LIST_WAIT;
+      const hardWait = Number.isFinite(hRaw) && hRaw > 0 ? Math.max(maxWait, Math.min(60000, hRaw)) : null;
+      return { maxWait, hardWait };
+    };
     try {
       const st = loadSettings();
       if (p === '/' || (p === '/configure' && req.method === 'GET')) return html(200, await renderConfigure(st, url.searchParams.get('saved') === '1'));
-      if (p === '/configure' && req.method === 'POST') { await applyForm(new URLSearchParams(await readBody(req))); res.writeHead(303, { location: '/configure?saved=1' }); return res.end(); }
+      if (p === '/configure' && req.method === 'POST') {
+        if (!isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
+        await applyForm(new URLSearchParams(await readBody(req))); res.writeHead(303, { location: '/configure?saved=1' }); return res.end();
+      }
       const mxm = p.match(/^\/mx\/([A-Za-z0-9_-]+)\/(movie|series)\/([^/]+)\/([\w.]+)$/);
       if (mxm) return await serveTl(req, res, st, [null, 'mx' + mxm[1], 'a', mxm[2], mxm[3], mxm[4]], url);
       const gm = p.match(/^\/g\/(tl|cs|nu|mx|tr)(\/.*)$/);
       if (gm && gm[2] === '/manifest.json') return send(200, manifest(st, gm[1]));
       const gs = gm && gm[2].match(/^\/stream\/(movie|series)\/(.+)\.json$/);
-      if (gs) return send(200, { streams: await streamsFor(gs[1], decodeURIComponent(gs[2]), st, gm[1]) });
+      if (gs) return send(200, { streams: await streamsFor(gs[1], decodeURIComponent(gs[2]), st, gm[1], parseWaitOpts(url.searchParams)) });
       if (p === '/manifest.json') return send(200, manifest(st));
       if (p === '/nuvio-repo/manifest.json') return send(200, await nuvioRepoManifest(st));
       if (p === '/en-repo/manifest.json') return send(200, enRepoManifest());
@@ -646,9 +787,15 @@ export function createServer() {
       m = p.match(/^\/dubs\/(movie|series)\/(.+)\.json$/);
       if (m) { const a = await getAgg(); try { return send(200, { dubs: await a.dubsFor(m[1], decodeURIComponent(m[2])) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
       m = p.match(/^\/sync\/(movie|series)\/(.+)\.json$/);
-      if (m) { const a = await getAgg(); return send(200, await a.measureDelay(m[1], decodeURIComponent(m[2]), Number(url.searchParams.get('i')), url.searchParams.get('src'))); }
+      if (m) {
+        const srcParam = url.searchParams.get('src');
+        const { isSafeSyncSource } = await import('../unified/audiosync.mjs');
+        if (srcParam && !isSafeSyncSource(srcParam)) return send(403, { ok: false, error: 'forbidden source' });
+        const a = await getAgg();
+        return send(200, await a.measureDelay(m[1], decodeURIComponent(m[2]), Number(url.searchParams.get('i')), srcParam));
+      }
       m = p.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
-      if (m) return send(200, { streams: await streamsFor(m[1], decodeURIComponent(m[2]), st) });
+      if (m) return send(200, { streams: await streamsFor(m[1], decodeURIComponent(m[2]), st, 'all', parseWaitOpts(url.searchParams)) });
       send(404, { error: 'not found' });
     } catch (e) { log('error', e.message); send(500, { error: e.message }); }
   });

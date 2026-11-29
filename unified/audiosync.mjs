@@ -5,7 +5,29 @@
 // A result is accepted only when several measurements agree.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
+
+const ALLOWED_SYNC_LOCAL_PORTS = new Set([String(process.env.BRIDGE_PORT || 7000), String(process.env.HUB_PORT || 7100), String(process.env.EGRESS_PORT || 7301), String(process.env.MEGA_PORT || 17410)]);
+export function isSafeSyncSource(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.startsWith('-')) return false;
+  let u; try { u = new URL(s); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return false;
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  if (host === '127.0.0.1' && ALLOWED_SYNC_LOCAL_PORTS.has(port)) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  const v = net.isIP(host);
+  if (v === 4) {
+    const p = host.split('.').map(Number);
+    if (p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224) return false;
+  } else if (v === 6) {
+    if (host === '::' || host === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(host) || /^::ffff:/i.test(host)) return false;
+  }
+  return true;
+}
 
 function resolveBin(name) {
   const la = process.env.LOCALAPPDATA;
@@ -58,11 +80,12 @@ function runFfmpeg(args, timeoutMs) {
 
 // Try several (seek position, stream map) combinations until one yields data.
 async function decodeWithFallbacks(src, startSec, durSec, outArgs, maps, minBytes, timeoutMs) {
+  if (!isSafeSyncSource(src)) throw new Error('forbidden sync source');
   let lastErr = 'no data';
   for (const seekAfter of [false, true]) {
     for (const map of maps) {
       const seek = ['-ss', String(startSec), '-t', String(durSec)];
-      const input = seekAfter ? ['-i', src, ...seek] : [...seek, '-i', src];
+      const input = seekAfter ? ['-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-i', src, ...seek] : [...seek, '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-i', src];
       try {
         const buf = await runFfmpeg([...input, '-map', map, ...outArgs, '-'], timeoutMs);
         if (buf.length >= minBytes) return buf;

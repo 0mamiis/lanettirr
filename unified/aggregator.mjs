@@ -288,15 +288,36 @@ function readBody(req) {
   });
 }
 
+function isLoopbackHost(h) {
+  const c = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return c === '127.0.0.1' || c === 'localhost' || c === '::1';
+}
+function isSameOriginPost(req) {
+  const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
+  const rawHost = String(req.headers.host || ('127.0.0.1:' + PORT)).trim().toLowerCase();
+  let hu; try { hu = new URL('http://' + rawHost); } catch { return false; }
+  if (isLoopbackHost(HOST) && !isLoopbackHost(hu.hostname)) return false;
+  const rawOrigin = String(req.headers.origin || '').trim();
+  if (!rawOrigin) return true;
+  if (rawOrigin === 'null') return false;
+  let ou; try { ou = new URL(rawOrigin); } catch { return false; }
+  if (ou.protocol !== 'http:' && ou.protocol !== 'https:') return false;
+  if (ou.host.toLowerCase() === rawHost) return true;
+  const oPort = ou.port || (ou.protocol === 'https:' ? '443' : '80');
+  const hPort = hu.port || '80';
+  return isLoopbackHost(ou.hostname) && isLoopbackHost(hu.hostname) && oPort === hPort;
+}
 export function createServer() {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     const p = url.pathname;
     const send = (code, body, h = JSON_H) => { res.writeHead(code, h); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
-    const html = (code, body) => send(code, body, { 'content-type': 'text/html; charset=utf-8' });
+    const html = (code, body) => send(code, body, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' });
     try {
       if (p === '/' || (p === '/configure' && req.method === 'GET')) return html(200, renderConfigure(loadSettings(), url.searchParams.get('saved') === '1'));
       if (p === '/configure' && req.method === 'POST') {
+        if (!isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
         const form = new URLSearchParams(await readBody(req));
         const s = normalize({ dub: form.get('dub'), res: form.get('res'), strict: form.has('strict'), all: form.has('all') });
         saveSettings(s);
@@ -316,7 +337,12 @@ export function createServer() {
       let m = p.match(/^\/dubs\/(movie|series)\/(.+)\.json$/);
       if (m) { try { return send(200, { dubs: await dubsFor(m[1], decodeId(m[2])) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
       m = p.match(/^\/sync\/(movie|series)\/(.+)\.json$/);
-      if (m) return send(200, await measureDelay(m[1], decodeId(m[2]), Number(url.searchParams.get('i')), url.searchParams.get('src')));
+      if (m) {
+        const srcParam = url.searchParams.get('src');
+        const { isSafeSyncSource } = await import('./audiosync.mjs');
+        if (srcParam && !isSafeSyncSource(srcParam)) return send(403, { ok: false, error: 'forbidden source' });
+        return send(200, await measureDelay(m[1], decodeId(m[2]), Number(url.searchParams.get('i')), srcParam));
+      }
       m = p.match(/^\/c\/([^/]+)\/manifest\.json$/);
       if (m) return send(200, manifestFor(decodeConfig(m[1]), 'local.unified.' + m[1].slice(0, 16)));
       m = p.match(/^\/(?:c\/([^/]+)\/)?stream\/(movie|series)\/(.+)\.json$/);

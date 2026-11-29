@@ -3,6 +3,7 @@
 //  - EGRESS_UPSTREAMS set    -> chooser: sends traffic through the first reachable upstream, falls back to direct
 import http from 'node:http';
 import net from 'node:net';
+import dns from 'node:dns';
 
 const HOST = process.env.EGRESS_HOST || '127.0.0.1';
 const PORT = Number(process.env.EGRESS_PORT || 7301);
@@ -35,22 +36,93 @@ const PX_MAX_ITEM_BYTES = Math.min(12 * 1024 * 1024, Math.floor(PX_MAX_BYTES / 2
 const PX_TTL_MS = Math.max(15000, Number(process.env.EGRESS_CACHE_TTL_MS || 90000));
 const PX_PREFETCH = Math.max(0, Math.min(3, Number(process.env.EGRESS_PREFETCH ?? 2)));
 const pxCache = new Map(); let pxBytes = 0;
+function isPriv4(ip) {
+  const p = String(ip || '').split('.').map(Number);
+  if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = p;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
+  return false;
+}
+function isPriv6(rawHost) {
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!host) return true;
+  if (host === '::' || host === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
+  if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
+  const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+  if (m4) return isPriv4(m4[1]);
+  const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+  if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return isPriv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.')); }
+  return false;
+}
+function isPrivIp(ip) {
+  const v = net.isIP(ip);
+  if (v === 4) return isPriv4(ip);
+  if (v === 6) return isPriv6(ip);
+  return true;
+}
+function isSafeHost(rawHost) {
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  const ver = net.isIP(host);
+  if (ver === 4) return !isPriv4(host);
+  if (ver === 6) return !isPriv6(host);
+  return true;
+}
 function isSafeTargetUrl(raw) {
   let u; try { u = new URL(String(raw || '')); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
-  const isPriv4 = (ip) => { const p = ip.split('.').map(Number); return p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168); };
-  const ver = net.isIP(host);
-  if (ver === 4) return !isPriv4(host);
-  if (ver === 6) {
-    if (host === '::' || host === '::1' || /^(fe[89ab]|fc|fd)/i.test(host)) return false;
-    const m4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-    if (m4) return !isPriv4(m4[1]);
-    const m4h = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-    if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return !isPriv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.')); }
+  return isSafeHost(u.hostname);
+}
+const dnsSafeCache = new Map();
+async function isSafeHostAsync(rawHost) {
+  if (!isSafeHost(rawHost)) return false;
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (net.isIP(host)) return !isPrivIp(host);
+  const now = Date.now();
+  const hit = dnsSafeCache.get(host);
+  if (hit && now - hit.t < 60000) return hit.ok;
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIp(a.address));
+    dnsSafeCache.set(host, { ok, t: now });
+    while (dnsSafeCache.size > 512) dnsSafeCache.delete(dnsSafeCache.keys().next().value);
+    return ok;
+  } catch {
+    return false;
   }
-  return true;
+}
+async function isSafeTargetUrlAsync(raw) {
+  if (!isSafeTargetUrl(raw)) return false;
+  let u; try { u = new URL(String(raw || '')); } catch { return false; }
+  return isSafeHostAsync(u.hostname);
+}
+async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
+  let cur = String(rawUrl || '').trim();
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!(await isSafeTargetUrlAsync(cur))) throw Object.assign(new Error('forbidden target'), { status: 403 });
+    const r = await fetch(cur, { ...init, redirect: 'manual' });
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      if (loc) {
+        try { await r.body?.cancel(); } catch {}
+        let nxt;
+        try { nxt = new URL(loc, cur).href; } catch { throw Object.assign(new Error('forbidden redirect'), { status: 403 }); }
+        cur = nxt;
+        continue;
+      }
+    }
+    return r;
+  }
+  throw Object.assign(new Error('too many redirects'), { status: 502 });
 }
 const pxEvict = () => {
   const now = Date.now();
@@ -61,7 +133,14 @@ const pxEvict = () => {
 };
 setInterval(pxEvict, 60000).unref();
 const pxKey = (q) => JSON.stringify([q.get('u'), q.get('r') || '', q.get('o') || '']);
-function pxHeaders(q) { const h = { 'user-agent': PX_UA, accept: '*/*' }; if (q.get('r')) h.referer = q.get('r'); if (q.get('o')) h.origin = q.get('o'); return h; }
+function pxHeaders(q) {
+  const h = { 'user-agent': PX_UA, accept: '*/*' };
+  const r = String(q.get('r') || '').replace(/[\r\n\0]+/g, '').trim();
+  const o = String(q.get('o') || '').replace(/[\r\n\0]+/g, '').trim();
+  if (r) h.referer = r;
+  if (o) h.origin = o;
+  return h;
+}
 function pxFull(q) {
   const k = pxKey(q); const e0 = pxCache.get(k);
   if (e0 && Date.now() - e0.t < PX_TTL_MS) return e0.p;
@@ -69,9 +148,13 @@ function pxFull(q) {
   const e = { t: Date.now(), n: 0 };
   e.p = (async () => {
     const u = q.get('u');
-    if (!isSafeTargetUrl(u)) return { status: 403, ct: 'text/plain', buf: Buffer.alloc(0) };
-    const r = await fetch(u, { headers: pxHeaders(q), redirect: 'follow', signal: AbortSignal.timeout(60000) });
-    if (r.url && !isSafeTargetUrl(r.url)) { try { await r.body?.cancel(); } catch {} return { status: 403, ct: 'text/plain', buf: Buffer.alloc(0) }; }
+    let r;
+    try {
+      r = await safeFetch(u, { headers: pxHeaders(q), signal: AbortSignal.timeout(60000) });
+    } catch (err) {
+      if (err && err.status === 403) return { status: 403, ct: 'text/plain', buf: Buffer.alloc(0) };
+      throw err;
+    }
     const cl = parseInt(r.headers.get('content-length') || '0', 10);
     if (cl > PX_MAX_ITEM_BYTES) { try { await r.body?.cancel(); } catch {} return { tooLarge: true }; }
     if (!r.body) return { status: r.status, ct: r.headers.get('content-type'), buf: Buffer.alloc(0) };
@@ -96,7 +179,7 @@ async function localPx(req, res) {
     const q = new URL(req.url, 'http://x').searchParams;
     const u = q.get('u');
     if (!u || !/^https?:\/\//.test(u)) { res.writeHead(400, cors); return res.end(); }
-    if (!isSafeTargetUrl(u)) { res.writeHead(403, cors); return res.end(); }
+    if (!(await isSafeTargetUrlAsync(u))) { res.writeHead(403, cors); return res.end(); }
     if (PX_PREFETCH > 0 && q.get('nx')) { try { for (const qs of JSON.parse(q.get('nx')).slice(0, PX_PREFETCH)) pxFull(new URLSearchParams(qs)).catch(() => {}); } catch {} }
     const rg = req.headers.range;
     const isSegHint = /^\/px\/s\.ts\b/i.test(req.url) || Boolean(q.get('nx')) || /\.(ts|m4s|aac|key)(\?|$)/i.test(u);
@@ -113,8 +196,13 @@ async function localPx(req, res) {
     if (req.headers.range) h.range = req.headers.range;
     const ac = new AbortController();
     res.on('close', () => ac.abort());
-    const r = await fetch(u, { headers: h, redirect: 'follow', signal: ac.signal });
-    if (r.url && !isSafeTargetUrl(r.url)) { try { await r.body?.cancel(); } catch {} res.writeHead(403, cors); return res.end(); }
+    let r;
+    try {
+      r = await safeFetch(u, { headers: h, signal: ac.signal });
+    } catch (err) {
+      if (err && err.status === 403) { res.writeHead(403, cors); return res.end(); }
+      throw err;
+    }
     const out = { ...cors, 'content-type': r.headers.get('content-type') || 'video/mp2t', 'cache-control': 'no-store' };
     for (const k of ['content-length', 'content-range', 'accept-ranges']) { const v = r.headers.get(k); if (v) out[k] = v; }
     if (r.headers.get('content-encoding')) delete out['content-length'];
@@ -140,6 +228,7 @@ const server = http.createServer(async (req, res) => {
   if (req.url.startsWith('/px')) return localPx(req, res);
   let target;
   try { target = new URL(req.url); } catch { res.writeHead(400); return res.end('absolute URI required'); }
+  if (!(await isSafeTargetUrlAsync(target.href))) { res.writeHead(403); return res.end('forbidden target'); }
   const up = await pick();
   const headers = { ...req.headers };
   delete headers['proxy-connection'];
@@ -154,10 +243,20 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.on('connect', async (req, cs, head) => {
+  const authority = String(req.url || '').trim();
+  if (!/^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+):\d{1,5}$/i.test(authority)) {
+    try { cs.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
+    return;
+  }
+  const i = authority.lastIndexOf(':');
+  const h = authority.slice(0, i); const p = Number(authority.slice(i + 1));
+  if (!Number.isInteger(p) || p < 1 || p > 65535 || !(await isSafeHostAsync(h))) {
+    try { cs.end('HTTP/1.1 403 Forbidden\r\n\r\n'); } catch {}
+    return;
+  }
   const up = await pick();
-  const i = req.url.lastIndexOf(':');
-  const h = req.url.slice(0, i); const p = Number(req.url.slice(i + 1)) || 443;
-  const t = up ? net.connect(up.port, up.host) : net.connect(p, h);
+  const cleanHost = h.replace(/^\[|\]$/g, '');
+  const t = up ? net.connect(up.port, up.host) : net.connect(p, cleanHost);
   t.setTimeout(60000, () => t.destroy());
   cs.setTimeout(60000, () => cs.destroy());
   const fail = (m) => { try { cs.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch {} t.destroy(); log('connect fail', req.url, m || ''); };
@@ -168,7 +267,7 @@ server.on('connect', async (req, cs, head) => {
     t.once('connect', () => { cs.write('HTTP/1.1 200 Connection Established\r\n\r\n'); pipeUp(); });
   } else {
     t.once('connect', () => {
-      t.write('CONNECT ' + req.url + ' HTTP/1.1\r\nHost: ' + req.url + '\r\n\r\n');
+      t.write('CONNECT ' + authority + ' HTTP/1.1\r\nHost: ' + authority + '\r\n\r\n');
       let buf = Buffer.alloc(0);
       const onData = (d) => {
         buf = Buffer.concat([buf, d]);

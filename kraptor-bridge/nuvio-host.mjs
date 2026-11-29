@@ -13,11 +13,17 @@ const MAX_BODY = 6 * 1024 * 1024;
 
 function privateIp(ip) {
 	if (net.isIPv4(ip)) {
-		const [a, b] = ip.split(".").map(Number);
-		return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+		const [a, b, c] = ip.split(".").map(Number);
+		return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
 	}
-	const s = ip.toLowerCase();
-	return s === "::1" || s === "::" || s.startsWith("fe80") || s.startsWith("fc") || s.startsWith("fd") || s.startsWith("::ffff:127.") || s.startsWith("::ffff:10.") || s.startsWith("::ffff:192.168.");
+	const s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
+	if (!s || s === "::1" || s === "::" || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(s) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(s)) return true;
+	if (/^(fe[89ab]|fc|fd|ff)/i.test(s)) return true;
+	const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(s);
+	if (m4) return privateIp(m4[1]);
+	const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(s);
+	if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return privateIp([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join(".")); }
+	return false;
 }
 async function assertPublic(host) {
 	if (net.isIP(host)) { if (privateIp(host)) throw new Error("blocked private address"); return; }
@@ -27,6 +33,7 @@ async function assertPublic(host) {
 
 async function nodeFetch(p, ua) {
 	let url = new URL(String(p.url));
+	if (!/^https?:$/.test(url.protocol)) throw new Error("unsupported scheme");
 	const method = (p.method || "GET").toUpperCase();
 	const headers = {};
 	for (const [k, v] of Object.entries(p.headers || {})) { if (!/^(host|content-length|connection)$/i.test(k)) headers[k] = String(v); }
@@ -65,35 +72,57 @@ export async function hostFetch(p, ua) {
 	return curlFetch(p, ua);
 }
 async function curlFetch(p, ua) {
-	const url = new URL(String(p.url));
-	if (!/^https?:$/.test(url.protocol)) throw new Error("unsupported scheme");
-	await assertPublic(url.hostname);
-	const id = process.pid + "-" + Date.now() + "-" + ++counter;
-	const hdr = path.join(os.tmpdir(), "nvh-" + id + ".hdr"), out = path.join(os.tmpdir(), "nvh-" + id + ".bin");
-	const args = ["-s", "-L", "--max-redirs", "8", "-m", "30", "--compressed", "-X", (p.method || "GET").toUpperCase(), "-D", hdr, "-o", out, "--max-filesize", String(MAX_BODY), "-w", "%{http_code}|%{url_effective}"];
-	let hasUA = false;
-	for (const [k, v] of Object.entries(p.headers || {})) { if (/^user-agent$/i.test(k)) hasUA = true; if (/^(host|content-length)$/i.test(k)) continue; args.push("-H", k + ": " + v); }
-	if (!hasUA) args.push("-A", ua);
-	let input = null;
-	if (p.bodyKind === "text" && p.body) { args.push("--data-binary", "@-"); input = Buffer.from(String(p.body), "utf8"); }
-	else if (p.bodyKind === "base64" && p.bodyBase64) { args.push("--data-binary", "@-"); input = Buffer.from(String(p.bodyBase64), "base64"); }
-	args.push(url.toString());
-	const wout = await new Promise((resolve, reject) => {
-		const cp = execFile(process.platform === "win32" ? "curl.exe" : "curl", args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => (stdout ? resolve(stdout) : reject(err || new Error("curl failed"))));
-		if (input) { cp.stdin.write(input); } cp.stdin.end();
-	});
-	const m = String(wout).match(/^(\d+)\|([\s\S]*)$/);
-	const status = m ? Number(m[1]) : 0;
-	let body = Buffer.alloc(0), headersText = "";
-	try { body = fs.readFileSync(out); } catch {}
-	try { headersText = fs.readFileSync(hdr, "utf8"); } catch {}
-	try { fs.unlinkSync(out); } catch {}
-	try { fs.unlinkSync(hdr); } catch {}
-	const blocks = headersText.split(/\r?\n\r?\n/).filter((b) => /^HTTP\//.test(b.trim()));
-	const last = blocks[blocks.length - 1] || "";
-	const headers = {};
-	for (const line of last.split(/\r?\n/).slice(1)) { const i = line.indexOf(":"); if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim(); }
-	return { returnValue: true, ok: status >= 200 && status < 300, status, statusText: "", url: m ? m[2] : url.toString(), headers, body: body.toString("utf8"), bodyBase64: body.toString("base64") };
+	let curUrl = new URL(String(p.url));
+	let curMethod = String(p.method || "GET").toUpperCase();
+	if (!/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(curMethod)) curMethod = "GET";
+	let curInput = null;
+	if (p.bodyKind === "text" && p.body) curInput = Buffer.from(String(p.body), "utf8");
+	else if (p.bodyKind === "base64" && p.bodyBase64) curInput = Buffer.from(String(p.bodyBase64), "base64");
+	for (let hop = 0; hop < 8; hop++) {
+		if (!/^https?:$/.test(curUrl.protocol)) throw new Error("unsupported scheme");
+		await assertPublic(curUrl.hostname);
+		const id = process.pid + "-" + Date.now() + "-" + ++counter;
+		const hdr = path.join(os.tmpdir(), "nvh-" + id + ".hdr"), out = path.join(os.tmpdir(), "nvh-" + id + ".bin");
+		const args = ["-s", "-m", "30", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-X", curMethod, "-D", hdr, "-o", out, "--max-filesize", String(MAX_BODY), "-w", "%{http_code}|%{redirect_url}"];
+		let hasUA = false;
+		for (const [k, v] of Object.entries(p.headers || {})) {
+			const ck = String(k || "").trim();
+			if (!/^[!#$%&'*+\-.^_\x60|~0-9a-z]+$/i.test(ck)) continue;
+			if (/^user-agent$/i.test(ck)) hasUA = true;
+			if (/^(host|content-length|connection|transfer-encoding)$/i.test(ck)) continue;
+			args.push("-H", ck + ": " + String(v ?? "").replace(/[\r\n\0]+/g, " ").trim());
+		}
+		if (!hasUA) args.push("-A", String(ua || DEFAULT_UA).replace(/[\r\n\0]+/g, " "));
+		if (curInput) args.push("--data-binary", "@-");
+		args.push("--", curUrl.toString());
+		let wout = "", body = Buffer.alloc(0), headersText = "";
+		try {
+			wout = await new Promise((resolve, reject) => {
+				const cp = execFile(process.platform === "win32" ? "curl.exe" : "curl", args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => (stdout ? resolve(stdout) : reject(err || new Error("curl failed"))));
+				if (curInput) { cp.stdin.write(curInput); } cp.stdin.end();
+			});
+			try { body = fs.readFileSync(out); } catch {}
+			try { headersText = fs.readFileSync(hdr, "utf8"); } catch {}
+		} finally {
+			try { fs.unlinkSync(out); } catch {}
+			try { fs.unlinkSync(hdr); } catch {}
+		}
+		const m = String(wout).match(/^(\d+)\|([\s\S]*)$/);
+		const status = m ? Number(m[1]) : 0;
+		const redir = m ? m[2].trim() : "";
+		if (status >= 300 && status < 400 && redir) {
+			curUrl = new URL(redir, curUrl);
+			if (!/^https?:$/.test(curUrl.protocol)) throw new Error("bad redirect");
+			if (status === 303 || ((status === 301 || status === 302) && curMethod === "POST")) { curMethod = "GET"; curInput = null; }
+			continue;
+		}
+		const blocks = headersText.split(/\r?\n\r?\n/).filter((b) => /^HTTP\//.test(b.trim()));
+		const last = blocks[blocks.length - 1] || "";
+		const headers = {};
+		for (const line of last.split(/\r?\n/).slice(1)) { const i = line.indexOf(":"); if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim(); }
+		return { returnValue: true, ok: status >= 200 && status < 300, status, statusText: "", url: curUrl.toString(), headers, body: body.toString("utf8"), bodyBase64: body.toString("base64") };
+	}
+	throw new Error("too many redirects");
 }
 
 const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";

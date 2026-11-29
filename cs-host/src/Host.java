@@ -22,7 +22,7 @@ public class Host {
   static final Path CACHE = Paths.get(env("BB_CACHE", "cache"));
   static final long SYNC_MS = Long.parseLong(env("BB_SYNC_MIN", "30")) * 60_000L;
   static final ExecutorService POOL = boundedPool(envInt("BB_THREADS", 12), "bb-worker", true);
-  static final HttpClient HTTP = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.ALWAYS).connectTimeout(Duration.ofSeconds(15)).build();
+  static final HttpClient HTTP = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(15)).build();
   static final ObjectMapper MAPPER = new ObjectMapper();
   static final Map<String, Entry> REG = new ConcurrentHashMap<>();   // plugin internalName -> entry
   static final Object LOAD_LOCK = new Object();
@@ -267,7 +267,11 @@ public class Host {
   }
 
   static void loadPlugin(JsonNode p, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs) throws Exception {
-    Path cs3 = CACHE.resolve(key + ".cs3"), jar = CACHE.resolve(key + ".jar");
+    String safeKey = key.replace("..", "_").replaceAll("^\\.+", "");
+    if (safeKey.isEmpty()) safeKey = "plugin";
+    Path cacheRoot = CACHE.toAbsolutePath().normalize();
+    Path cs3 = cacheRoot.resolve(safeKey + ".cs3").normalize(), jar = cacheRoot.resolve(safeKey + ".jar").normalize();
+    if (!cs3.startsWith(cacheRoot) || !jar.startsWith(cacheRoot)) throw new IOException("unsafe plugin cache key");
     if (!Files.exists(jar)) {
       byte[] data = getBytes(url);
       String want = hash.replace("sha256-", "").toLowerCase();
@@ -320,9 +324,21 @@ public class Host {
 
   static String get(String url) throws Exception { return new String(getBytes(url), StandardCharsets.UTF_8); }
   static byte[] getBytes(String url) throws Exception {
-    HttpResponse<byte[]> r = HTTP.send(HttpRequest.newBuilder(URI.create(url)).header("User-Agent", "bb-host").timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofByteArray());
-    if (r.statusCode() != 200) throw new IOException("HTTP " + r.statusCode() + " " + url);
-    return r.body();
+    String cur = url;
+    for (int hop = 0; hop <= 5; hop++) {
+      if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden URL: " + cur);
+      HttpResponse<byte[]> r = HTTP.send(HttpRequest.newBuilder(URI.create(cur)).header("User-Agent", "bb-host").timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofByteArray());
+      int sc = r.statusCode();
+      if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
+        String loc = r.headers().firstValue("location").orElse("");
+        if (loc.isBlank()) throw new IOException("empty redirect from " + cur);
+        cur = URI.create(cur).resolve(loc).toString();
+        continue;
+      }
+      if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
+      return r.body();
+    }
+    throw new IOException("too many redirects: " + url);
   }
   static String hex(byte[] b) { StringBuilder s = new StringBuilder(); for (byte x : b) s.append(String.format("%02x", x)); return s.toString(); }
 
@@ -428,6 +444,55 @@ public class Host {
     catch (ExecutionException x) { if (e != null) e.fail.incrementAndGet(); Throwable c2 = x.getCause(); throw new RuntimeException(c2 == null ? x : c2); }
   }
 
+  static boolean isSafePublicRepoUrl(String raw) {
+    try {
+      URI u = URI.create(raw);
+      String sch = u.getScheme();
+      if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) return false;
+      String host = u.getHost();
+      if (host == null || host.isBlank()) return false;
+      String lh = host.toLowerCase(Locale.ROOT);
+      if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) return false;
+      for (InetAddress ia : InetAddress.getAllByName(host)) {
+        if (ia.isAnyLocalAddress() || ia.isLoopbackAddress() || ia.isLinkLocalAddress() || ia.isSiteLocalAddress() || ia.isMulticastAddress()) return false;
+        byte[] b = ia.getAddress();
+        if (b.length == 4) {
+          int a = b[0] & 0xFF, b1 = b[1] & 0xFF, c = b[2] & 0xFF;
+          if (a == 0 || a == 10 || a == 127
+              || (a == 100 && b1 >= 64 && b1 <= 127)
+              || (a == 169 && b1 == 254)
+              || (a == 172 && b1 >= 16 && b1 <= 31)
+              || (a == 192 && b1 == 0 && (c == 0 || c == 2))
+              || (a == 192 && b1 == 168)
+              || (a == 198 && (b1 == 18 || b1 == 19))
+              || (a == 198 && b1 == 51 && c == 100)
+              || (a == 203 && b1 == 0 && c == 113)
+              || a >= 224) return false;
+        } else if (b.length == 16) {
+          int f0 = b[0] & 0xFF;
+          if ((f0 & 0xFE) == 0xFC) return false; // IPv6 Unique Local fc00::/7
+        }
+      }
+      return true;
+    } catch (Throwable t) { return false; }
+  }
+  static boolean isBrowserCrossOrigin(HttpExchange ex) {
+    String host = ex.getRequestHeaders().getFirst("Host");
+    if (host != null && !host.isBlank()) {
+      String h = host.trim().toLowerCase(Locale.ROOT);
+      if (h.startsWith("[")) {
+        if (!h.startsWith("[::1]")) return true;
+      } else {
+        int col = h.indexOf(':');
+        String hn = col >= 0 ? h.substring(0, col) : h;
+        if (!hn.equals("127.0.0.1") && !hn.equals("localhost")) return true;
+      }
+    }
+    String sfs = ex.getRequestHeaders().getFirst("Sec-Fetch-Site");
+    if (sfs != null && !sfs.isBlank() && !sfs.equalsIgnoreCase("same-origin") && !sfs.equalsIgnoreCase("none")) return true;
+    String orig = ex.getRequestHeaders().getFirst("Origin");
+    return orig != null && !orig.isBlank();
+  }
   static void handle(HttpExchange ex) throws IOException {
     try {
       URI u = ex.getRequestURI(); String path = u.getPath(); Map<String, String> q = query(u);
@@ -443,8 +508,12 @@ public class Host {
         }
         reply(ex, 200, json(out)); return;
       }
-      if (path.equals("/sync")) { POOL.submit(Host::sync); reply(ex, 200, "{\"started\":true}"); return; }
+      if (path.equals("/sync")) {
+        if (isBrowserCrossOrigin(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
+        POOL.submit(Host::sync); reply(ex, 200, "{\"started\":true}"); return;
+      }
       if (path.equals("/dyn-sync") && "POST".equalsIgnoreCase(ex.getRequestMethod())) {
+        if (isBrowserCrossOrigin(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
         byte[] bodyBytes = ex.getRequestBody().readNBytes(131072);
         JsonNode root = bodyBytes.length > 0 ? MAPPER.readTree(bodyBytes) : MAPPER.createObjectNode();
         Map<String, List<String>> reqLangs = new LinkedHashMap<>();
@@ -454,7 +523,7 @@ public class Host {
           while (it.hasNext()) {
             Map.Entry<String, JsonNode> fe = it.next();
             List<String> urls = new ArrayList<>();
-            if (fe.getValue().isArray()) for (JsonNode uNode : fe.getValue()) { String us = uNode.asText("").trim(); if (us.startsWith("http://") || us.startsWith("https://")) urls.add(us); }
+            if (fe.getValue().isArray()) for (JsonNode uNode : fe.getValue()) { String us = uNode.asText("").trim(); if (isSafePublicRepoUrl(us)) urls.add(us); }
             if (!urls.isEmpty()) reqLangs.put(fe.getKey(), urls);
           }
         }
