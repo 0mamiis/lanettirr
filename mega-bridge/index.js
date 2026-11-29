@@ -2645,8 +2645,34 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
   const hostOf = (u) => { try { return new URL(String(u || "")).hostname.toLowerCase(); } catch { return ""; } };
   const primProvKey = cleanProviderForMix(videoStream, vidLang.toUpperCase()).toLowerCase();
   const primHost = hostOf(videoStream?.url);
+  const resToHeight = (r) => ({ "4320p": 4320, "2160p": 2160, "1440p": 1440, "1080p": 1080, "720p": 720, "576p": 576, "480p": 480, "360p": 360 }[String(r || "").toLowerCase()] || 0);
+  const primRes = videoStream._realRes || detectResolution(videoStream.name) || detectResolution(videoStream.title) || "";
+  const primRank = RES_RANK[primRes] ?? 9;
+  const vidLangBase = vidLang.slice(0, 2);
+  const donorUrls = new Set();
+  const donorOnlyLangBases = new Set();
+  for (const g of donorGroups) {
+    const gb = String(g?.langCode || "").toLowerCase().slice(0, 2);
+    if (gb && gb !== vidLangBase) donorOnlyLangBases.add(gb);
+    const pKey = canonicalizeStreamUrl(g?.primary?.url);
+    if (pKey) donorUrls.add(pKey);
+    for (const dfb of (g?.fallbacks || [])) {
+      const dk = canonicalizeStreamUrl(dfb?.url);
+      if (dk) donorUrls.add(dk);
+    }
+  }
   const rawVidFbs = (Array.isArray(videoFallbacks) ? videoFallbacks : [])
-    .filter(fb => fb && fb.url && fb.url !== videoStream.url && !fb._isDead && !fb._muxIncompatible && !fb._isMergedMux && !isTorrentStream(fb));
+    .filter(fb => {
+      if (!fb || !fb.url || fb.url === videoStream.url || fb._isDead || fb._muxIncompatible || fb._isMergedMux || isTorrentStream(fb)) return false;
+      const fbCan = canonicalizeStreamUrl(fb.url);
+      if (fbCan && donorUrls.has(fbCan)) return false;
+      const fbLangBase = String(fb._hubLang || "").toLowerCase().slice(0, 2);
+      if (fbLangBase && donorOnlyLangBases.has(fbLangBase)) return false;
+      const fbRes = fb._realRes || detectResolution(fb.name) || detectResolution(fb.title) || "";
+      const fbRank = RES_RANK[fbRes] ?? 9;
+      if (primRank <= 3 && fbRank > primRank) return false;
+      return true;
+    });
   const diverseFbs = [];
   const sameProvFbs = [];
   const seenFbProv = new Set([primProvKey]);
@@ -2660,13 +2686,14 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
       if (hk) seenFbHost.add(hk);
       diverseFbs.push(fb);
       if (diverseFbs.length >= 5) break;
-    } else if (sameProvFbs.length < 2) {
+    } else if (sameProvFbs.length < 3) {
       sameProvFbs.push(fb);
     }
   }
   const vidFbs = [...diverseFbs, ...sameProvFbs].slice(0, 5).map(fb => {
       const fl = String(fb._hubLang || vidLang).toLowerCase();
       const src = wrapMuxSrc(fb, fl);
+      const fbRes = fb._realRes || detectResolution(fb.name) || detectResolution(fb.title) || "";
       return {
         url: src.url,
         headers: src.headers,
@@ -2674,6 +2701,7 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
         langCode: fl,
         langName: MUXER.langDisplayName(fl),
         kbps: fb._kbps || 0,
+        expectedHeight: resToHeight(fbRes),
       };
     });
 
@@ -2689,6 +2717,7 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
       langCode: vidLang,
       langName: MUXER.langDisplayName(vidLang),
       kbps: videoStream._kbps || 0,
+      expectedHeight: resToHeight(primRes),
     },
     videoFallbacks: vidFbs,
     dubs: donorGroups.map(g => {
@@ -3644,10 +3673,10 @@ async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
   const hit = directRangeHealthCache.get(u);
   if (hit && now - hit.t < 60000) return hit.v;
   const headers = ensureBrowserHeaders(rawHeaders);
-  const minRequiredKbps = Math.max(2500, Math.round(Math.min(Number(declaredKbps) || 5000, 35000) * 0.75));
+  const minRequiredKbps = Math.min(Math.max(1800, Math.round((Number(declaredKbps) || 4000) * 0.4)), 10000);
   const checkRange = async (rangeVal, targetBytes, budgetMs) => {
     const ctrl = new AbortController();
-    const t0 = Date.now();
+    let tBody = 0;
     let bytes = 0;
     let gotHeaders = false;
     const timer = setTimeout(() => ctrl.abort(), budgetMs);
@@ -3659,14 +3688,15 @@ async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
       }
       if (!r.ok && r.status !== 206) {
         try { await r.body?.cancel(); } catch {}
-        return { throttled: true };
+        return { throttled: true, dead: r.status === 404 || r.status === 410 || r.status === 451 };
       }
       const ct = String(r.headers.get("content-type") || "").toLowerCase();
       if (ct.includes("text/html") || ct.includes("application/xhtml")) {
         try { await r.body?.cancel(); } catch {}
-        return { throttled: true };
+        return { throttled: true, dead: true };
       }
       gotHeaders = true;
+      tBody = Date.now();
       if (r.body && typeof r.body.getReader === "function") {
         const rd = r.body.getReader();
         while (bytes < targetBytes) {
@@ -3683,39 +3713,103 @@ async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
     } finally {
       clearTimeout(timer);
     }
-    const dt = Math.max(1, Date.now() - t0);
+    const dt = Math.max(1, Date.now() - (tBody || Date.now()));
     const kbpsMeasured = Math.round((bytes * 8) / dt);
     return { throttled: bytes < 65536 || kbpsMeasured < minRequiredKbps, kbpsMeasured };
   };
-  let v = await checkRange("bytes=16777216-20971519", 4 * 1024 * 1024, 2200);
-  if (v && v.retryStart) v = await checkRange("bytes=0-1048575", 1024 * 1024, 2000);
+  let v = await checkRange("bytes=16777216-18874367", 2 * 1024 * 1024, 3200);
+  if (v && v.retryStart) v = await checkRange("bytes=0-1048575", 1024 * 1024, 2600);
   directRangeHealthCache.set(u, { t: Date.now(), v });
   capMap(directRangeHealthCache, 300);
   return v;
+}
+async function probeHlsPlayableForMix(s) {
+  const u = String(s?.url || "");
+  if (!u || !isAllowedProxyUrl(u)) return { ok: false, dead: true };
+  const headers = ensureBrowserHeaders(s?.behaviorHints?.proxyHeaders?.request || {});
+  try {
+    const { res: r1, finalUrl: u1 } = await safeFetch(u, { headers, signal: AbortSignal.timeout(3000) });
+    if (!r1.ok) {
+      try { await r1.body?.cancel(); } catch {}
+      return { ok: false, dead: r1.status === 404 || r1.status === 410 || r1.status === 403 || r1.status === 451 || r1.status >= 500 };
+    }
+    let baseUrl = u1 || u;
+    let txt = (await readResponseBuf(r1, 2 * 1024 * 1024)).toString("utf8").replace(/^\uFEFF/, "");
+    if (!/^#EXTM3U/i.test(txt.trim())) return { ok: false, dead: true };
+    const mRes = masterPlaylistRes(txt);
+    if (mRes) applyVerifiedResolution(s, mRes);
+    if (/#EXT-X-STREAM-INF:/i.test(txt)) {
+      const lines = txt.split(/\r?\n/).map(x => x.trim());
+      const vars = [];
+      for (let i = 0; i < lines.length; i++) {
+        if (/^#EXT-X-STREAM-INF:/i.test(lines[i])) {
+          const rm = /RESOLUTION=(\d+)x(\d+)/i.exec(lines[i]);
+          const bm = /BANDWIDTH=(\d+)/i.exec(lines[i]);
+          const nxt = lines.slice(i + 1).find(x => x && !x.startsWith("#"));
+          if (nxt) vars.push({ h: rm ? parseInt(rm[2], 10) : 0, bw: bm ? parseInt(bm[1], 10) : 0, uri: nxt });
+        }
+      }
+      vars.sort((a, b) => (b.h - a.h) || (b.bw - a.bw));
+      if (!vars.length) return { ok: false, dead: true };
+      const varUrl = new URL(vars[0].uri, baseUrl).href;
+      const { res: r2, finalUrl: u2 } = await safeFetch(varUrl, { headers, signal: AbortSignal.timeout(3000) });
+      if (!r2.ok) {
+        try { await r2.body?.cancel(); } catch {}
+        return { ok: false, dead: r2.status === 404 || r2.status === 410 || r2.status === 403 || r2.status >= 500 };
+      }
+      baseUrl = u2 || varUrl;
+      txt = (await readResponseBuf(r2, 2 * 1024 * 1024)).toString("utf8").replace(/^\uFEFF/, "");
+      if (!/^#EXTM3U/i.test(txt.trim())) return { ok: false, dead: true };
+    }
+    if (/#EXT-X-MAP:/i.test(txt) && /#EXT-X-BYTERANGE:/i.test(txt)) {
+      return { ok: false, muxIncompatible: true };
+    }
+    const segLine = txt.split(/\r?\n/).map(x => x.trim()).find(x => x && !x.startsWith("#"));
+    if (!segLine) return { ok: false, dead: true };
+    const segUrl = new URL(segLine, baseUrl).href;
+    let { res: r3 } = await safeFetch(segUrl, { headers: { ...headers, Range: "bytes=0-65535" }, signal: AbortSignal.timeout(2800) });
+    if (!r3.ok && r3.status !== 206 && (r3.status === 400 || r3.status === 403 || r3.status === 405 || r3.status === 416 || r3.status === 501)) {
+      try { await r3.body?.cancel(); } catch {}
+      ({ res: r3 } = await safeFetch(segUrl, { headers, signal: AbortSignal.timeout(2800) }));
+    }
+    const ok3 = r3.ok || r3.status === 206;
+    const ct3 = String(r3.headers.get("content-type") || "").toLowerCase();
+    try { await r3.body?.cancel(); } catch {}
+    if (!ok3 || ct3.includes("text/html")) return { ok: false, dead: true };
+    return { ok: true };
+  } catch {
+    return { ok: false, dead: false };
+  }
 }
 async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, maxCandidates = 6) {
   const ranked = filterLiveStreams(candidates).slice().sort((a, b) => compareVideoForMix(a, b, cfg));
   const seen = new Set();
   const topUnprobed = [];
   const topDirect = [];
+  const topHls = [];
   for (const s of ranked.slice(0, maxCandidates)) {
     const u = String(s?.url || "");
     if (!u || seen.has(u)) continue;
     seen.add(u);
-    if (!Number.isFinite(s._latencyMs) || s._latencyMs <= 0) topUnprobed.push(s);
-    if (!s._needsProxy && !isLikelyHlsUrl(u)) topDirect.push(s);
+    if (s._needsProxy || isLikelyHlsUrl(u)) {
+      if (topHls.length < 4) topHls.push({ s, needMetric: !Number.isFinite(s._latencyMs) || s._latencyMs <= 0 });
+      else if (!Number.isFinite(s._latencyMs) || s._latencyMs <= 0) topUnprobed.push(s);
+    } else {
+      topDirect.push({ s, needMetric: !Number.isFinite(s._latencyMs) || s._latencyMs <= 0 });
+    }
   }
-  if (topUnprobed.length || topDirect.length) {
+  if (topUnprobed.length || topDirect.length || topHls.length) {
     let timer;
     try {
       const mixTasks = [
         ...topUnprobed.map(s => ({ kind: 'metric', s })),
-        ...topDirect.map(s => ({ kind: 'direct', s })),
+        ...topDirect.map(item => ({ kind: 'direct', s: item.s, needMetric: item.needMetric })),
+        ...topHls.map(item => ({ kind: 'hls', s: item.s, needMetric: item.needMetric })),
       ];
       await Promise.race([
-        runPool(mixTasks, IS_TERMUX ? 3 : IS_LOW_MEM ? 4 : 6, async ({ kind, s }) => {
+        runPool(mixTasks, IS_TERMUX ? 3 : IS_LOW_MEM ? 4 : 6, async ({ kind, s, needMetric }) => {
           try {
-            if (kind === 'metric') {
+            if (kind === 'metric' || ((kind === 'hls' || kind === 'direct') && needMetric)) {
               const m = await probeOneStreamMetric(s, isTv);
               s._kbps = m.kbps;
               s._latencyMs = m.latencyMs;
@@ -3729,15 +3823,23 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
                 if (mediaKey) recordCrossHubAudio(mediaKey, s, m.audioLangs);
               }
               if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
-            } else {
+            }
+            if (kind === 'hls') {
+              if (s._isDead) return;
+              const h = await probeHlsPlayableForMix(s);
+              if (h.dead) s._isDead = true;
+              if (h.muxIncompatible) s._muxIncompatible = true;
+            } else if (kind === 'direct') {
+              if (s._isDead) return;
               const reqHdrs = s?.behaviorHints?.proxyHeaders?.request || {};
               const estKbps = s._kbps || parseHintBitrate((s.name || "") + " " + (s.title || ""), isTv) || 0;
               const dh = await probeDirectRangeHealth(s.url, reqHdrs, estKbps);
+              if (dh.dead) s._isDead = true;
               if (dh.throttled) s._muxThrottled = true;
             }
           } catch {}
         }),
-        new Promise(resolve => { timer = setTimeout(resolve, 3500); }),
+        new Promise(resolve => { timer = setTimeout(resolve, 4500); }),
       ]);
     } finally { clearTimeout(timer); }
   }
@@ -4149,16 +4251,21 @@ function zwSortPrefix(idx) {
 }
 function detectResolution(text) {
   const t = String(text || '');
-  if (/\b(4320p|8k)\b|7680[x\u00d7]4320/i.test(t)) return '4320p';
-  if (/\b(2160p|4k|uhd|ultra\s*hd)\b|3840[x\u00d7]2160/i.test(t)) return '2160p';
-  if (/\b(1440p|2k|qhd)\b|2560[x\u00d7]1440/i.test(t)) return '1440p';
-  if (/\b(1080p|fhd|full\s*hd)\b|1920[x\u00d7]1080/i.test(t)) return '1080p';
-  if (/\b(720p|hd)\b|1280[x\u00d7]720/i.test(t)) return '720p';
+  if (/\b4320p\b|7680[x\u00d7]4320/i.test(t)) return '4320p';
+  if (/\b2160p\b|3840[x\u00d7]2160/i.test(t)) return '2160p';
+  if (/\b1440p\b|2560[x\u00d7]1440/i.test(t)) return '1440p';
+  if (/\b1080p\b|1920[x\u00d7]1080/i.test(t)) return '1080p';
+  if (/\b720p\b|1280[x\u00d7]720/i.test(t)) return '720p';
   if (/\b576p\b/i.test(t)) return '576p';
   if (/\b480p\b|854[x\u00d7]480/i.test(t)) return '480p';
   if (/\b360p\b|640[x\u00d7]360/i.test(t)) return '360p';
   if (/\b240p\b|426[x\u00d7]240/i.test(t)) return '240p';
   if (/\b144p\b/i.test(t)) return '144p';
+  if (/\b8k\b/i.test(t)) return '4320p';
+  if (/\b(4k|uhd|ultra\s*hd)\b/i.test(t)) return '2160p';
+  if (/\b(2k|qhd)\b/i.test(t)) return '1440p';
+  if (/\b(fhd|full\s*hd)\b/i.test(t)) return '1080p';
+  if (/\bhd\b/i.test(t)) return '720p';
   return null;
 }
 
@@ -4171,7 +4278,8 @@ function normalizeLabel(text) {
 }
 
 function detectResolutionFromUrl(url) {
-  const t = String(url || "");
+  let t = String(url || "");
+  try { t = decodeURIComponent(t); } catch {}
   if (/\b2160p\b|3840[x\u00d7]2160/i.test(t)) return "2160p";
   if (/\b1440p\b|2560[x\u00d7]1440/i.test(t)) return "1440p";
   if (/\b1080p\b|1920[x\u00d7]1080/i.test(t)) return "1080p";
@@ -4425,7 +4533,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disab
       const titleMatch = matchesTitle(haystack, requestedTitle);
       const trustedProvider = !!s._fromTrHub || !!provObj._langCode || (effectiveType === 'tv' && TRUSTED_TR_PROVIDERS.has(providerName));
       if (!trustedProvider && !titleMatch) continue;
-      const resolution = detectResolution(rawText) || detectResolutionFromUrl(s.url);
+      const resolution = detectResolutionFromUrl(s.url) || detectResolution(rawText);
       if (resolution && !ALLOWED_RES.has(resolution)) continue;
       if (/\b(hdcam|camrip|cam|telesync|hdts|screener|dvdscr)\b/i.test(rawText)) continue;
       const isTrProv = !!s._fromTrHub || provObj.meta?.id === 'trhub' || TRUSTED_TR_PROVIDERS.has(providerName);

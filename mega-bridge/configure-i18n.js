@@ -52,6 +52,7 @@ const UI_LANG_META = {
 const BASE_I18N = {
   tr: {
     uiLangLabel: 'Arayüz dili', uiLangAuto: 'Otomatik (Tarayıcı)',
+    navMenu: 'Menü', navGeneral: 'Genel', navSources: 'Kaynaklar', navSort: 'Sıralama', navAdvanced: 'Gelişmiş', navHelp: 'Destek', navInstall: 'Kurulum',
     secLangs: 'Diller', selCount: '{n} dil seçili', clear: 'Temizle',
     badgeBuiltin: 'Dahili', badgeRepo: 'Repo',
     secRepos: 'Hub Depoları (Aktif / Devre Dışı)', repoCount: '{on} / {total} depo aktif',
@@ -198,6 +199,7 @@ const BASE_I18N = {
   },
   en: {
     uiLangLabel: 'Interface language', uiLangAuto: 'Auto (Browser)',
+    navMenu: 'Menu', navGeneral: 'General', navSources: 'Sources', navSort: 'Sorting', navAdvanced: 'Advanced', navHelp: 'Support', navInstall: 'Install',
     secLangs: 'Languages', selCount: '{n} languages selected', clear: 'Clear',
     badgeBuiltin: 'Built-in', badgeRepo: 'Repos',
     secRepos: 'Hub Repositories (Enabled / Disabled)', repoCount: '{on} / {total} repos active',
@@ -344,6 +346,7 @@ const BASE_I18N = {
   },
   es: {
     uiLangLabel: 'Idioma de la interfaz', uiLangAuto: 'Automático (Navegador)',
+    navMenu: 'Menú', navGeneral: 'General', navSources: 'Fuentes', navSort: 'Orden', navAdvanced: 'Avanzado', navHelp: 'Soporte', navInstall: 'Instalar',
     secLangs: 'Idiomas', selCount: '{n} idiomas seleccionados', clear: 'Limpiar',
     badgeBuiltin: 'Integrado', badgeRepo: 'Repos',
     secRepos: 'Repositorios de Hub (Activos / Desactivados)', repoCount: '{on} / {total} repos activos',
@@ -394,6 +397,7 @@ const BASE_I18N = {
   },
   pt: {
     uiLangLabel: 'Idioma da interface', uiLangAuto: 'Automático (Navegador)',
+    navMenu: 'Menu', navGeneral: 'Geral', navSources: 'Fontes', navSort: 'Ordem', navAdvanced: 'Avançado', navHelp: 'Suporte', navInstall: 'Instalar',
     secLangs: 'Idiomas', selCount: '{n} idiomas selecionados', clear: 'Limpar',
     badgeBuiltin: 'Integrado', badgeRepo: 'Repos',
     secRepos: 'Repositórios de Hub (Ativos / Desativados)', repoCount: '{on} / {total} repos ativos',
@@ -444,6 +448,7 @@ const BASE_I18N = {
   },
   fr: {
     uiLangLabel: 'Langue de l’interface', uiLangAuto: 'Automatique (Navigateur)',
+    navMenu: 'Menu', navGeneral: 'Général', navSources: 'Sources', navSort: 'Tri', navAdvanced: 'Avancé', navHelp: 'Assistance', navInstall: 'Installer',
     secLangs: 'Langues', selCount: '{n} langues sélectionnées', clear: 'Effacer',
     badgeBuiltin: 'Intégré', badgeRepo: 'Dépôts',
     secRepos: 'Dépôts de Hub (Actifs / Désactivés)', repoCount: '{on} / {total} dépôts actifs',
@@ -494,6 +499,7 @@ const BASE_I18N = {
   },
   de: {
     uiLangLabel: 'Oberflächensprache', uiLangAuto: 'Automatisch (Browser)',
+    navMenu: 'Menü', navGeneral: 'Allgemein', navSources: 'Quellen', navSort: 'Sortierung', navAdvanced: 'Erweitert', navHelp: 'Support', navInstall: 'Installieren',
     secLangs: 'Sprachen', selCount: '{n} Sprachen ausgewählt', clear: 'Leeren',
     badgeBuiltin: 'Integriert', badgeRepo: 'Repos',
     secRepos: 'Hub-Repositories (Aktiv / Deaktiviert)', repoCount: '{on} / {total} Repos aktiv',
@@ -544,6 +550,7 @@ const BASE_I18N = {
   },
   it: {
     uiLangLabel: 'Lingua interfaccia', uiLangAuto: 'Automatico (Browser)',
+    navMenu: 'Menu', navGeneral: 'Generale', navSources: 'Fonti', navSort: 'Ordinamento', navAdvanced: 'Avanzate', navHelp: 'Supporto', navInstall: 'Installa',
     secLangs: 'Lingue', selCount: '{n} lingue selezionate', clear: 'Cancella',
     badgeBuiltin: 'Integrato', badgeRepo: 'Repo',
     secRepos: 'Repository Hub (Attivi / Disattivati)', repoCount: '{on} / {total} repo attivi',
@@ -594,6 +601,7 @@ const BASE_I18N = {
   },
   ru: {
     uiLangLabel: 'Язык интерфейса', uiLangAuto: 'Авто (Браузер)',
+    navMenu: 'Меню', navGeneral: 'Общие', navSources: 'Источники', navSort: 'Сортировка', navAdvanced: 'Дополнительно', navHelp: 'Поддержка', navInstall: 'Установка',
     secLangs: 'Языки', selCount: 'Выбрано языков: {n}', clear: 'Очистить',
     badgeBuiltin: 'Встроенный', badgeRepo: 'Репо',
     secRepos: 'Репозитории хабов (Вкл / Выкл)', repoCount: 'Активно репо: {on} / {total}',
@@ -1195,6 +1203,7 @@ const BASE_I18N = {
   // __PART2_MARKER__
   ar: {
     uiLangLabel: 'لغة الواجهة', uiLangAuto: 'تلقائي (المتصفح)',
+    navMenu: 'القائمة', navGeneral: 'عام', navSources: 'المصادر', navSort: 'الترتيب', navAdvanced: 'متقدم', navHelp: 'الدعم', navInstall: 'التثبيت',
     secLangs: 'اللغات', selCount: '{n} لغات محددة', clear: 'مسح',
     badgeBuiltin: 'مدمج', badgeRepo: 'مستودعات',
     secRepos: 'مستودعات Hub (مفعّل / معطّل)', repoCount: '{on} / {total} مستودع نشط',

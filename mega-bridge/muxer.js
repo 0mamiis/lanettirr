@@ -2600,6 +2600,7 @@ function registerMuxSession(spec, opts = {}) {
       langCode: String(spec.video?.langCode || 'en').toLowerCase(),
       langName: String(spec.video?.langName || langDisplayName(spec.video?.langCode || 'en')),
       kbps: Number(spec.video?.kbps) || 0,
+      expectedHeight: Number(spec.video?.expectedHeight) || 0,
     },
     videoFallbacks: (Array.isArray(spec.videoFallbacks) ? spec.videoFallbacks : []).map((fb) => ({
       url: String(fb?.url || ''),
@@ -2608,6 +2609,7 @@ function registerMuxSession(spec, opts = {}) {
       langCode: String(fb?.langCode || 'en').toLowerCase(),
       langName: String(fb?.langName || langDisplayName(fb?.langCode || 'en')),
       kbps: Number(fb?.kbps) || 0,
+      expectedHeight: Number(fb?.expectedHeight) || 0,
     })).filter((fb) => fb.url),
     dubs,
     defaultDubIndex,
@@ -2656,7 +2658,10 @@ async function ensureSessionInitialized(session) {
       langCode: String(session._rawSpec.video.langCode || 'en').toLowerCase(),
       langName: String(session._rawSpec.video.langName || langDisplayName(session._rawSpec.video.langCode || 'en')),
       kbps: Number(session._rawSpec.video.kbps) || 0,
+      expectedHeight: Number(session._rawSpec.video.expectedHeight) || 0,
     } : session.video;
+    const primaryExpectedH = Number(rawPrimary?.expectedHeight) || 0;
+    const targetMinH = primaryExpectedH >= 2000 ? 1800 : (primaryExpectedH >= 1400 ? 1200 : 360);
     const failedUrls = session._failedVideoUrls instanceof Set ? session._failedVideoUrls : new Set();
     const seenCandUrls = new Set();
     const candidates = [];
@@ -2688,13 +2693,14 @@ async function ensureSessionInitialized(session) {
         let bestCopyVar = null;
         let bestAnyVar = null;
         const varsToProbe = hp.variants.slice(0, 3);
-        const probedVars = await Promise.all(varsToProbe.map((v) => Promise.race([
-          probeMedia(v.url, cand.headers).catch(() => null),
-          new Promise((resolve) => setTimeout(() => resolve(null), (v.h > 1920 && varsToProbe.length > 1) ? 3500 : 8000)),
-        ])));
         for (let vi = 0; vi < varsToProbe.length; vi++) {
           const v = varsToProbe[vi];
-          const vpr = probedVars[vi];
+          const varTimeoutMs = vi === 0 ? 10000 : 8000;
+          let vt;
+          const vpr = await Promise.race([
+            probeMedia(v.url, cand.headers).catch(() => null),
+            new Promise((resolve) => { vt = setTimeout(() => resolve(null), varTimeoutMs); }),
+          ]).finally(() => { if (vt) clearTimeout(vt); });
           const vc = normalizeCodec(vpr?.vcodec || '');
           const vd = Number(vpr?.duration) || 0;
           const vw = Number(vpr?.width) || v.w || 0;
@@ -2737,12 +2743,16 @@ async function ensureSessionInitialized(session) {
         if (hp && Array.isArray(hp.separateAudio) && hp.separateAudio.length) cand.separateAudio = hp.separateAudio;
         if (hp && hp.bestBw) cand.bestBw = hp.bestBw;
         viable.push({ cand, hp, pr, ci, height });
-        if (height >= 360 && (okHls || isCopyableCodec(codec))) break;
+        if (height >= targetMinH && (okHls || isCopyableCodec(codec))) break;
       } else {
         console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'invalid video candidate (duration/resolution/codec)');
       }
     }
     let selected = viable[0];
+    if (selected && targetMinH >= 1200 && selected.height < targetMinH) {
+      const meetsTarget = viable.find((x) => x.height >= targetMinH);
+      if (meetsTarget) selected = meetsTarget;
+    }
     if (selected && selected.ci === 0 && selected.height < 360) {
       const better = viable.find((x) => x.ci > 0 && x.height >= 360);
       if (better) selected = better;
@@ -2850,10 +2860,10 @@ async function checkDirectCandidateReadable(url, rawHeaders, declaredKbps = 0) {
     return { ok: true, kbpsMeasured: 0 };
   }
   const hdrs = buildFetchHeaders(rawHeaders);
-  const minRequiredKbps = Math.max(2500, Math.round(Math.min(Number(declaredKbps) || 5000, 35000) * 0.75));
+  const minRequiredKbps = Math.min(Math.max(1800, Math.round((Number(declaredKbps) || 4000) * 0.4)), 10000);
   const readChunk = async (rangeVal, targetBytes, budgetMs) => {
     const ctrl = new AbortController();
-    const t0 = Date.now();
+    let tBody = 0;
     let bytes = 0;
     let gotHeaders = false;
     const timer = setTimeout(() => ctrl.abort(), budgetMs);
@@ -2873,6 +2883,7 @@ async function checkDirectCandidateReadable(url, rawHeaders, declaredKbps = 0) {
         return { ok: false, reason: 'HTML error response' };
       }
       gotHeaders = true;
+      tBody = Date.now();
       if (r.body && typeof r.body.getReader === 'function') {
         const rd = r.body.getReader();
         while (bytes < targetBytes) {
@@ -2892,7 +2903,7 @@ async function checkDirectCandidateReadable(url, rawHeaders, declaredKbps = 0) {
     } finally {
       clearTimeout(timer);
     }
-    const dt = Math.max(1, Date.now() - t0);
+    const dt = Math.max(1, Date.now() - (tBody || Date.now()));
     const kbpsMeasured = Math.round((bytes * 8) / dt);
     if (bytes < 65536) return { ok: false, reason: 'insufficient data (' + bytes + 'B)' };
     if (kbpsMeasured < minRequiredKbps) {
@@ -2900,8 +2911,8 @@ async function checkDirectCandidateReadable(url, rawHeaders, declaredKbps = 0) {
     }
     return { ok: true, kbpsMeasured };
   };
-  const first = await readChunk('bytes=16777216-20971519', 4 * 1024 * 1024, 2200);
-  if (first && first.retryStart) return readChunk('bytes=0-1048575', 1024 * 1024, 2000);
+  const first = await readChunk('bytes=16777216-18874367', 2 * 1024 * 1024, 3200);
+  if (first && first.retryStart) return readChunk('bytes=0-1048575', 1024 * 1024, 2600);
   return first;
 }
 

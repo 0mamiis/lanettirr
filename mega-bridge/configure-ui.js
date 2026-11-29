@@ -205,37 +205,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '<meta name="color-scheme" content="light dark"/>' +
     '<title>Lanettirr</title>' +
     '<style>' +
-    ':root{' +
-      '--bg:#f5f6f8;--bg-glow:rgba(0,111,238,.055);--surface:#ffffff;--surface-2:#f1f3f6;--surface-3:#e9edf3;--surface-hover:#e6eaf0;' +
-      '--border:#e2e6ed;--border-strong:#cbd3df;--fg:#0f172a;--fg-muted:#64748b;' +
-      '--primary:#006fee;--primary-hover:#005bc4;--primary-fg:#ffffff;--primary-soft:rgba(0,111,238,.09);--primary-ring:rgba(0,111,238,.22);' +
-      '--flag-ring:rgba(15,23,42,.15);--code-bg:#f1f5f9;--code-fg:#1e293b;' +
-      '--ok:#16a34a;--ok-soft:rgba(22,163,74,.12);--warn:#d97706;--warn-soft:rgba(217,119,6,.12);--danger:#e11d48;--danger-soft:rgba(225,29,72,.10);' +
-      '--shadow-sm:0 1px 2px rgba(15,23,42,.04);--shadow-md:0 8px 24px -10px rgba(15,23,42,.10),0 1px 3px rgba(15,23,42,.04);' +
-      '--don-border:#34d399;' +
-      '--inst-border:#60a5fa;' +
-      '--r-xs:3px;--r-sm:4px;--r-md:6px;--r-lg:8px;--r-pill:999px;' +
-    '}' +
-    '@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){' +
-      '--bg:#0b0d11;--bg-glow:rgba(37,132,255,.075);--surface:#12151c;--surface-2:#181c26;--surface-3:#202634;--surface-hover:#232a39;' +
-      '--border:#242a37;--border-strong:#364054;--fg:#eef2f7;--fg-muted:#94a3b8;' +
-      '--primary:#2584ff;--primary-hover:#4799ff;--primary-fg:#ffffff;--primary-soft:rgba(37,132,255,.15);--primary-ring:rgba(37,132,255,.28);' +
-      '--flag-ring:rgba(255,255,255,.16);--code-bg:#0d1016;--code-fg:#cbd5e1;' +
-      '--ok:#22c55e;--ok-soft:rgba(34,197,94,.14);--warn:#f59e0b;--warn-soft:rgba(245,158,11,.14);--danger:#f43f5e;--danger-soft:rgba(244,63,94,.14);' +
-      '--shadow-sm:0 1px 2px rgba(0,0,0,.25);--shadow-md:0 12px 30px -12px rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.28);' +
-      '--don-border:#34d399;' +
-      '--inst-border:#60a5fa;' +
-    '}}' +
-    'html[data-theme="dark"]{' +
-      '--bg:#0b0d11;--bg-glow:rgba(37,132,255,.075);--surface:#12151c;--surface-2:#181c26;--surface-3:#202634;--surface-hover:#232a39;' +
-      '--border:#242a37;--border-strong:#364054;--fg:#eef2f7;--fg-muted:#94a3b8;' +
-      '--primary:#2584ff;--primary-hover:#4799ff;--primary-fg:#ffffff;--primary-soft:rgba(37,132,255,.15);--primary-ring:rgba(37,132,255,.28);' +
-      '--flag-ring:rgba(255,255,255,.16);--code-bg:#0d1016;--code-fg:#cbd5e1;' +
-      '--ok:#22c55e;--ok-soft:rgba(34,197,94,.14);--warn:#f59e0b;--warn-soft:rgba(245,158,11,.14);--danger:#f43f5e;--danger-soft:rgba(244,63,94,.14);' +
-      '--shadow-sm:0 1px 2px rgba(0,0,0,.25);--shadow-md:0 12px 30px -12px rgba(0,0,0,.55),0 1px 3px rgba(0,0,0,.28);' +
-      '--don-border:#34d399;' +
-      '--inst-border:#60a5fa;' +
-    '}' +
+    ':root{--bg:#f4f4f5;--bg-glow:transparent;--surface:#ffffff;--surface-2:#f3f3f4;--surface-3:#e7e7ea;--surface-hover:#ececee;--border:#e4e4e7;--border-strong:#d0d0d6;--fg:#111111;--fg-2:#3f4348;--fg-muted:#6b7077;--primary:#111111;--primary-hover:#2b2b2b;--primary-fg:#f5f5f5;--primary-soft:rgba(17,17,17,.07);--primary-ring:rgba(17,17,17,.2);--sel-bg:rgba(17,17,17,.06);--sel-chip:rgba(17,17,17,.1);--hover-bg:rgba(17,17,17,.05);--border-sel:rgba(17,17,17,.55);--code-bg:#f1f1f3;--code-fg:#2a2d31;--shadow-sm:none;--shadow-md:0 14px 34px -18px rgba(15,23,42,.18);--flag-ring:rgba(15,23,42,.15);--ok:#2e8b3a;--ok-soft:rgba(102,187,106,.14);--warn:#b7791f;--warn-soft:rgba(255,200,87,.14);--danger:#c2410c;--danger-soft:rgba(227,106,138,.14);--info:#42a5f5;--don-border:#e4e4e7;--inst-border:#e4e4e7;--r-xs:6px;--r-sm:8px;--r-md:12px;--r-lg:16px;--r-card:24px;--r-pill:999px;}' +
+    '@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0d0d0d;--bg-glow:transparent;--surface:#1a1a1a;--surface-2:#222222;--surface-3:#2c2c2c;--surface-hover:#292929;--border:#252a2a;--border-strong:#3a4040;--fg:#f5f7f8;--fg-2:#b8bec5;--fg-muted:#969ca3;--primary:#f5f5f5;--primary-hover:#ffffff;--primary-fg:#111111;--primary-soft:rgba(245,245,245,.12);--primary-ring:rgba(245,245,245,.28);--sel-bg:rgba(245,245,245,.08);--sel-chip:rgba(245,245,245,.15);--hover-bg:rgba(245,245,245,.06);--border-sel:rgba(245,245,245,.62);--code-bg:#131313;--code-fg:#b8bec5;--shadow-sm:none;--shadow-md:0 16px 40px -18px rgba(0,0,0,.7);--flag-ring:rgba(255,255,255,.16);--ok:#66bb6a;--ok-soft:rgba(102,187,106,.14);--warn:#ffc857;--warn-soft:rgba(255,200,87,.14);--danger:#e36a8a;--danger-soft:rgba(227,106,138,.14);--info:#42a5f5;--don-border:#252a2a;--inst-border:#252a2a;--r-xs:6px;--r-sm:8px;--r-md:12px;--r-lg:16px;--r-card:24px;--r-pill:999px;}}' +
+    'html[data-theme="dark"]{--bg:#0d0d0d;--bg-glow:transparent;--surface:#1a1a1a;--surface-2:#222222;--surface-3:#2c2c2c;--surface-hover:#292929;--border:#252a2a;--border-strong:#3a4040;--fg:#f5f7f8;--fg-2:#b8bec5;--fg-muted:#969ca3;--primary:#f5f5f5;--primary-hover:#ffffff;--primary-fg:#111111;--primary-soft:rgba(245,245,245,.12);--primary-ring:rgba(245,245,245,.28);--sel-bg:rgba(245,245,245,.08);--sel-chip:rgba(245,245,245,.15);--hover-bg:rgba(245,245,245,.06);--border-sel:rgba(245,245,245,.62);--code-bg:#131313;--code-fg:#b8bec5;--shadow-sm:none;--shadow-md:0 16px 40px -18px rgba(0,0,0,.7);--flag-ring:rgba(255,255,255,.16);--ok:#66bb6a;--ok-soft:rgba(102,187,106,.14);--warn:#ffc857;--warn-soft:rgba(255,200,87,.14);--danger:#e36a8a;--danger-soft:rgba(227,106,138,.14);--info:#42a5f5;--don-border:#252a2a;--inst-border:#252a2a;--r-xs:6px;--r-sm:8px;--r-md:12px;--r-lg:16px;--r-card:24px;--r-pill:999px;}' +
     '*{box-sizing:border-box}' +
     'html{scroll-behavior:smooth}' +
     'html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased;line-height:1.45;overflow-x:hidden;-webkit-text-size-adjust:100%}' +
@@ -685,7 +657,199 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '.modal-foot.is-split{grid-template-columns:1fr}' +
     '}' +
     '@media (max-width:359px){.lang-grid{grid-template-columns:1fr}}' +
-    '</style></head><body><main class="shell">' +
+    'body{background-image:none;overflow-x:visible}' +
+    'html,body{font-family:"JetBrains Sans","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}' +
+    'h1,.pane-title,.side-name{letter-spacing:-.02em}' +
+    '.app{display:grid;grid-template-columns:264px minmax(0,1fr);min-height:100vh;min-height:100dvh}' +
+    '.side{position:sticky;top:0;align-self:start;height:100vh;height:100dvh;display:flex;flex-direction:column;gap:22px;padding:24px 14px;border-inline-end:1px solid var(--border);background:var(--bg);overflow-y:auto}' +
+    '.side-brand{display:flex;align-items:center;gap:12px;padding:0 10px}' +
+    '.side-brand .brand-logo{width:36px;height:36px;border-radius:12px;border-color:var(--border)}' +
+    '.side-name{font-size:18px;font-weight:700;color:var(--fg)}' +
+    '.side-nav{display:flex;flex-direction:column;gap:4px}' +
+    '.nav-item{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:10px;color:var(--fg-muted);text-decoration:none;font-size:14px;font-weight:500;line-height:1.2;transition:background .15s cubic-bezier(.2,0,0,1),color .15s cubic-bezier(.2,0,0,1)}' +
+    '.nav-ico{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:8px;flex-shrink:0;transition:background .15s}' +
+    '.nav-ico svg{width:20px;height:20px;display:block}' +
+    '.nav-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+    '.nav-item:hover{background:var(--hover-bg);color:var(--fg)}' +
+    '.nav-item.is-active{background:var(--sel-bg);color:var(--fg);font-weight:600}' +
+    '.nav-item.is-active .nav-ico{background:var(--sel-chip)}' +
+    '.nav-item:focus-visible{outline:2px solid var(--border-sel);outline-offset:1px}' +
+    '.nav-inst{margin-top:auto}' +
+    '.shell{max-width:1140px;width:100%;margin:0 auto;padding:28px 32px 64px}' +
+    '.hdr{justify-content:flex-end;border-bottom:0;padding-bottom:0;margin-bottom:20px}' +
+    '.hdr .brand{display:none}' +
+    '.hdr-right{margin-inline-start:auto}' +
+    '.hdr-install{display:none;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:999px;background:var(--primary);color:var(--primary-fg);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}' +
+    '.hdr-install:hover{background:var(--primary-hover)}' +
+    '.hdr-install svg{width:16px;height:16px}' +
+    '.upd-bar{border-radius:16px;background:var(--surface);border-color:var(--border);padding:6px 14px}' +
+    '.upd-bar.is-avail,.upd-bar.is-busy{border-color:var(--border-sel);box-shadow:none}' +
+    '.upd-bar.is-avail .upd-dot,.upd-bar.is-busy .upd-dot{background:var(--fg);box-shadow:0 0 0 3px var(--sel-chip)}' +
+    '.upd-btn,.upd-auto{border-radius:999px}' +
+    '.ui-lang-sel{height:38px;border-radius:12px;background:var(--surface);border-color:var(--border)}' +
+    '.hui-select__trigger{border-radius:12px;background:var(--surface-2);border-color:var(--border)}' +
+    '.hui-select--compact .hui-select__trigger{background:var(--surface);}' +
+    '.hui-select__trigger:hover{border-color:var(--border-sel);background:var(--surface-3)}' +
+    '.hui-select__popover,html[data-theme="dark"] .hui-select__popover,:root:not([data-theme="light"]) .hui-select__popover{border-radius:16px;background:var(--surface);border-color:var(--border-strong);padding:6px}' +
+    '.hui-option{border-radius:10px}' +
+    '.hui-option[aria-selected="true"]{background:var(--sel-chip);color:var(--fg)}' +
+    '.hui-option[aria-selected="true"] .hui-option__prefix,.hui-option__check{color:var(--fg)}' +
+    '.icon-btn{width:38px;height:38px;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--fg-2);padding:0}' +
+    '.icon-btn svg{width:20px;height:20px}' +
+    '.icon-btn:hover{transform:none;background:var(--surface-3);color:var(--fg)}' +
+    '.hdr-discord{margin-inline-start:0}' +
+    '.layout{grid-template-columns:minmax(0,1fr);gap:20px}' +
+    '.col-main{gap:0}' +
+    '.col-side{display:none;position:sticky;top:24px;align-self:start}' +
+    '.app[data-pane="kurulum"] .col-side{display:flex}' +
+    '.app[data-pane="kurulum"] .col-main{display:none}' +
+    '.pane{display:none;flex-direction:column;gap:16px;min-width:0}' +
+    '.pane.is-active{display:flex;animation:pane-in .22s cubic-bezier(.2,0,0,1)}' +
+    '@keyframes pane-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}' +
+    '.pane-title{margin:2px 4px 4px;font-size:28px;line-height:34px;font-weight:600;color:var(--fg)}' +
+    '.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:none}' +
+    '.panel-head{background:transparent;padding:16px 20px;border-bottom:1px solid var(--border)}' +
+    '.panel-title-wrap{gap:12px}' +
+    '.panel-ico{box-sizing:content-box;width:22px;height:22px;padding:7px;border-radius:12px;background:var(--sel-chip);color:var(--fg)}' +
+    '.panel-ico{filter:grayscale(1) brightness(1.25)}' +
+    '.panel-title{font-size:15px;font-weight:600;letter-spacing:-.005em}' +
+    '.panel-body{padding:18px 20px}' +
+    '.count{border-radius:999px;background:var(--surface-2);border-color:var(--border);padding:3px 11px}' +
+    '.link-btn{border-radius:999px;background:var(--surface-2);border-color:var(--border);padding:5px 12px}' +
+    '.link-btn:hover,.link-btn.is-active{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg)}' +
+    '.search-inp,.src-search,.bl-inp,.suggest-inp,.bug-textarea,.sel{border-radius:14px;background:var(--surface-2);border-color:var(--border)}' +
+    '.search-inp:focus,.bl-inp:focus,.sel:focus,.bug-textarea:focus,.src-search:focus{background:var(--surface);border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
+    '.setting-block{background:var(--surface-2);border-color:var(--border);border-radius:16px;padding:14px 16px}' +
+    '.sort-box,.hub-order-box{border-radius:16px;border-color:var(--border)}' +
+    '.lang-item,.qual-item,.qlim-card,.bl-item{border-radius:12px;border-color:var(--border)}' +
+    '.lang-item:hover,.qual-item:hover{border-color:var(--border-strong)}' +
+    '.lang-item.is-selected,.qual-item.is-selected{background:var(--sel-chip);border-color:var(--border-sel)}' +
+    '.chk{border-radius:6px}' +
+    '.lang-item.is-selected .chk,.qual-item.is-selected .chk{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
+    '.repo-group{border-radius:16px;border-color:var(--border)}' +
+    '.repo-ghead{background:var(--surface-2)}' +
+    '.repo-wrap{border-radius:12px;border-color:var(--border-sel);background:var(--sel-bg)}' +
+    '.repo-wrap.is-off{background:var(--surface);border-color:var(--border)}' +
+    '.repo-chev{border-radius:8px}' +
+    '.src-chip{border-radius:999px;border-color:var(--border-sel);background:var(--sel-bg);color:var(--fg)}' +
+    '.src-chip.is-off{background:var(--surface-2);border-color:var(--border)}' +
+    '.stepper{border-radius:12px;border-color:var(--border)}' +
+    '.qchip{border-radius:999px;background:var(--surface);border-color:var(--border);padding:0 14px}' +
+    '.qchip.is-active{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg)}' +
+    '.h-chip,.s-chip{border-radius:12px}' +
+    '.s-chip{border-color:var(--border-sel)}' +
+    '.s-dir{border-radius:8px;color:var(--fg)}' +
+    '.seg{border-radius:14px;background:var(--surface-2);padding:4px;border-color:var(--border)}' +
+    '.seg button{border-radius:10px;padding:8px 12px}' +
+    '.seg button.is-active{background:var(--surface-3);color:var(--fg);box-shadow:none}' +
+    '.switch-track{width:46px;height:28px;background:var(--border-strong);border:0}' +
+    '.switch-thumb{top:4px;left:4px;width:20px;height:20px;background:var(--fg-muted)}' +
+    'input:checked + .switch-track{background:var(--primary);border:0}' +
+    'input:checked + .switch-track .switch-thumb{transform:translateX(18px);background:var(--primary-fg)}' +
+    'html[dir="rtl"] .switch-thumb{left:auto;right:4px}' +
+    'html[dir="rtl"] input:checked + .switch-track .switch-thumb{transform:translateX(-18px)}' +
+    'input:focus-visible + .switch-track{outline:2px solid var(--border-sel);outline-offset:2px}' +
+    '.upd-auto .switch-track{width:30px;height:18px}' +
+    '.upd-auto .switch-thumb{width:12px;height:12px;top:3px;left:3px}' +
+    '.upd-auto input:checked + .switch-track .switch-thumb{transform:translateX(12px)}' +
+    'html[dir="rtl"] .upd-auto .switch-thumb{left:auto;right:3px}' +
+    '.btn{border-radius:16px;height:44px}' +
+    '.btn-primary,.inst-actions .inst-save{background:var(--primary);color:var(--primary-fg);box-shadow:none;border:0}' +
+    '.btn-primary:hover,.inst-actions .inst-save:hover{background:var(--primary-hover)}' +
+    '.btn-suggest,.btn-flat,.inst-actions .inst-sub{background:var(--surface-2);color:var(--fg);border:1px solid var(--border-strong);box-shadow:none}' +
+    '.btn-suggest:hover,.btn-flat:hover,.inst-actions .inst-sub:hover{background:var(--surface-3);border-color:var(--border-sel)}' +
+    '.bug-chip{border-radius:999px}' +
+    '.bug-chip.is-active,.bug-chip.is-suggest.is-active{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
+    '.bug-chip:hover,.bug-chip.is-suggest:hover{border-color:var(--border-sel);background:var(--sel-bg)}' +
+    '.suggest-inp:focus,.bug-textarea.is-suggest:focus{border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
+    '.tel-badge{border-radius:999px}' +
+    '.tel-badge.is-on{color:#0d0d0d}' +
+    '.tel-badge.is-pending{color:#111}' +
+    '.inst-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);color:var(--fg);box-shadow:none;padding:18px;gap:14px}' +
+    '.inst-ico{color:var(--fg-2)}' +
+    '.inst-title{color:var(--fg);font-size:16px;font-weight:600}' +
+    '.inst-card .seg{background:var(--surface-2);border:1px solid var(--border)}' +
+    '.inst-card .seg button{color:var(--fg-muted);font-weight:600}' +
+    '.inst-card .seg button:hover{color:var(--fg)}' +
+    '.inst-card .seg button.is-active{background:var(--surface-3);color:var(--fg)}' +
+    '.inst-block{background:var(--surface-2);border:1px solid var(--border);border-radius:16px}' +
+    '.inst-card .preview-lbl{color:var(--fg-muted)}' +
+    '.inst-card .p-chip{background:var(--surface);border:1px solid var(--border-strong);color:var(--fg);border-radius:999px}' +
+    '.inst-url{background:var(--code-bg);border:1px solid var(--border);color:var(--code-fg);border-radius:14px}' +
+    '.inst-card .status{color:var(--ok)}' +
+    '.don-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);padding:18px;gap:12px;box-shadow:none}' +
+    '.don-ico{filter:grayscale(1) brightness(1.2)}' +
+    '.don-title{color:var(--fg);font-size:16px;font-weight:600}' +
+    '.don-desc{color:var(--fg-muted)}' +
+    '.don-status{background:var(--sel-chip);border-color:var(--border);color:var(--fg);border-radius:999px}' +
+    '.don-card .don-row,.don-card .don-row.is-xlayer,.don-card .don-row.is-tron{background:var(--surface-2);border:1px solid var(--border);border-radius:16px}' +
+    '.don-card .don-net-lbl,.don-card .don-net-ico{color:var(--fg)}' +
+    '.don-card .don-copy,.don-card .don-row.is-xlayer .don-copy,.don-card .don-row.is-tron .don-copy{background:var(--surface-3);color:var(--fg);border-radius:999px}' +
+    '.don-card .don-row.is-xlayer .don-copy:hover,.don-card .don-row.is-tron .don-copy:hover{background:var(--border-strong)}' +
+    '.don-card .don-copy.is-done{background:var(--ok)!important;color:#0d0d0d}' +
+    '.don-card .don-row.is-xlayer .don-addr,.don-card .don-row.is-tron .don-addr{background:var(--code-bg);border:1px solid var(--border);color:var(--code-fg);border-radius:12px}' +
+    '.pane .don-card{margin-top:0}' +
+    '.modal-backdrop{background:rgba(0,0,0,.56)}' +
+    '.modal-card{border-radius:24px;border-color:var(--border)}' +
+    '.modal-head,.modal-foot{background:transparent}' +
+    '.modal-close{border-radius:12px}' +
+    '.modal-ico{color:var(--fg-2)}' +
+    '@media (min-width:1240px){' +
+    '.layout{grid-template-columns:minmax(0,1fr) 340px}' +
+    '.col-side{display:flex}' +
+    '.nav-inst{display:none}' +
+    '.app[data-pane="kurulum"] .col-main{display:flex}' +
+    '}' +
+    '@media (max-width:1239px){' +
+    '.app:not([data-pane="kurulum"]) .hdr-install{display:inline-flex}' +
+    '.col-side{position:static}' +
+    '}' +
+    '@media (max-width:899px){' +
+    '.app{display:block}' +
+    '.side{position:fixed;inset:auto 0 0 0;height:auto;z-index:60;flex-direction:row;gap:0;padding:6px 6px calc(6px + env(safe-area-inset-bottom));border-inline-end:0;border-top:1px solid var(--border);background:var(--surface);overflow:visible}' +
+    '.side-brand{display:none}' +
+    '.side-nav{flex-direction:row;width:100%;gap:2px}' +
+    '.nav-inst{margin-top:0}' +
+    '.nav-item{flex:1 1 0;min-width:0;flex-direction:column;gap:2px;padding:4px 2px;font-size:10.5px;text-align:center;border-radius:14px}' +
+    '.nav-label{max-width:100%}' +
+    '.nav-ico{width:46px;height:28px;border-radius:999px}' +
+    '.nav-item.is-active{background:transparent}' +
+    '.hdr .brand{display:flex}' +
+    '.shell{padding:16px 14px calc(92px + env(safe-area-inset-bottom))}' +
+    '.hdr{justify-content:space-between}' +
+    '.pane-title{font-size:24px;line-height:30px}' +
+    '}' +
+    '@media (max-width:640px){' +
+    '.hdr-right{margin-inline-start:0}' +
+    '.hdr-ctrls{flex-wrap:wrap}' +
+    '.ui-lang-wrap{flex:1}' +
+    '.panel{border-radius:20px}' +
+    '.panel-head{padding:14px 16px}' +
+    '.panel-body{padding:14px 16px}' +
+    '.inst-card,.don-card{border-radius:20px;padding:16px}' +
+    '}' +
+    '@media (max-width:420px){' +
+    '.nav-item{font-size:9.5px}' +
+    '.nav-ico{width:40px}' +
+    '}' +
+    '@media (prefers-reduced-motion:reduce){' +
+    'html{scroll-behavior:auto}' +
+    '.pane.is-active{animation:none}' +
+    '.nav-item,.nav-ico{transition:none}' +
+    '}' +
+    '</style></head><body><div class="app">' +
+    '<aside class="side">' +
+    '<div class="side-brand"><img class="brand-logo" src="/brand-icon.jpg" alt="" width="36" height="36" /><span class="side-name">Lanettirr</span></div>' +
+    '<nav class="side-nav" id="secNav" data-i18n-aria="navMenu" aria-label="' + esc(tr('navMenu')) + '">' +
+    '<a class="nav-item is-active" href="#genel" data-pane="genel" aria-current="page"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg></span><span class="nav-label" data-i18n="navGeneral">' + esc(tr('navGeneral')) + '</span></a>' +
+    '<a class="nav-item" href="#kaynaklar" data-pane="kaynaklar"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg></span><span class="nav-label" data-i18n="navSources">' + esc(tr('navSources')) + '</span></a>' +
+    '<a class="nav-item" href="#siralama" data-pane="siralama"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></span><span class="nav-label" data-i18n="navSort">' + esc(tr('navSort')) + '</span></a>' +
+    '<a class="nav-item" href="#gelismis" data-pane="gelismis"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span><span class="nav-label" data-i18n="navAdvanced">' + esc(tr('navAdvanced')) + '</span></a>' +
+    '<a class="nav-item" href="#destek" data-pane="destek"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></span><span class="nav-label" data-i18n="navHelp">' + esc(tr('navHelp')) + '</span></a>' +
+    '<a class="nav-item nav-inst" href="#kurulum" data-pane="kurulum"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/></svg></span><span class="nav-label" data-i18n="navInstall">' + esc(tr('navInstall')) + '</span></a>' +
+    '</nav>' +
+    '</aside>' +
+    '<main class="shell">' +
     '<header class="hdr">' +
       '<div class="brand">' +
         '<div class="brand-row">' +
@@ -715,23 +879,15 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '<div class="ui-lang-wrap">' +
             '<select class="ui-lang-sel" id="uiLangSel" data-i18n-aria="uiLangLabel" aria-label="' + esc(tr('uiLangLabel')) + '">' + uiLangOptions + '</select>' +
           '</div>' +
+          '<a class="hdr-install" href="#kurulum"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/></svg><span data-i18n="navInstall">' + esc(tr('navInstall')) + '</span></a>' +
           '<button type="button" class="icon-btn" id="themeBtn" aria-label="Theme" title="Theme"></button>' +
         '</div>' +
       '</div>' +
     '</header>' +
-    '<nav class="sec-nav" id="secNav" aria-label="Sections">' +
-      '<a class="sec-pill is-active" href="#sec-langs" data-sec="sec-langs" data-i18n="secLangs">' + esc(tr('secLangs')) + '</a>' +
-      '<a class="sec-pill" href="#reposPanel" data-sec="reposPanel" data-i18n="secRepos">' + esc(tr('secRepos')) + '</a>' +
-      '<a class="sec-pill" href="#sec-quals" data-sec="sec-quals" data-i18n="secQuals">' + esc(tr('secQuals')) + '</a>' +
-      '<a class="sec-pill" href="#sec-limits" data-sec="sec-limits" data-i18n="secLimits">' + esc(tr('secLimits')) + '</a>' +
-      '<a class="sec-pill" href="#sec-sort" data-sec="sec-sort" data-i18n="secSortOpts">' + esc(tr('secSortOpts')) + '</a>' +
-      '<a class="sec-pill" href="#sec-mix" data-sec="sec-mix" data-i18n="secMix">' + esc(tr('secMix')) + '</a>' +
-      '<a class="sec-pill" href="#sec-blacklist" data-sec="sec-blacklist" data-i18n="secBlacklist">' + esc(tr('secBlacklist')) + '</a>' +
-      '<a class="sec-pill" href="#sec-support" data-sec="sec-support" data-i18n="secSupport">' + esc(tr('secSupport')) + '</a>' +
-      '<a class="sec-pill sec-pill-inst" href="#sec-install" data-sec="sec-install" data-i18n="secInstall">' + esc(tr('secInstall')) + '</a>' +
-    '</nav>' +
     '<div class="layout">' +
       '<div class="col-main">' +
+        '<div class="pane is-active" id="pane-genel" data-pane="genel">' +
+          '<h2 class="pane-title" data-i18n="navGeneral">' + esc(tr('navGeneral')) + '</h2>' +
         '<section class="panel" id="sec-langs">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -756,20 +912,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<div class="lang-grid" id="langs">' + cards + '</div>' +
           '</div>' +
         '</section>' +
-        '<section class="panel" id="reposPanel">' +
-          '<div class="panel-head">' +
-            '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcRepoG1)" d="M3 5.25A2.25 2.25 0 0 1 5.25 3h5a2.25 2.25 0 0 1 2.25 2.25V11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path fill="url(#fcRepoG2)" d="M18.75 11.5A2.25 2.25 0 0 1 21 13.75v5A2.25 2.25 0 0 1 18.75 21H13a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1z"/><path fill="url(#fcRepoG3)" d="M12.5 20a1 1 0 0 1-1 1H5.25A2.25 2.25 0 0 1 3 18.75V12.5a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1z"/><path fill="url(#fcRepoG4)" d="M15.41 2.159a2.25 2.25 0 0 1 3.182 0l3.252 3.251a2.25 2.25 0 0 1 0 3.182l-3.252 3.252a2.25 2.25 0 0 1-3.182 0l-3.25-3.252a2.25 2.25 0 0 1 0-3.182z"/><defs><linearGradient id="fcRepoG1" x1="3" x2="11.987" y1="3" y2="12.486" gradientUnits="userSpaceOnUse"><stop stop-color="#b9c0c7"/><stop offset="1" stop-color="#889096"/></linearGradient><linearGradient id="fcRepoG2" x1="21" x2="12.191" y1="20.321" y2="11.976" gradientUnits="userSpaceOnUse"><stop stop-color="#63686e"/><stop offset="1" stop-color="#889096"/></linearGradient><linearGradient id="fcRepoG3" x1="3" x2="12.5" y1="11.5" y2="17.607" gradientUnits="userSpaceOnUse"><stop stop-color="#55595e"/><stop offset="1" stop-color="#383b3d"/></linearGradient><linearGradient id="fcRepoG4" x1="20.565" x2="14.385" y1="10.002" y2="2.38" gradientUnits="userSpaceOnUse"><stop stop-color="#2764e7"/><stop offset="1" stop-color="#36dff1"/></linearGradient></defs></g></svg>' +
-              '<span class="panel-title" data-i18n="secRepos">' + esc(tr('secRepos')) + '</span>' +
-            '</div>' +
-            '<div class="panel-actions">' +
-              '<span class="count" id="repoCount"></span>' +
-              '<button class="link-btn" id="reposAllOn" type="button" data-i18n="allOn">' + esc(tr('allOn')) + '</button>' +
-              '<button class="link-btn" id="reposAllOff" type="button" data-i18n="allOff">' + esc(tr('allOff')) + '</button>' +
-            '</div>' +
-          '</div>' +
-          '<div class="panel-body"><div class="repo-groups" id="repoGroups"></div></div>' +
-        '</section>' +
         '<section class="panel" id="sec-quals">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -785,6 +927,26 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '</div>' +
           '<div class="panel-body"><div class="qual-grid" id="quals">' + qualCards + '</div></div>' +
         '</section>' +
+        '</div>' +
+        '<div class="pane" id="pane-kaynaklar" data-pane="kaynaklar">' +
+          '<h2 class="pane-title" data-i18n="navSources">' + esc(tr('navSources')) + '</h2>' +
+        '<section class="panel" id="reposPanel">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcRepoG1)" d="M3 5.25A2.25 2.25 0 0 1 5.25 3h5a2.25 2.25 0 0 1 2.25 2.25V11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path fill="url(#fcRepoG2)" d="M18.75 11.5A2.25 2.25 0 0 1 21 13.75v5A2.25 2.25 0 0 1 18.75 21H13a1 1 0 0 1-1-1v-7.5a1 1 0 0 1 1-1z"/><path fill="url(#fcRepoG3)" d="M12.5 20a1 1 0 0 1-1 1H5.25A2.25 2.25 0 0 1 3 18.75V12.5a1 1 0 0 1 1-1h7.5a1 1 0 0 1 1 1z"/><path fill="url(#fcRepoG4)" d="M15.41 2.159a2.25 2.25 0 0 1 3.182 0l3.252 3.251a2.25 2.25 0 0 1 0 3.182l-3.252 3.252a2.25 2.25 0 0 1-3.182 0l-3.25-3.252a2.25 2.25 0 0 1 0-3.182z"/><defs><linearGradient id="fcRepoG1" x1="3" x2="11.987" y1="3" y2="12.486" gradientUnits="userSpaceOnUse"><stop stop-color="#b9c0c7"/><stop offset="1" stop-color="#889096"/></linearGradient><linearGradient id="fcRepoG2" x1="21" x2="12.191" y1="20.321" y2="11.976" gradientUnits="userSpaceOnUse"><stop stop-color="#63686e"/><stop offset="1" stop-color="#889096"/></linearGradient><linearGradient id="fcRepoG3" x1="3" x2="12.5" y1="11.5" y2="17.607" gradientUnits="userSpaceOnUse"><stop stop-color="#55595e"/><stop offset="1" stop-color="#383b3d"/></linearGradient><linearGradient id="fcRepoG4" x1="20.565" x2="14.385" y1="10.002" y2="2.38" gradientUnits="userSpaceOnUse"><stop stop-color="#2764e7"/><stop offset="1" stop-color="#36dff1"/></linearGradient></defs></g></svg>' +
+              '<span class="panel-title" data-i18n="secRepos">' + esc(tr('secRepos')) + '</span>' +
+            '</div>' +
+            '<div class="panel-actions">' +
+              '<span class="count" id="repoCount"></span>' +
+              '<button class="link-btn" id="reposAllOn" type="button" data-i18n="allOn">' + esc(tr('allOn')) + '</button>' +
+              '<button class="link-btn" id="reposAllOff" type="button" data-i18n="allOff">' + esc(tr('allOff')) + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body"><div class="repo-groups" id="repoGroups"></div></div>' +
+        '</section>' +
+        '</div>' +
+        '<div class="pane" id="pane-siralama" data-pane="siralama">' +
+          '<h2 class="pane-title" data-i18n="navSort">' + esc(tr('navSort')) + '</h2>' +
         '<section class="panel" id="sec-limits">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -953,6 +1115,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</div>' +
           '</div>' +
         '</section>' +
+        '</div>' +
+        '<div class="pane" id="pane-gelismis" data-pane="gelismis">' +
+          '<h2 class="pane-title" data-i18n="navAdvanced">' + esc(tr('navAdvanced')) + '</h2>' +
         '<section class="panel" id="sec-mix">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -1073,6 +1238,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<div class="bl-list" id="blList"><span class="count is-plain" data-i18n="loading">' + esc(tr('loading')) + '</span></div>' +
           '</div>' +
         '</section>' +
+        '</div>' +
+        '<div class="pane" id="pane-destek" data-pane="destek">' +
+          '<h2 class="pane-title" data-i18n="navHelp">' + esc(tr('navHelp')) + '</h2>' +
         '<section class="panel" id="sec-support">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -1121,6 +1289,37 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</div>' +
           '</div>' +
         '</section>' +
+        '<section class="don-card">' +
+          '<header class="don-banner">' +
+            '<svg class="don-ico" aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M12 21.2C11.7 21.2 11.4 21.1 11.2 20.9C6.1 16.4 2.8 13.4 2.8 9.2C2.8 6.1 5.2 3.8 8.2 3.8C9.9 3.8 11.3 4.6 12 5.9C12.7 4.6 14.1 3.8 15.8 3.8C18.8 3.8 21.2 6.1 21.2 9.2C21.2 13.4 17.9 16.4 12.8 20.9C12.6 21.1 12.3 21.2 12 21.2Z" fill="#ff3b5c" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.4 8.8C6.6 7.4 7.5 6.5 8.8 6.3" stroke="#ffd6de" stroke-width="1.5" stroke-linecap="round"/><path d="M19.6 1.6L20.3 3.4L22.1 4.1L20.3 4.8L19.6 6.6L18.9 4.8L17.1 4.1L18.9 3.4Z" fill="#fde047"/></svg>' +
+            '<h3 class="don-title" data-i18n="secDonate">' + esc(tr('secDonate')) + '</h3>' +
+            '<span class="don-status" id="donStatus"></span>' +
+            '<p class="don-desc" data-i18n="donateDesc">' + esc(tr('donateDesc')) + '</p>' +
+          '</header>' +
+          '<article class="don-row is-xlayer">' +
+            '<span class="don-net-lbl">' +
+              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/></svg>' +
+              '<span>USDT · X Layer</span>' +
+            '</span>' +
+            '<button type="button" class="don-copy" data-don-addr="XKOde2f6fbcdace36d5ceebdf545e992d3036269259">' +
+              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
+              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
+            '</button>' +
+            '<code class="don-addr">XKOde2f6fbcdace36d5ceebdf545e992d3036269259</code>' +
+          '</article>' +
+          '<article class="don-row is-tron">' +
+            '<span class="don-net-lbl">' +
+              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 3.5L17.5 5.8L21.5 9.2L10.8 21.5Z"/><path d="M2.5 3.5L12.2 10.6L17.5 5.8"/><path d="M12.2 10.6L21.5 9.2"/><path d="M12.2 10.6L10.8 21.5"/></svg>' +
+              '<span>USDT · Tron TRC20</span>' +
+            '</span>' +
+            '<button type="button" class="don-copy" data-don-addr="TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA">' +
+              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
+              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
+            '</button>' +
+            '<code class="don-addr">TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA</code>' +
+          '</article>' +
+        '</section>' +
+        '</div>' +
       '</div>' +
       '<aside class="col-side">' +
         '<section class="inst-card" id="sec-install">' +
@@ -1159,39 +1358,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '</footer>' +
           '<span class="status" id="status"></span>' +
         '</section>' +
-        '<section class="don-card">' +
-          '<header class="don-banner">' +
-            '<svg class="don-ico" aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M12 21.2C11.7 21.2 11.4 21.1 11.2 20.9C6.1 16.4 2.8 13.4 2.8 9.2C2.8 6.1 5.2 3.8 8.2 3.8C9.9 3.8 11.3 4.6 12 5.9C12.7 4.6 14.1 3.8 15.8 3.8C18.8 3.8 21.2 6.1 21.2 9.2C21.2 13.4 17.9 16.4 12.8 20.9C12.6 21.1 12.3 21.2 12 21.2Z" fill="#ff3b5c" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.4 8.8C6.6 7.4 7.5 6.5 8.8 6.3" stroke="#ffd6de" stroke-width="1.5" stroke-linecap="round"/><path d="M19.6 1.6L20.3 3.4L22.1 4.1L20.3 4.8L19.6 6.6L18.9 4.8L17.1 4.1L18.9 3.4Z" fill="#fde047"/></svg>' +
-            '<h3 class="don-title" data-i18n="secDonate">' + esc(tr('secDonate')) + '</h3>' +
-            '<span class="don-status" id="donStatus"></span>' +
-            '<p class="don-desc" data-i18n="donateDesc">' + esc(tr('donateDesc')) + '</p>' +
-          '</header>' +
-          '<article class="don-row is-xlayer">' +
-            '<span class="don-net-lbl">' +
-              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/></svg>' +
-              '<span>USDT · X Layer</span>' +
-            '</span>' +
-            '<button type="button" class="don-copy" data-don-addr="XKOde2f6fbcdace36d5ceebdf545e992d3036269259">' +
-              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
-              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
-            '</button>' +
-            '<code class="don-addr">XKOde2f6fbcdace36d5ceebdf545e992d3036269259</code>' +
-          '</article>' +
-          '<article class="don-row is-tron">' +
-            '<span class="don-net-lbl">' +
-              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 3.5L17.5 5.8L21.5 9.2L10.8 21.5Z"/><path d="M2.5 3.5L12.2 10.6L17.5 5.8"/><path d="M12.2 10.6L21.5 9.2"/><path d="M12.2 10.6L10.8 21.5"/></svg>' +
-              '<span>USDT · Tron TRC20</span>' +
-            '</span>' +
-            '<button type="button" class="don-copy" data-don-addr="TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA">' +
-              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
-              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
-            '</button>' +
-            '<code class="don-addr">TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA</code>' +
-          '</article>' +
-        '</section>' +
       '</aside>' +
     '</div>' +
-    '</main>' +
+    '</main></div>' +
     '<div class="modal-backdrop hidden" id="bugReportModal" role="dialog" aria-modal="true" aria-labelledby="bugModalTitle">' +
       '<div class="modal-card">' +
         '<div class="modal-head">' +
@@ -1343,7 +1512,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'let lastBlItems = null;' +
     'let lastCfgStr = "";' +
     'let savedCfgSnapshot = null;' +
-    'let themePref = "auto";' +
+    'let themePref = "dark";' +
     'let langOnlySelOn = false;' +
     'let statusTimer = null;' +
     'const ALL_SORT_KEYS = ["dub", "qual", "bitrate", "speed", "prov"];' +
@@ -2467,17 +2636,46 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (langSearchClearEl) langSearchClearEl.addEventListener("click", () => { if (langSearchEl) { langSearchEl.value = ""; langSearchEl.focus(); } filterLangCards(); });' +
     'if (langOnlySelEl) langOnlySelEl.addEventListener("click", () => { langOnlySelOn = !langOnlySelOn; langOnlySelEl.classList.toggle("is-active", langOnlySelOn); filterLangCards(); });' +
     '[blMediaInp, blProvInp, blUrlInp].forEach(el => { if (el) el.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); const b = document.getElementById("blAddBtn"); if (b) b.click(); } }); });' +
-    '(function initSecNav() {' +
-    '  const pills = [...document.querySelectorAll("#secNav .sec-pill[data-sec]")];' +
-    '  if (!pills.length) return;' +
-    '  const setAct = (id) => pills.forEach(p => p.classList.toggle("is-active", p.dataset.sec === id));' +
-    '  pills.forEach(p => p.addEventListener("click", () => setAct(p.dataset.sec)));' +
-    '  if (typeof IntersectionObserver !== "function") return;' +
-    '  const obs = new IntersectionObserver((entries) => {' +
-    '    const vis = entries.filter(e => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);' +
-    '    if (vis.length) setAct(vis[0].target.id);' +
-    '  }, { rootMargin: "-10% 0px -70% 0px", threshold: 0 });' +
-    '  pills.forEach(p => { const el = document.getElementById(p.dataset.sec); if (el) obs.observe(el); });' +
+    '(function initPaneRouter() {' +
+    'const app = document.querySelector(".app");' +
+    'const links = [...document.querySelectorAll("#secNav [data-pane]")];' +
+    'const panes = [...document.querySelectorAll(".pane[data-pane]")];' +
+    'if (!app || !links.length || !panes.length) return;' +
+    'const KEY = "lanettirr.pane";' +
+    'const mq = window.matchMedia ? window.matchMedia("(min-width: 1240px)") : { matches: false };' +
+    'const ids = panes.map(p => p.dataset.pane);' +
+    'let lastMain = "genel";' +
+    'let cur = "genel";' +
+    'const valid = (id) => id === "kurulum" || ids.indexOf(id) !== -1;' +
+    'function show(id, userNav) {' +
+    'if (!valid(id)) id = "genel";' +
+    'cur = id;' +
+    'if (id !== "kurulum") lastMain = id;' +
+    'const mainId = id === "kurulum" ? (mq.matches ? lastMain : "") : id;' +
+    'panes.forEach(p => p.classList.toggle("is-active", p.dataset.pane === mainId));' +
+    'const navId = (id === "kurulum" && mq.matches) ? lastMain : id;' +
+    'links.forEach(a => { const on = a.dataset.pane === navId; a.classList.toggle("is-active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });' +
+    'app.setAttribute("data-pane", id);' +
+    'try { localStorage.setItem(KEY, id); } catch {}' +
+    'if (userNav) window.scrollTo({ top: 0, behavior: "auto" });' +
+    '}' +
+    'function route(initial) {' +
+    'const h = decodeURIComponent((location.hash || "").slice(1));' +
+    'if (h && valid(h)) { show(h, !initial); return; }' +
+    'if (h) {' +
+    'const el = document.getElementById(h);' +
+    'const host = el && el.closest ? el.closest(".pane[data-pane]") : null;' +
+    'if (h === "sec-install") { show("kurulum", !initial); return; }' +
+    'if (host) { show(host.dataset.pane, false); el.scrollIntoView({ block: "start" }); return; }' +
+    '}' +
+    'let saved = "";' +
+    'try { saved = localStorage.getItem(KEY) || ""; } catch {}' +
+    'show(valid(saved) ? saved : "genel", false);' +
+    'try { history.replaceState(null, "", "#" + cur); } catch {}' +
+    '}' +
+    'window.addEventListener("hashchange", () => route(false));' +
+    'if (mq.addEventListener) mq.addEventListener("change", () => show(cur, false));' +
+    'route(true);' +
     '})();' +
     'applyTheme(themePref);' +
     'let telemetryState = Object.assign({ consent: null, consentAt: null, lastTelemetryAt: null, intervalHours: 24, installIdShort: "", ingestEnabled: true, logSummary: [] }, INIT_TELEMETRY || {});' +
