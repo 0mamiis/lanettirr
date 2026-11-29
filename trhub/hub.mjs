@@ -611,6 +611,7 @@ const EN_REPOS = [
   'https://raw.githubusercontent.com/Wiojelt/Nuvio-Addons/main/manifest.json',
   'https://raw.githubusercontent.com/phuanh004/direct-streams-providers/main/manifest.json',
   'https://raw.githubusercontent.com/davybrieu/vixeo-providers/main/manifest.json',
+  'https://raw.githubusercontent.com/Diegiwg/nuvio-repos/main/manifest.json',
 ];
 function enRepoManifest() {
   const seen = new Set();
@@ -632,7 +633,7 @@ function enRepoManifest() {
   return {
     name: 'EN Hub',
     version: '1.0.0',
-    description: 'Yabancı sağlayıcılar (10 EN depo: All-in-One, Yoru, Michat88, Streamline, Asura, Ray, A2R14N, rareanime, KhooLy, flix-dlp), tekilleştirilmiş.',
+    description: 'Yabancı sağlayıcılar (14 EN depo: All-in-One, Yoru, Michat88, Streamline, Asura, Ray, A2R14N, rareanime, KhooLy, flix-dlp, Wiojelt, DirectStreams, Vixeo, FMHY), tekilleştirilmiş.',
     author: 'EN Hub',
     scrapers,
   };

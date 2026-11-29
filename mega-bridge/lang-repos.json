@@ -5,7 +5,7 @@
     "native": "English",
     "flag": "🇬🇧",
     "kind": "enhub",
-    "note": "EN Hub (154+ kaynak, 13 EN depo, torrent yok)",
+    "note": "EN Hub (195+ kaynak, 14 EN depo, torrent yok)",
     "cs3Repos": [
       {
         "name": "Phisher CS3",
@@ -14,6 +14,10 @@
       {
         "name": "AdmKnight CS3",
         "url": "https://raw.githubusercontent.com/admknight/CloudstreamExtensions/builds/repo.json"
+      },
+      {
+        "name": "PlavioHD CS3",
+        "url": "https://raw.githubusercontent.com/kotlinsyd/plaviohd/builds/repo.json"
       }
     ]
   },
@@ -49,6 +53,10 @@
       {
         "name": "Harley ES CS3",
         "url": "https://raw.githubusercontent.com/harley654321/cloudstream-extensiones/main/repo.json"
+      },
+      {
+        "name": "Storm-ext ES CS3",
+        "url": "https://raw.githubusercontent.com/redblacker8/storm-ext/refs/heads/builds/repo.json"
       }
     ]
   },
@@ -113,6 +121,10 @@
       {
         "name": "Harley ES CS3",
         "url": "https://raw.githubusercontent.com/harley654321/cloudstream-extensiones/main/repo.json"
+      },
+      {
+        "name": "Storm-ext ES CS3",
+        "url": "https://raw.githubusercontent.com/redblacker8/storm-ext/refs/heads/builds/repo.json"
       }
     ]
   },
@@ -134,6 +146,10 @@
       {
         "name": "NiakVIO FR",
         "url": "https://raw.githubusercontent.com/niakw/NiakVIO/main/manifest.json"
+      },
+      {
+        "name": "Sources FR (Movix)",
+        "url": "https://raw.githubusercontent.com/jeanmailpoubelle-rgb/Nuvio_movix/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -144,6 +160,14 @@
       {
         "name": "FrenchRepo CS3",
         "url": "https://raw.githubusercontent.com/mouradchaouche/cloudstream-frenchrepo/main/repo.json"
+      },
+      {
+        "name": "French Replay CS3",
+        "url": "https://github.com/aslafy-z/cloudstream-plugins/releases/download/catalog-stable/repo.json"
+      },
+      {
+        "name": "Yorik FR CS3",
+        "url": "https://raw.githubusercontent.com/yorik100/Cloudstream/refs/heads/builds/repo.json"
       }
     ]
   },
@@ -162,6 +186,10 @@
       {
         "name": "FrenchPlugin",
         "url": "https://raw.githubusercontent.com/SatanMerde/TheFrenchPluginNuvio/main/manifest.json"
+      },
+      {
+        "name": "Sources FR (Movix)",
+        "url": "https://raw.githubusercontent.com/jeanmailpoubelle-rgb/Nuvio_movix/main/manifest.json"
       }
     ]
   },
@@ -185,6 +213,10 @@
       {
         "name": "DCEnhance DE CS3",
         "url": "https://raw.githubusercontent.com/dcenhance/dcext/main/repo.json"
+      },
+      {
+        "name": "AllForU DE CS3",
+        "url": "https://raw.githubusercontent.com/RVRBEAST76/allforu-repo/builds/repo.json"
       }
     ]
   },
@@ -225,20 +257,16 @@
       {
         "name": "Ivadz PT",
         "url": "https://raw.githubusercontent.com/Ivadzf/ivadz-nuvio-repo/main/manifest.json"
-      },
-      {
-        "name": "PT-BR Fontes",
-        "url": "https://raw.githubusercontent.com/nathanael540/nuvio-fontes-ptbr-plugin/main/manifest.json"
-      },
-      {
-        "name": "Saimuel PT",
-        "url": "https://raw.githubusercontent.com/saimuelbr/saimuel-nuvio-repo/main/manifest.json"
       }
     ],
     "cs3Repos": [
       {
         "name": "Hexated PT-PT CS3",
         "url": "https://raw.githubusercontent.com/hexated/cloudstream-extensions-hexated/builds/plugins.json"
+      },
+      {
+        "name": "Saimuel PT-BR CS3",
+        "url": "https://raw.githubusercontent.com/saimuelbr/saimuelrepo/refs/heads/main/builds/repo.json"
       }
     ]
   },
@@ -255,16 +283,8 @@
         "url": "https://raw.githubusercontent.com/Ivadzf/ivadz-nuvio-repo/main/manifest.json"
       },
       {
-        "name": "PT-BR Fontes",
-        "url": "https://raw.githubusercontent.com/nathanael540/nuvio-fontes-ptbr-plugin/main/manifest.json"
-      },
-      {
         "name": "Kamirama PT-BR",
         "url": "https://raw.githubusercontent.com/kaminarizz/Kamirama-Plugin/main/manifest.json"
-      },
-      {
-        "name": "Saimuel PT-BR",
-        "url": "https://raw.githubusercontent.com/saimuelbr/saimuel-nuvio-repo/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -298,6 +318,10 @@
       {
         "name": "Hexated RU CS3",
         "url": "https://raw.githubusercontent.com/ethansieg/recloudstream-cloudstream-extensions-hexated/builds/repo.json"
+      },
+      {
+        "name": "AllForU RU CS3",
+        "url": "https://raw.githubusercontent.com/RVRBEAST76/allforu-repo/builds/repo.json"
       }
     ]
   },
@@ -325,10 +349,6 @@
         "url": "https://raw.githubusercontent.com/Zer0cipher/Re-3arabi-Addon-Nuvio-Fork/main/manifest.json"
       },
       {
-        "name": "Arabic Cinema Hub",
-        "url": "https://raw.githubusercontent.com/7aledomar-dotcom/arabic-cinema-hub/main/manifest.json"
-      },
-      {
         "name": "3arabi Providers",
         "url": "https://raw.githubusercontent.com/mosa321211/my-nuvio-providers/main/manifest.json"
       },
@@ -345,6 +365,14 @@
       {
         "name": "CS-AR CS3",
         "url": "https://raw.githubusercontent.com/mo7AmMeD64/cs-ar/main/repo/repo.json"
+      },
+      {
+        "name": "Mark Eshia AR CS3",
+        "url": "https://codeberg.org/Mark_Eshia/arab/raw/branch/builds/repo.json"
+      },
+      {
+        "name": "SM-ARB CS3",
+        "url": "https://raw.githubusercontent.com/sagemoon1996/cloudstream-repo/builds/repo.json"
       }
     ]
   },
@@ -512,6 +540,10 @@
       {
         "name": "MrXtron HI CS3",
         "url": "https://raw.githubusercontent.com/MrXtron/CloudStream-Extension/builds/repo.json"
+      },
+      {
+        "name": "CNCVerse HI CS3",
+        "url": "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
       }
     ]
   },
@@ -533,12 +565,20 @@
       {
         "name": "Viu ID",
         "url": "https://raw.githubusercontent.com/arakurumi/nuvio-viu-providers/main/manifest.json"
+      },
+      {
+        "name": "Nuvio SubIndo",
+        "url": "https://raw.githubusercontent.com/Dhimno/nuvio-provider/main/manifest.json"
       }
     ],
     "cs3Repos": [
       {
         "name": "IndoStream CS3",
         "url": "https://raw.githubusercontent.com/TeKuma25/IndoStream/builds/repo.json"
+      },
+      {
+        "name": "Ndeleng ID CS3",
+        "url": "https://raw.githubusercontent.com/paranparanjare-bot/ndeleng/master/repo.json"
       }
     ]
   },
@@ -689,7 +729,13 @@
     "native": "Čeština",
     "flag": "🇨🇿",
     "kind": "enhub_subset",
-    "note": "Çoklu dil EN Hub + çapraz ses eşleşmesi"
+    "note": "Çoklu dil EN Hub + çapraz ses eşleşmesi",
+    "cs3Repos": [
+      {
+        "name": "AllForU CS3",
+        "url": "https://raw.githubusercontent.com/RVRBEAST76/allforu-repo/builds/repo.json"
+      }
+    ]
   },
   "ro": {
     "code": "ro",
@@ -714,6 +760,12 @@
       {
         "name": "Magyar Nuvio",
         "url": "https://raw.githubusercontent.com/Player798xy/nuvio-magyar-plugin/main/manifest.json"
+      }
+    ],
+    "cs3Repos": [
+      {
+        "name": "AllForU HU CS3",
+        "url": "https://raw.githubusercontent.com/RVRBEAST76/allforu-repo/builds/repo.json"
       }
     ]
   },
@@ -793,6 +845,14 @@
       {
         "name": "Phisher BN CS3",
         "url": "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json"
+      },
+      {
+        "name": "CNCVerse BN CS3",
+        "url": "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
+      },
+      {
+        "name": "Wizdier BN CS3",
+        "url": "https://raw.githubusercontent.com/Wizdier/Wizdier-CloudstreamRepo-Builds/main/repo.json"
       }
     ]
   },
@@ -833,6 +893,10 @@
       {
         "name": "Phisher TA CS3",
         "url": "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json"
+      },
+      {
+        "name": "CNCVerse TA CS3",
+        "url": "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
       }
     ]
   },
@@ -864,6 +928,10 @@
       {
         "name": "Phisher TE CS3",
         "url": "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json"
+      },
+      {
+        "name": "CNCVerse TE CS3",
+        "url": "https://raw.githubusercontent.com/NivinCNC/CNCVerse-Cloud-Stream-Extension/refs/heads/builds/CNC.json"
       }
     ]
   },
