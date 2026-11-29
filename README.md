@@ -58,7 +58,7 @@
 
 - **All-in-One Android APK (64-bit & 32-bit TV Box)**: Built-in Node.js, FFmpeg, native CloudStream host, D-Pad remote navigation, auto-start on boot, and SHA-256 verified in-app updates.
 - **Global Catalogs & Platform Lists (Auto-Language)**: Automatically adapts to your selected primary language & region across 46 languages — showing Local Movies/Series plus regional Netflix, Disney+, Prime Video, Max, Apple TV+, and local streaming platforms (e.g. Tabii/Gain/Exxen in TR, Hulu/Peacock/Paramount+ in US, RTL+/Joyn in DE) for Nuvio & Stremio.
-- **Live TV & Custom M3U**: Built-in Turkish Live TV plus support for adding your own M3U URL or `.m3u` playlist from the config panel.
+- **Live TV & Custom M3U**: Built-in Live TV plus support for adding your own M3U URL or `.m3u` playlist from the config panel.
 - **Custom Repos, Backup & LAN Sync**: Add custom Nuvio/CS3 repos, export/import your full setup as JSON, and share over local Wi-Fi with one-tap QR code for TV Boxes.
 
 ![Android APK](https://img.shields.io/badge/Android_APK_(Recommended)-16a34a?style=for-the-badge&logo=android&logoColor=white)
@@ -71,7 +71,6 @@ No Termux, no terminal commands, and no manual dependencies required — Node.js
 2. Open **Lanettirr** — all 5 services start automatically and the config panel opens right inside the app.
 3. Tap **Pil** (Battery) once if prompted to allow background playback.
 4. For **Android TV Box** or another device on the same Wi-Fi, turn on **TV Box / Local Network (LAN)** in the Install tab (and tap **QR** to scan the link), or enable **Auto-start on boot** inside the app's **Log** menu.
-5. Updates are built into the app with automatic SHA-256 verification.
 
 ![Windows](https://img.shields.io/badge/Windows-0284c7?style=for-the-badge)
 
