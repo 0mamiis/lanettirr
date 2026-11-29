@@ -2168,7 +2168,7 @@ function parseConfig(raw) {
   const mixSync = !(p.get("mixsync") === "0" || p.get("mixsync") === "false");
   const liveTvEnabled = !(p.get("ltv") === "0" || p.get("ltv") === "false");
   const trCatRaw = p.get("trcat");
-  const trCatEnabled = trCatRaw === null ? langs.includes("tr") : !(trCatRaw === "0" || trCatRaw === "false");
+  const trCatEnabled = trCatRaw === null ? true : !(trCatRaw === "0" || trCatRaw === "false");
   const trCatList = (p.get("trcatl") || "").split(",").map(s => s.trim()).filter(Boolean);
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
@@ -2476,7 +2476,7 @@ function manifestForConfig(cfg) {
   const baseMeta = stremioMeta || { version: getLocalVersion(), resources: ["stream"], types: ["movie", "series"], idPrefixes: ["tt", "tmdb:"], catalogs: [] };
   const wantLive = cfg.liveTv !== false;
   const liveCatalogs = wantLive ? liveTv.getCatalogDefs(orderHubLangs(cfg), LANG_CATALOG) : [];
-  const trCatalogs = cfg.trCat ? trCatalog.getCatalogDefs(cfg.trCatList) : [];
+  const trCatalogs = cfg.trCat ? trCatalog.getCatalogDefs(cfg.trCatList, orderHubLangs(cfg)) : [];
   const allCatalogs = trCatalogs.concat(liveCatalogs);
   const hasLive = liveCatalogs.length > 0;
   const hasAnyCat = allCatalogs.length > 0;
@@ -2491,7 +2491,7 @@ function manifestForConfig(cfg) {
     catalogs: hasAnyCat ? allCatalogs : (baseMeta.catalogs || []),
     id: "community.lanettirr." + slug + (cfg.mode === "mega" ? ".mega" : ""),
     name: shortName,
-    description: "Lanettirr (" + ls.join(", ") + ") · Direct VOD" + (trCatalogs.length ? " + TR Catalog" : "") + (hasLive ? " + Live TV" : "") + " (no torrents)",
+    description: "Lanettirr (" + ls.join(", ") + ") · Direct VOD" + (trCatalogs.length ? " + Catalogs" : "") + (hasLive ? " + Live TV" : "") + " (no torrents)",
     behaviorHints: { configurable: true, configurationRequired: false },
   };
 }
@@ -4406,12 +4406,14 @@ function buildNuvioRepoManifest(cfg) {
     }
   }
   if (cfg && cfg.trCat) {
-    const trCatalogs = trCatalog.getCatalogDefs(cfg.trCatList);
+    const catLangs = orderHubLangs(cfg);
+    const trCatalogs = trCatalog.getCatalogDefs(cfg.trCatList, catLangs);
+    const hubMeta = trCatalog.getHubMeta(catLangs);
     if (trCatalogs.length) {
       scrapers = scrapers.concat([{
         id: "hub_trcat",
-        name: "TR Katalog",
-        description: "Türk Filmleri, Türk Dizileri ve Platform Katalogları (Netflix, Disney+, Prime, Max, Apple TV+, Tabii)",
+        name: hubMeta.name,
+        description: hubMeta.description,
         version: "2.0.0",
         author: "Lanettirr",
         supportedTypes: ["movie", "series"],
@@ -4419,7 +4421,7 @@ function buildNuvioRepoManifest(cfg) {
         catalogs: trCatalogs,
         filename: "p/trcat.js",
         enabled: true,
-        contentLanguage: ["tr"],
+        contentLanguage: hubMeta.contentLanguage,
       }]);
     }
   }
@@ -7059,10 +7061,11 @@ async function handleHttpRequest(req, res) {
   if (nrtc) {
     const q = new URL(req.url, origin).searchParams;
     try {
-      const out = await trCatalog.getCatalogMetas(q.get("id") || "lanettirr_tr_movies", q.get("type") || "movie", {
+      const out = await trCatalog.getCatalogMetas(q.get("id") || "lanettirr_cat_en_movies", q.get("type") || "movie", {
         genre: q.get("genre") || "",
         search: q.get("search") || "",
         skip: q.get("skip") || "0",
+        langs: orderHubLangs(cfg),
       });
       json(res, 200, out);
     } catch { json(res, 200, { metas: [] }); }
@@ -7370,6 +7373,7 @@ async function handleHttpRequest(req, res) {
           if (eq > 0) extra[seg.slice(0, eq)] = seg.slice(eq + 1);
         }
       }
+      extra.langs = orderHubLangs(cfg);
       json(res, 200, await trCatalog.getCatalogMetas(catId, extra.type || tp, extra));
     } catch { json(res, 200, { metas: [] }); }
     return;

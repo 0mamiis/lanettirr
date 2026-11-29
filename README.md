@@ -57,7 +57,7 @@
 ### Highlights
 
 - **All-in-One Android APK (64-bit & 32-bit TV Box)**: Built-in Node.js, FFmpeg, native CloudStream host, D-Pad remote navigation, auto-start on boot, and SHA-256 verified in-app updates.
-- **Turkish Catalogs & Platform Lists**: Optional Turkish Movies/Series plus Netflix, Disney+, Prime Video, Max/BluTV, Apple TV+, and Tabii/Gain/Exxen catalogs for Nuvio & Stremio.
+- **Global Catalogs & Platform Lists (Auto-Language)**: Automatically adapts to your selected primary language & region across 46 languages — showing Local Movies/Series plus regional Netflix, Disney+, Prime Video, Max, Apple TV+, and local streaming platforms (e.g. Tabii/Gain/Exxen in TR, Hulu/Peacock/Paramount+ in US, RTL+/Joyn in DE) for Nuvio & Stremio.
 - **Live TV & Custom M3U**: Built-in Turkish Live TV plus support for adding your own M3U URL or `.m3u` playlist from the config panel.
 - **Custom Repos, Backup & LAN Sync**: Add custom Nuvio/CS3 repos, export/import your full setup as JSON, and share over local Wi-Fi with one-tap QR code for TV Boxes.
 

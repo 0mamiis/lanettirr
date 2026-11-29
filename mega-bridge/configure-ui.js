@@ -200,20 +200,20 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const trCatOn = cfg.trCat !== false ? 'checked' : '';
   const trCatListInit = Array.isArray(cfg.trCatList) ? cfg.trCatList.slice() : [];
   const trCatDefs = [
-    { key: 'tr_movies', label: 'Türk Filmleri' },
-    { key: 'tr_series', label: 'Türk Dizileri' },
-    { key: 'tr_netflix', label: 'Netflix TR' },
-    { key: 'tr_disney', label: 'Disney+ TR' },
-    { key: 'tr_prime', label: 'Prime Video TR' },
-    { key: 'tr_max', label: 'Max / BluTV' },
-    { key: 'tr_apple', label: 'Apple TV+ TR' },
-    { key: 'tr_local', label: 'Tabii / Gain / Exxen' }
+    { key: 'tr_movies', label: tr('catChipMovies'), i18n: 'catChipMovies' },
+    { key: 'tr_series', label: tr('catChipSeries'), i18n: 'catChipSeries' },
+    { key: 'tr_netflix', label: 'Netflix' },
+    { key: 'tr_disney', label: 'Disney+' },
+    { key: 'tr_prime', label: 'Prime Video' },
+    { key: 'tr_max', label: 'Max' },
+    { key: 'tr_apple', label: 'Apple TV+' },
+    { key: 'tr_local', label: tr('catChipLocal'), i18n: 'catChipLocal' }
   ];
   const trCatActiveSet = new Set(trCatListInit.length ? trCatListInit : trCatDefs.map(x => x.key));
   const trCatChipsHtml = trCatDefs.map(it =>
     '<label class="trcat-chip' + (trCatActiveSet.has(it.key) ? ' is-on' : '') + '">' +
       '<input class="sr" type="checkbox" data-trcat="' + esc(it.key) + '"' + (trCatActiveSet.has(it.key) ? ' checked' : '') + ' />' +
-      '<span>' + esc(it.label) + '</span>' +
+      '<span' + (it.i18n ? ' data-i18n="' + it.i18n + '"' : '') + '>' + esc(it.label) + '</span>' +
     '</label>'
   ).join('');
 
@@ -1198,9 +1198,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '<label class="switch-wrap">' +
                     '<input class="sr" type="checkbox" id="trCatOn" ' + trCatOn + ' />' +
                     '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                    '<span>Türkçe Katalog &amp; Platform Listeleri</span>' +
+                    '<span data-i18n="catTitle">' + esc(tr('catTitle')) + '</span>' +
                   '</label>' +
-                  '<span class="lim-hint">Nuvio/Stremio ana ekranında Türk Filmleri, Türk Dizileri, Netflix/Disney+/Prime/Max/Tabii listelerini gösterir.</span>' +
+                  '<span class="lim-hint" data-i18n="catHint">' + esc(tr('catHint')) + '</span>' +
                 '</div>' +
                 '<div class="trcat-chips' + (trCatOn ? '' : ' hidden') + '" id="trCatChips">' + trCatChipsHtml + '</div>' +
               '</div>' +
@@ -2193,7 +2193,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (trCatOnEl && trCatOnEl.checked) {' +
     '      const tc = document.createElement("span");' +
     '      tc.className = "p-chip";' +
-    '      tc.textContent = "TR Katalog";' +
+    '      tc.textContent = tr("catPreview");' +
     '      previewChips.appendChild(tc);' +
     '    }' +
     '  } else if (installMode === "cs3") {' +
