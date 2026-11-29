@@ -3,11 +3,15 @@ const fs = require("fs");
 const path = require("path");
 const net = require("net");
 const dns = require("dns");
+const crypto = require("crypto");
 
 const SOURCES_PATH = path.join(__dirname, "livetv-sources.json");
 const PLAYLIST_TTL_MS = 30 * 60 * 1000;
 const MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
 const MAX_CHANNELS_PER_LANG = 300;
+const MAX_CUSTOM_M3U_LISTS = 20;
+const MAX_CUSTOM_M3U_CHANNELS = 500;
+const MAX_CUSTOM_M3U_INLINE_BYTES = 2 * 1024 * 1024;
 const PAGE_SIZE = 100;
 
 const GENRES = [
@@ -129,9 +133,113 @@ function defaultPosterDataUri(name) {
 
 function createLiveTvManager(opts = {}) {
   const checkPublic = typeof opts.isPublicUrl === "function" ? opts.isPublicUrl : isPublicHttpUrl;
+  const dataDir = opts.dataDir || __dirname;
+  const customM3uPath = path.join(dataDir, "custom-m3u.json");
   let sourcesCache = { mtimeMs: 0, data: { version: 1, curated: [], playlists: {} } };
   const langCache = new Map();
   const langInflight = new Map();
+  const customM3uCache = new Map();
+
+  function loadCustomM3uLists() {
+    try {
+      if (!fs.existsSync(customM3uPath)) return [];
+      const j = JSON.parse(fs.readFileSync(customM3uPath, "utf8"));
+      if (!Array.isArray(j)) return [];
+      return j.filter(x => x && typeof x.id === "string" && (typeof x.url === "string" || typeof x.content === "string")).slice(0, MAX_CUSTOM_M3U_LISTS);
+    } catch { return []; }
+  }
+
+  function saveCustomM3uLists(list) {
+    const clean = Array.isArray(list) ? list.slice(0, MAX_CUSTOM_M3U_LISTS) : [];
+    const tmp = customM3uPath + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), "utf8");
+    fs.renameSync(tmp, customM3uPath);
+    customM3uCache.clear();
+    return clean;
+  }
+
+  async function addCustomM3uList({ name, url, content } = {}) {
+    const cleanName = String(name || "").trim().slice(0, 60) || "Özel M3U";
+    const cleanUrl = String(url || "").trim().slice(0, 1024);
+    const cleanContent = typeof content === "string" ? content.trim() : "";
+    if (!cleanUrl && !cleanContent) throw new Error("M3U HTTPS linki veya içerik gerekli");
+    if (cleanUrl) {
+      let u;
+      try { u = new URL(cleanUrl); } catch { throw new Error("Geçersiz M3U URL"); }
+      if (u.protocol !== "https:") throw new Error("Yalnızca HTTPS M3U linklerine izin verilir");
+      if (!(await checkPublic(cleanUrl))) throw new Error("Yerel/özel ağ M3U adresine izin verilmez");
+    }
+    if (cleanContent && Buffer.byteLength(cleanContent, "utf8") > MAX_CUSTOM_M3U_INLINE_BYTES) {
+      throw new Error("M3U dosyası 2 MB sınırını aşıyor");
+    }
+    const items = loadCustomM3uLists();
+    if (items.length >= MAX_CUSTOM_M3U_LISTS) throw new Error("En fazla " + MAX_CUSTOM_M3U_LISTS + " M3U listesi eklenebilir");
+    const id = crypto.randomBytes(5).toString("hex");
+    const entry = {
+      id,
+      name: cleanName,
+      url: cleanUrl || "",
+      content: cleanUrl ? "" : cleanContent,
+      addedAt: Date.now(),
+    };
+    items.push(entry);
+    saveCustomM3uLists(items);
+    return items.map(x => ({ id: x.id, name: x.name, url: x.url, hasInline: Boolean(x.content), addedAt: x.addedAt }));
+  }
+
+  function removeCustomM3uList(id) {
+    const cleanId = String(id || "").trim();
+    const items = loadCustomM3uLists().filter(x => x.id !== cleanId);
+    saveCustomM3uLists(items);
+    return items.map(x => ({ id: x.id, name: x.name, url: x.url, hasInline: Boolean(x.content), addedAt: x.addedAt }));
+  }
+
+  function getCustomM3uSummaries() {
+    return loadCustomM3uLists().map(x => ({ id: x.id, name: x.name, url: x.url, hasInline: Boolean(x.content), addedAt: x.addedAt }));
+  }
+
+  async function getChannelsForCustomM3u(listId) {
+    const cleanId = String(listId || "").trim().toLowerCase();
+    const list = loadCustomM3uLists().find(x => x.id.toLowerCase() === cleanId);
+    if (!list) return [];
+    const hit = customM3uCache.get(cleanId);
+    if (hit && Date.now() - hit.t < PLAYLIST_TTL_MS) return hit.channels;
+    let raw = list.content || "";
+    if (!raw && list.url) {
+      raw = await fetchPlaylistSafe(list.url, 12000).catch(() => "");
+    }
+    const parsed = parseM3u(raw);
+    const bySlug = new Map();
+    const channels = [];
+    for (const item of parsed) {
+      if (channels.length >= MAX_CUSTOM_M3U_CHANNELS) break;
+      if (!item || !item.url || (!item.url.startsWith("http://") && !item.url.startsWith("https://"))) continue;
+      const disp = cleanDisplayName(item.title) || "Kanal";
+      const baseSlug = (normChannelKey(disp) || ("ch" + (channels.length + 1))).slice(0, 48);
+      let slug = baseSlug;
+      let n = 2;
+      while (bySlug.has(slug)) { slug = baseSlug + "_" + n++; }
+      const ch = {
+        id: "ltv:m3u_" + list.id + ":" + slug,
+        slug,
+        lang: "m3u_" + list.id,
+        name: disp,
+        category: normalizeCategory(item.group, disp),
+        logo: item.logo && (item.logo.startsWith("http://") || item.logo.startsWith("https://")) ? item.logo : "",
+        streams: [{
+          url: item.url,
+          label: list.name,
+          res: parseRes(item.title) || 0,
+          curated: false,
+          headers: item.headers || {},
+        }],
+      };
+      bySlug.set(slug, ch);
+      channels.push(ch);
+    }
+    customM3uCache.set(cleanId, { t: Date.now(), channels });
+    return channels;
+  }
 
   function loadSources() {
     try {
@@ -186,7 +294,7 @@ function createLiveTvManager(opts = {}) {
 
   function getCatalogDefs(langs, langCatalog) {
     const supported = getSupportedLangs(langs);
-    return supported.map(code => {
+    const base = supported.map(code => {
       const meta = langCatalog && langCatalog[code];
       const label = meta && meta.name ? (meta.name + " (" + code.toUpperCase() + ")") : code.toUpperCase();
       return {
@@ -200,11 +308,23 @@ function createLiveTvManager(opts = {}) {
         ],
       };
     });
+    const custom = loadCustomM3uLists().map(m => ({
+      type: "tv",
+      id: "lanettirr_tv_m3u_" + m.id,
+      name: "M3U · " + m.name,
+      extra: [
+        { name: "genre", options: GENRES, isRequired: false },
+        { name: "search", isRequired: false },
+        { name: "skip", isRequired: false },
+      ],
+    }));
+    return base.concat(custom);
   }
 
   async function getChannelsForLang(code) {
     const c = String(code || "").toLowerCase().trim();
     if (!c) return [];
+    if (c.startsWith("m3u_")) return getChannelsForCustomM3u(c.slice(4));
     loadSources();
     const hit = langCache.get(c);
     if (hit && Date.now() - hit.t < PLAYLIST_TTL_MS) return hit.list;
@@ -424,7 +544,7 @@ function createLiveTvManager(opts = {}) {
     return { curatedCount: src.curated.length, playlistLangs: playlistLangs.length, updatedAt: src.updatedAt || "" };
   }
 
-  return { GENRES, getSupportedLangs, getCatalogDefs, getChannelsForLang, getCatalogMetas, getChannelMeta, getChannelStreams, buildNuvioLiveTvJs, getStats };
+  return { GENRES, getSupportedLangs, getCatalogDefs, getChannelsForLang, getCatalogMetas, getChannelMeta, getChannelStreams, buildNuvioLiveTvJs, getStats, loadCustomM3uLists, saveCustomM3uLists, addCustomM3uList, removeCustomM3uList, getCustomM3uSummaries };
 }
 
 module.exports = { createLiveTvManager, parseM3u, normChannelKey };

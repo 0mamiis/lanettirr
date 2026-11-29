@@ -4,6 +4,7 @@
 //   video: frame-to-frame motion energy (language independent)
 // A result is accepted only when several measurements agree.
 import { spawn } from 'node:child_process';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -27,6 +28,27 @@ export function isSafeSyncSource(raw) {
     if (host === '::' || host === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(host) || /^::ffff:/i.test(host)) return false;
   }
   return true;
+}
+function isPrivSyncIp(ip) {
+  const s = String(ip || '').replace(/^\[|\]$/g, '').toLowerCase().replace(/^::ffff:/, '');
+  const v = net.isIP(s);
+  if (v === 4) { const p = s.split('.').map(Number); return p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224; }
+  if (v === 6) return s === '::' || s === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(s);
+  return true;
+}
+export async function isSafeSyncSourceAsync(raw) {
+  if (!isSafeSyncSource(raw)) return false;
+  let u; try { u = new URL(String(raw || '').trim()); } catch { return false; }
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  if (host === '127.0.0.1' && ALLOWED_SYNC_LOCAL_PORTS.has(port)) return true;
+  if (net.isIP(host)) return !isPrivSyncIp(host);
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+    return Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivSyncIp(a.address));
+  } catch {
+    return false;
+  }
 }
 
 function resolveBin(name) {

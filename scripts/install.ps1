@@ -271,23 +271,42 @@ if ((-not $depsReady) -or (-not [string]::IsNullOrWhiteSpace($DepsZip))) {
         if (-not $zipSource) {
             $zipSource = Join-Path $env:TEMP ('lanettirr-cs-host-deps-' + [Guid]::NewGuid().ToString('N') + '.zip')
             $tempDownload = $true
-            Write-Host ('[indir] cs-host-deps.zip indiriliyor: ' + $DepsUrl) -ForegroundColor Cyan
+            $fallbackDepsUrl = 'https://github.com/0mamiis/lanettirr/releases/download/v2.1.6/cs-host-deps.zip'
+            $urlsToTry = @($DepsUrl)
+            if ($DepsUrl -ne $fallbackDepsUrl) { $urlsToTry += $fallbackDepsUrl }
+            $downloaded = $false
+            $lastErr = ''
             $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
-            if ($curl) {
-                $prevEap = $ErrorActionPreference
-                $ErrorActionPreference = 'Continue'
-                try {
-                    & $curl.Source -fL --retry 3 --retry-delay 2 -o $zipSource $DepsUrl
-                    $curlCode = $LASTEXITCODE
-                } finally {
-                    $ErrorActionPreference = $prevEap
+            foreach ($tryUrl in $urlsToTry) {
+                Write-Host ('[indir] cs-host-deps.zip indiriliyor: ' + $tryUrl) -ForegroundColor Cyan
+                Remove-Item -LiteralPath $zipSource -Force -ErrorAction SilentlyContinue
+                if ($curl) {
+                    $prevEap = $ErrorActionPreference
+                    $ErrorActionPreference = 'Continue'
+                    try {
+                        & $curl.Source -fL --retry 3 --retry-delay 2 -o $zipSource $tryUrl
+                        $curlCode = $LASTEXITCODE
+                    } finally {
+                        $ErrorActionPreference = $prevEap
+                    }
+                    if ($curlCode -eq 0 -and (Test-Path -LiteralPath $zipSource)) {
+                        $downloaded = $true
+                        break
+                    }
+                    $lastErr = 'curl cikis kodu: ' + $curlCode
+                } else {
+                    try {
+                        Invoke-WebRequest -UseBasicParsing -Uri $tryUrl -OutFile $zipSource
+                        $downloaded = $true
+                        break
+                    } catch {
+                        $lastErr = $_.Exception.Message
+                    }
                 }
-                if ($curlCode -ne 0) {
-                    Remove-Item -LiteralPath $zipSource -Force -ErrorAction SilentlyContinue
-                    throw ('cs-host-deps.zip indirilemedi (curl cikis kodu: ' + $curlCode + ').')
-                }
-            } else {
-                Invoke-WebRequest -UseBasicParsing -Uri $DepsUrl -OutFile $zipSource
+            }
+            if (-not $downloaded) {
+                Remove-Item -LiteralPath $zipSource -Force -ErrorAction SilentlyContinue
+                throw ('cs-host-deps.zip indirilemedi (' + $lastErr + ').')
             }
         }
     }

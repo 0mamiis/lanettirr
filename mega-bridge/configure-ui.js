@@ -110,6 +110,19 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   };
   const telBadgeClass = telemetryState.consent === true ? 'is-on' : telemetryState.consent === false ? 'is-off' : 'is-pending';
   const telBadgeKey = telemetryState.consent === true ? 'telStatusAccepted' : telemetryState.consent === false ? 'telStatusDeclined' : 'telStatusUndecided';
+  const rawNet = (opts && opts.networkState && typeof opts.networkState === 'object') ? opts.networkState : {};
+  const networkState = {
+    enabled: Boolean(rawNet.enabled),
+    prefEnabled: Boolean(rawNet.prefEnabled),
+    envLocked: Boolean(rawNet.envLocked),
+    bindHost: String(rawNet.bindHost || '127.0.0.1'),
+    port: Number(rawNet.port) > 0 ? Number(rawNet.port) : 17410,
+    ips: Array.isArray(rawNet.ips) ? rawNet.ips.map((x) => ({ ip: String((x && x.ip) || ''), iface: String((x && x.iface) || ''), kind: String((x && x.kind) || 'lan') })).filter((x) => x.ip) : [],
+    primaryIp: String(rawNet.primaryIp || ''),
+    platform: String(rawNet.platform || ''),
+    isTermux: Boolean(rawNet.isTermux),
+  };
+  if (!networkState.primaryIp && networkState.ips.length) networkState.primaryIp = networkState.ips[0].ip;
   const initUiLang = resolveUiLang((opts && (opts.uiLang || opts.acceptLanguage)) || '');
   const initMeta = UI_LANG_META[initUiLang] || UI_LANG_META.en;
   const initDict = I18N[initUiLang] || I18N.en;
@@ -184,6 +197,25 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const mixLangsInit = Array.isArray(cfg.mixLangs) ? cfg.mixLangs.slice() : [];
   const mixSyncOn = cfg.mixSync !== false ? 'checked' : '';
   const liveTvOn = cfg.liveTv !== false ? 'checked' : '';
+  const trCatOn = cfg.trCat !== false ? 'checked' : '';
+  const trCatListInit = Array.isArray(cfg.trCatList) ? cfg.trCatList.slice() : [];
+  const trCatDefs = [
+    { key: 'tr_movies', label: 'Türk Filmleri' },
+    { key: 'tr_series', label: 'Türk Dizileri' },
+    { key: 'tr_netflix', label: 'Netflix TR' },
+    { key: 'tr_disney', label: 'Disney+ TR' },
+    { key: 'tr_prime', label: 'Prime Video TR' },
+    { key: 'tr_max', label: 'Max / BluTV' },
+    { key: 'tr_apple', label: 'Apple TV+ TR' },
+    { key: 'tr_local', label: 'Tabii / Gain / Exxen' }
+  ];
+  const trCatActiveSet = new Set(trCatListInit.length ? trCatListInit : trCatDefs.map(x => x.key));
+  const trCatChipsHtml = trCatDefs.map(it =>
+    '<label class="trcat-chip' + (trCatActiveSet.has(it.key) ? ' is-on' : '') + '">' +
+      '<input class="sr" type="checkbox" data-trcat="' + esc(it.key) + '"' + (trCatActiveSet.has(it.key) ? ' checked' : '') + ' />' +
+      '<span>' + esc(it.label) + '</span>' +
+    '</label>'
+  ).join('');
 
   const perQualLimitCards = allQuals.map((q) => {
     const val = Number.isInteger(qlimMap[q.id]) ? qlimMap[q.id] : qlimAll;
@@ -678,6 +710,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.topnav-brand .hdr-github:active{transform:scale(.98)}' +
     '.topnav-brand .hdr-github svg{width:18px;height:18px;display:block}' +
     '.topnav-social .hdr-discord{margin-inline-start:0}' +
+    '.apk-ctrls{display:none;align-items:center;gap:6px;margin-inline-start:auto;flex-shrink:0}' +
+    '.apk-ctrls.is-on{display:inline-flex}' +
+    '.apk-pill{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);cursor:pointer;white-space:nowrap;line-height:1;transition:background .15s,border-color .15s}' +
+    '.apk-pill:active{transform:scale(.97)}' +
+    '.apk-pill-stat{cursor:default;background:rgba(102,187,106,.14);border-color:rgba(102,187,106,.32);color:#66bb6a;padding:0 9px;font-size:11px}' +
+    '.apk-pill-stat.is-warn{background:rgba(255,200,87,.14);border-color:rgba(255,200,87,.32);color:#ffc857}' +
+    '.apk-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex-shrink:0}' +
+    '.apk-pill-warn{background:rgba(255,200,87,.14);border-color:rgba(255,200,87,.35);color:#ffc857}' +
+    '.apk-pill-stop{background:rgba(227,106,138,.14);border-color:rgba(227,106,138,.35);color:#e36a8a}' +
+    '@media (max-width:460px){.topnav-brand{gap:7px}.topnav-home{gap:8px}.topnav-brand .brand-logo{width:30px;height:30px;border-radius:10px}.side-name{font-size:15.5px}.topnav-brand .hdr-github,.topnav-brand .hdr-discord{width:28px;height:28px;border-radius:9px}.topnav-brand .hdr-github svg,.topnav-brand .hdr-discord svg{width:15px;height:15px}.apk-ctrls{gap:5px}.apk-pill{height:28px;padding:0 8px;font-size:11px}}' +
     '.topnav-nav{display:inline-flex;align-items:center;gap:4px;padding:4px;border-radius:16px;background:var(--surface);border:1px solid var(--border);box-shadow:0 4px 18px -12px rgba(0,0,0,.22);max-width:100%;overflow-x:auto;scrollbar-width:none}' +
     '.topnav-nav::-webkit-scrollbar{display:none}' +
     '.nav-item{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 14px;border-radius:12px;color:var(--fg-muted);text-decoration:none;font-size:13.5px;font-weight:500;line-height:1;white-space:nowrap;flex-shrink:0;transition:background .16s cubic-bezier(.2,0,0,1),color .16s cubic-bezier(.2,0,0,1),box-shadow .16s cubic-bezier(.2,0,0,1)}' +
@@ -695,12 +737,23 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.hdr-install{display:none;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:999px;background:var(--primary);color:var(--primary-fg);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}' +
     '.hdr-install:hover{background:var(--primary-hover)}' +
     '.hdr-install svg{width:16px;height:16px}' +
-    '.upd-bar{border-radius:16px;background:var(--surface);border-color:var(--border);padding:6px 14px}' +
+    '.upd-bar{border-radius:11px;background:var(--surface-2);border-color:var(--border);padding:0 10px;min-height:36px;gap:4px;box-shadow:none}' +
+    '.upd-top{gap:6px;flex-wrap:nowrap}' +
+    '.upd-left{font-size:12px;font-weight:600;gap:6px;font-variant-numeric:tabular-nums}' +
+    '.upd-dot{width:6px;height:6px}' +
+    '.upd-act{gap:5px}' +
+    '.upd-bar .link-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border-radius:999px;background:transparent;border:0;color:var(--fg-muted);text-decoration:none;white-space:nowrap}' +
+    '.upd-bar .link-btn:hover{background:var(--surface-3);color:var(--fg)}' +
+    '.upd-bar .link-btn svg{width:13px;height:13px;display:block}' +
     '.upd-bar.is-avail,.upd-bar.is-busy{border-color:var(--border-sel);box-shadow:none}' +
     '.upd-bar.is-avail .upd-dot,.upd-bar.is-busy .upd-dot{background:var(--fg);box-shadow:0 0 0 3px var(--sel-chip)}' +
     '.upd-btn,.upd-auto{border-radius:999px}' +
-    '.ui-lang-sel{height:38px;border-radius:12px;background:var(--surface);border-color:var(--border)}' +
+    '.ui-lang-sel{height:36px;border-radius:12px;background:var(--surface);border-color:var(--border)}' +
     '.hui-select__trigger{border-radius:12px;background:var(--surface-2);border-color:var(--border)}' +
+    '.hui-select--compact .hui-select__trigger{height:36px;min-height:36px;padding:0 11px;font-size:12.5px}' +
+    '.hdr-ctrls .icon-btn{width:36px;height:36px;padding:0;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);color:var(--fg-2)}' +
+    '.hdr-ctrls .icon-btn:hover{background:var(--surface-3);border-color:var(--border-strong);transform:none}' +
+    '.hdr-ctrls .icon-btn svg{width:20px;height:20px}' +
     '.hui-select--compact .hui-select__trigger{background:var(--surface);}' +
     '.hui-select__trigger:hover{border-color:var(--border-sel);background:var(--surface-3)}' +
     '.hui-select__popover,html[data-theme="dark"] .hui-select__popover,:root:not([data-theme="light"]) .hui-select__popover{border-radius:16px;background:var(--surface);border-color:var(--border-strong);padding:6px}' +
@@ -791,7 +844,65 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.inst-card .p-chip{background:var(--surface);border:1px solid var(--border-strong);color:var(--fg);border-radius:10px;max-width:100%;overflow-wrap:anywhere;word-break:break-word;white-space:normal;line-height:1.35}' +
     '.inst-card .p-chip.is-head{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
     '.inst-url{background:var(--code-bg);border:1px solid var(--border);color:var(--code-fg);border-radius:14px}' +
+    '.qr-box{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px;border-radius:14px;background:var(--surface-2);border:1px solid var(--border)}' +
+    '.qr-box.hidden{display:none}' +
+    '.qr-svg-wrap{background:#fff;padding:8px;border-radius:10px;line-height:0;box-shadow:0 2px 10px rgba(0,0,0,.25)}' +
+    '.qr-svg-wrap svg{display:block;width:152px;height:152px;shape-rendering:crispEdges}' +
+    '.qr-hint{font-size:11px;color:var(--fg-muted);text-align:center;line-height:1.35;margin:0}' +
+    '.cr-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}' +
+    '.cr-seg{display:inline-flex;background:var(--surface-2);border:1px solid var(--border);border-radius:11px;padding:3px;gap:3px;flex-shrink:0}' +
+    '.cr-seg button{height:32px;padding:0 11px;border:0;border-radius:8px;background:transparent;color:var(--fg-muted);font-size:12px;font-weight:700;cursor:pointer}' +
+    '.cr-seg button.is-active{background:var(--primary);color:var(--primary-fg)}' +
+    '.cr-inp{flex:1 1 200px;min-width:0;height:38px;padding:0 12px;border-radius:11px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);font-size:12.5px;outline:none}' +
+    '.cr-inp:focus{border-color:var(--border-sel)}' +
+    '.cr-list{display:flex;flex-direction:column;gap:8px}' +
+    '.cr-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border)}' +
+    '.cr-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}' +
+    '.cr-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}' +
+    '.cr-badge{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--sel-chip);color:var(--fg);text-transform:uppercase}' +
+    '.cr-name{font-size:12.5px;font-weight:600;color:var(--fg)}' +
+    '.cr-url{font-size:11px;color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+    '.cr-msg{font-size:12px;margin-top:8px;min-height:16px;color:var(--fg-muted)}' +
+    '.cr-msg.is-ok{color:var(--ok)}' +
+    '.cr-msg.is-err{color:var(--danger)}' +
+    '.bk-actions{display:flex;flex-wrap:wrap;gap:8px}' +
+    '.bk-actions .btn{height:38px;padding:0 14px;font-size:12.5px}' +
+    '.bk-paste{margin-top:10px;display:flex;flex-direction:column;gap:8px}' +
+    '.bk-paste.hidden{display:none}' +
+    '.bk-ta{width:100%;min-height:96px;padding:10px 12px;border-radius:12px;border:1px solid var(--border-strong);background:var(--code-bg);color:var(--fg);font-family:ui-monospace,Consolas,monospace;font-size:11.5px;resize:vertical;outline:none}' +
+    '.trcat-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}' +
+    '.trcat-chips.hidden{display:none}' +
+    '.trcat-chip{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;user-select:none;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--fg-muted);transition:background .15s,border-color .15s,color .15s}' +
+    '.trcat-chip.is-on{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
+    'button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible,.lang-item:has(input:focus-visible),.q-item:has(input:focus-visible),.switch-wrap:has(input:focus-visible),.trcat-chip:has(input:focus-visible){outline:2.5px solid var(--fg);outline-offset:2px;box-shadow:0 0 0 5px rgba(255,255,255,.16)}' +
+    '.inst-actions #stremioBtn:not(.hidden){grid-column:1/-1}' +
     '.inst-card .status{color:var(--ok)}' +
+    '.lan-box{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border-radius:16px;background:var(--surface-2);border:1px solid var(--border);min-width:0;transition:border-color .15s}' +
+    '.lan-box.is-on{border-color:color-mix(in srgb,var(--ok) 48%,var(--border))}' +
+    '.lan-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}' +
+    '.lan-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12.5px;font-weight:600;color:var(--fg);min-width:0}' +
+    '.lan-switch .switch-track{width:32px;height:18px}' +
+    '.lan-switch .switch-thumb{width:12px;height:12px;top:2px;left:2px}' +
+    '.lan-switch input:checked + .switch-track .switch-thumb{transform:translateX(14px)}' +
+    'html[dir="rtl"] .lan-switch .switch-thumb{left:auto;right:2px}' +
+    'html[dir="rtl"] .lan-switch input:checked + .switch-track .switch-thumb{transform:translateX(-14px)}' +
+    '.lan-ico{color:var(--fg-2);flex-shrink:0}' +
+    '.lan-box.is-on .lan-ico{color:var(--ok)}' +
+    '.lan-head-right{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}' +
+    '.lan-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--surface);border:1px solid var(--border);color:var(--fg-muted);white-space:nowrap}' +
+    '.lan-badge.is-on{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--border))}' +
+    '.lan-refresh{width:24px;height:24px;padding:0;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--fg-muted);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:color .12s,border-color .12s,background .12s}' +
+    '.lan-refresh:hover{color:var(--fg);border-color:var(--border-sel);background:var(--surface-3)}' +
+    '.lan-details{display:flex;flex-direction:column;gap:8px}' +
+    '.lan-ips{display:flex;flex-wrap:wrap;gap:6px}' +
+    '.lan-ip-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);font-size:11px;font-weight:600;cursor:pointer;font-family:inherit;transition:background .12s,border-color .12s,color .12s;max-width:100%}' +
+    '.lan-ip-chip code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;font-weight:700}' +
+    '.lan-ip-chip .lan-iface{color:var(--fg-muted);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:110px}' +
+    '.lan-ip-chip:hover{background:var(--surface-3);border-color:var(--border-sel)}' +
+    '.lan-ip-chip.is-active{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
+    '.lan-ip-chip.is-active .lan-iface{color:color-mix(in srgb,var(--primary-fg) 80%,transparent)}' +
+    '.lan-hint{margin:0;font-size:11.5px;line-height:1.4;color:var(--fg-muted)}' +
+    '.lan-hint.is-err{color:#f31260}' +
     '.don-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);padding:18px;gap:12px;box-shadow:none}' +
     '.don-title{color:var(--fg);font-size:16px;font-weight:600}' +
     '.don-desc{color:var(--fg-muted)}' +
@@ -834,9 +945,26 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.pane-title{font-size:24px;line-height:30px}' +
     '}' +
     '@media (max-width:640px){' +
-    '.hdr-right{margin-inline-start:0}' +
-    '.hdr-ctrls{flex-wrap:wrap}' +
-    '.ui-lang-wrap{flex:1}' +
+    '.shell{padding:10px 12px 44px}' +
+    '.hdr{gap:0;padding-bottom:0;margin-bottom:10px}' +
+    '.pane-title{display:none}' +
+    '.hdr-right{margin-inline-start:0;width:100%;flex-direction:row;align-items:center;flex-wrap:nowrap;gap:6px}' +
+    '.hdr-right:has(.upd-bar.is-busy,.upd-bar.is-avail,.upd-bar.is-err){flex-wrap:wrap}' +
+    '.upd-bar{width:auto;flex:0 0 auto;padding:0 8px 0 10px;min-height:34px;height:34px;border-radius:11px}' +
+    '.upd-bar.is-busy,.upd-bar.is-avail,.upd-bar.is-err{width:100%;height:auto;padding:6px 10px}' +
+    '.upd-top{flex-direction:row;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:5px}' +
+    '.upd-msg{white-space:nowrap;font-size:11.5px}' +
+    '.upd-act{width:auto;gap:4px;flex-wrap:nowrap}' +
+    '.upd-btn{min-height:26px;height:26px;padding:0 10px;flex:0 0 auto;font-size:11px}' +
+    '.hdr-ctrls{flex:1 1 auto;min-width:0;width:auto;flex-wrap:nowrap;align-items:center;gap:6px}' +
+    '.ui-lang-wrap{flex:1 1 auto;min-width:0}' +
+    '.ui-lang-sel{height:34px;font-size:12.5px}' +
+    '.hui-select--compact .hui-select__trigger{height:34px;min-height:34px;padding:0 10px;font-size:12px;border-radius:11px}' +
+    '.hdr-install{width:34px;height:34px;padding:0;justify-content:center;border-radius:11px;flex-shrink:0}' +
+    '.hdr-install span{display:none}' +
+    '.hdr-install svg{width:16px;height:16px}' +
+    '.hdr-ctrls .icon-btn{width:34px;height:34px;padding:0;border-radius:11px;flex-shrink:0}' +
+    '.hdr-ctrls .icon-btn svg{width:18px;height:18px}' +
     '.panel{border-radius:20px}' +
     '.panel-head{padding:14px 16px}' +
     '.panel-body{padding:14px 16px}' +
@@ -854,13 +982,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '</style></head><body><div class="app">' +
     '<div class="topnav">' +
     '<div class="topnav-in">' +
-    '<div class="topnav-brand"><a class="topnav-home" href="#genel"><img class="brand-logo" src="/brand-icon.jpg" alt="Lanettirr" width="36" height="36" /><span class="side-name">Lanettirr</span></a><span class="topnav-social"><a class="hdr-github" href="https://github.com/0mamiis/lanettirr" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg></a><a class="hdr-discord" href="https://discord.gg/FSAVeeGHe" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg></a></span></div>' +
+    '<div class="topnav-brand"><a class="topnav-home" href="#genel"><img class="brand-logo" src="/brand-icon.jpg" alt="Lanettirr" width="36" height="36" /><span class="side-name">Lanettirr</span></a><span class="topnav-social"><a class="hdr-github" href="https://github.com/0mamiis/lanettirr" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg></a><a class="hdr-discord" href="https://discord.gg/FSAVeeGHe" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg></a></span><div class="apk-ctrls" id="apkCtrls"><span class="apk-pill apk-pill-stat" id="apkStatPill"><span class="apk-dot"></span><span id="apkStatTxt">5/5</span></span><button type="button" class="apk-pill apk-pill-warn hidden" id="apkBatBtn">Pil</button><button type="button" class="apk-pill" id="apkLogBtn">Log</button><button type="button" class="apk-pill apk-pill-stop" id="apkStopBtn">Durdur</button></div></div>' +
     '<nav class="topnav-nav" id="secNav" data-i18n-aria="navMenu" aria-label="' + esc(tr('navMenu')) + '">' +
     '<a class="nav-item is-active" href="#genel" data-pane="genel" aria-current="page"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg></span><span class="nav-label" data-i18n="navGeneral">' + esc(tr('navGeneral')) + '</span></a>' +
     '<a class="nav-item" href="#kaynaklar" data-pane="kaynaklar"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg></span><span class="nav-label" data-i18n="navSources">' + esc(tr('navSources')) + '</span></a>' +
     '<a class="nav-item" href="#siralama" data-pane="siralama"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></span><span class="nav-label" data-i18n="navSort">' + esc(tr('navSort')) + '</span></a>' +
     '<a class="nav-item" href="#gelismis" data-pane="gelismis"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg></span><span class="nav-label" data-i18n="navAdvanced">' + esc(tr('navAdvanced')) + '</span></a>' +
-    '<a class="nav-item" href="#destek" data-pane="destek"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></span><span class="nav-label" data-i18n="navHelp">' + esc(tr('navHelp')) + '</span></a>' +
+    '<a class="nav-item" href="#destek" data-pane="destek"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/><path d="m9.5 12 1.8 1.8 3.4-3.6"/></svg></span><span class="nav-label" data-i18n="navHelp">' + esc(tr('navHelp')) + '</span></a>' +
     '<a class="nav-item nav-inst" href="#kurulum" data-pane="kurulum"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/></svg></span><span class="nav-label" data-i18n="navInstall">' + esc(tr('navInstall')) + '</span></a>' +
     '</nav>' +
     '</div>' +
@@ -959,6 +1087,44 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '</div>' +
           '<div class="panel-body"><div class="repo-groups" id="repoGroups"></div></div>' +
         '</section>' +
+        '<section class="panel" id="sec-custom-repos">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>' +
+              '<span class="panel-title">Özel Depo Ekle (Nuvio / CS3)</span>' +
+            '</div>' +
+            '<div class="panel-actions"><span class="count" id="crCount">0</span></div>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="cr-form">' +
+              '<div class="cr-seg" id="crTypeSeg"><button type="button" data-crtype="nuvio" class="is-active">Nuvio</button><button type="button" data-crtype="cs3">CS3</button></div>' +
+              '<input type="url" class="cr-inp" id="crUrlInp" placeholder="https://.../manifest.json veya repo.json" />' +
+              '<button type="button" class="btn btn-primary" id="crAddBtn" style="height:38px;padding:0 16px;font-size:12.5px">Ekle</button>' +
+            '</div>' +
+            '<div class="cr-list" id="crList"></div>' +
+            '<div class="cr-msg" id="crMsg"></div>' +
+          '</div>' +
+        '</section>' +
+        '<section class="panel" id="sec-custom-m3u">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M8 21h8M12 19v2M10 9.5l4.5 2.5-4.5 2.5z"/></svg>' +
+              '<span class="panel-title">Özel M3U / Canlı TV Listesi</span>' +
+            '</div>' +
+            '<div class="panel-actions"><span class="count" id="m3uCount">0</span></div>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="cr-form">' +
+              '<input type="text" class="cr-inp" id="m3uNameInp" style="flex:0 1 160px" placeholder="Liste adı (ör. Kanallarım)" />' +
+              '<input type="url" class="cr-inp" id="m3uUrlInp" placeholder="https://.../liste.m3u veya .m3u8" />' +
+              '<button type="button" class="btn btn-primary" id="m3uAddBtn" style="height:38px;padding:0 16px;font-size:12.5px">Ekle</button>' +
+              '<button type="button" class="btn btn-flat" id="m3uFileBtn" style="height:38px;padding:0 12px;font-size:12px">.m3u Dosya</button>' +
+              '<input type="file" id="m3uFileInp" accept=".m3u,.m3u8,text/plain" style="display:none" />' +
+            '</div>' +
+            '<div class="cr-list" id="m3uList"></div>' +
+            '<div class="cr-msg" id="m3uMsg"></div>' +
+          '</div>' +
+        '</section>' +
         '</div>' +
         '<div class="pane" id="pane-siralama" data-pane="siralama">' +
         '<section class="panel" id="sec-limits">' +
@@ -1026,6 +1192,17 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '</label>' +
                   '<span class="lim-hint" data-i18n="liveTvHint">' + esc(tr('liveTvHint')) + '</span>' +
                 '</div>' +
+              '</div>' +
+              '<div class="setting-block">' +
+                '<div class="ctrl-row">' +
+                  '<label class="switch-wrap">' +
+                    '<input class="sr" type="checkbox" id="trCatOn" ' + trCatOn + ' />' +
+                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
+                    '<span>Türkçe Katalog &amp; Platform Listeleri</span>' +
+                  '</label>' +
+                  '<span class="lim-hint">Nuvio/Stremio ana ekranında Türk Filmleri, Türk Dizileri, Netflix/Disney+/Prime/Max/Tabii listelerini gösterir.</span>' +
+                '</div>' +
+                '<div class="trcat-chips' + (trCatOn ? '' : ' hidden') + '" id="trCatChips">' + trCatChipsHtml + '</div>' +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -1251,6 +1428,28 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<div class="bl-list" id="blList"><span class="count is-plain" data-i18n="loading">' + esc(tr('loading')) + '</span></div>' +
           '</div>' +
         '</section>' +
+        '<section class="panel" id="sec-backup">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>' +
+              '<span class="panel-title">Ayar Yedekle / Geri Yükle</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="bk-actions">' +
+              '<button type="button" class="btn btn-primary" id="bkExportBtn">Yedek İndir (.json)</button>' +
+              '<button type="button" class="btn btn-flat" id="bkCopyBtn">Yedeği Kopyala</button>' +
+              '<button type="button" class="btn btn-flat" id="bkFileBtn">Dosyadan Yükle</button>' +
+              '<button type="button" class="btn btn-flat" id="bkPasteToggleBtn">Yapıştırarak Yükle</button>' +
+              '<input type="file" id="bkFileInp" accept=".json,application/json" style="display:none" />' +
+            '</div>' +
+            '<div class="bk-paste hidden" id="bkPasteBox">' +
+              '<textarea class="bk-ta" id="bkPasteTa" placeholder="Yedek JSON içeriğini buraya yapıştırın..."></textarea>' +
+              '<div class="bk-actions"><button type="button" class="btn btn-primary" id="bkPasteApplyBtn">Yedeği Uygula</button></div>' +
+            '</div>' +
+            '<div class="cr-msg" id="bkMsg"></div>' +
+          '</div>' +
+        '</section>' +
         '</div>' +
         '<div class="pane" id="pane-destek" data-pane="destek">' +
         '<section class="panel" id="sec-support">' +
@@ -1322,7 +1521,33 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<button type="button" data-linkmode="saved" class="is-active" data-i18n="linkSaved">' + esc(tr('linkSaved')) + '</button>' +
             '<button type="button" data-linkmode="inline" data-i18n="linkInline">' + esc(tr('linkInline')) + '</button>' +
           '</nav>' +
+          '<section class="lan-box' + (networkState.enabled ? ' is-on' : '') + '" id="lanBox">' +
+            '<div class="lan-head">' +
+              '<label class="lan-switch">' +
+                '<input class="sr" type="checkbox" id="lanAccessToggle"' + (networkState.enabled ? ' checked' : '') + (networkState.envLocked ? ' disabled' : '') + ' />' +
+                '<span class="switch-track"><span class="switch-thumb"></span></span>' +
+                '<svg class="lan-ico" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>' +
+                '<span data-i18n="lanAccessTitle">' + esc(tr('lanAccessTitle')) + '</span>' +
+              '</label>' +
+              '<div class="lan-head-right">' +
+                '<span class="lan-badge' + (networkState.enabled ? ' is-on' : '') + '" id="lanStatusBadge">' + esc(tr(networkState.envLocked ? 'lanStatusEnv' : (networkState.enabled ? 'lanStatusOn' : 'lanStatusOff'))) + '</span>' +
+                '<button type="button" class="lan-refresh' + (networkState.enabled ? '' : ' hidden') + '" id="lanRefreshBtn" title="' + esc(tr('lanRefreshTitle')) + '" aria-label="' + esc(tr('lanRefreshTitle')) + '"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/><path d="M13.5 2.5v2.6h-2.6"/></svg></button>' +
+              '</div>' +
+            '</div>' +
+            '<div class="lan-details' + (networkState.enabled ? '' : ' hidden') + '" id="lanDetails">' +
+              '<nav class="seg seg-full" id="lanTargetSeg" role="group" data-i18n-aria="lanAccessAria" aria-label="' + esc(tr('lanAccessAria')) + '">' +
+                '<button type="button" data-hostmode="local" class="is-active" data-i18n="lanTargetLocal">' + esc(tr('lanTargetLocal')) + '</button>' +
+                '<button type="button" data-hostmode="lan" data-i18n="lanTargetLan">' + esc(tr('lanTargetLan')) + '</button>' +
+              '</nav>' +
+              '<div class="lan-ips hidden" id="lanIpChips" role="group" data-i18n-aria="lanIpSelectAria" aria-label="' + esc(tr('lanIpSelectAria')) + '"></div>' +
+            '</div>' +
+            '<p class="lan-hint" id="lanHint">' + esc(tr(networkState.enabled ? (networkState.primaryIp ? (networkState.platform === 'win32' ? 'lanHintOnWin' : 'lanHintOn') : 'lanHintNoIp') : 'lanHintOff')) + '</p>' +
+          '</section>' +
           '<code class="inst-url" id="out"></code>' +
+          '<div class="qr-box hidden" id="qrBox">' +
+            '<div class="qr-svg-wrap" id="qrSvgWrap"></div>' +
+            '<p class="qr-hint" id="qrHint"></p>' +
+          '</div>' +
           '<footer class="inst-actions">' +
             '<button class="btn inst-save" id="saveBtn" type="button">' +
               '<span class="unsaved-dot" aria-hidden="true"></span>' +
@@ -1332,6 +1557,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<button class="btn inst-sub" id="copyBtn" type="button">' +
               '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8.5" height="8.5" rx="1.5"/><path d="M10.5 5.5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h2.5"/></svg>' +
               '<span data-i18n="copyBtn">' + esc(tr('copyBtn')) + '</span>' +
+            '</button>' +
+            '<button class="btn inst-sub" id="qrBtn" type="button">' +
+              '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="4.5" height="4.5" rx=".6"/><rect x="9.5" y="2" width="4.5" height="4.5" rx=".6"/><rect x="2" y="9.5" width="4.5" height="4.5" rx=".6"/><path d="M9.5 9.5h2v2h-2zM12.5 12.5h1.5v1.5h-1.5zM9.5 13h1.5M13 9.5v1.5"/></svg>' +
+              '<span>QR</span>' +
             '</button>' +
             '<a class="btn inst-sub hidden" id="stremioBtn" href="#">' +
               '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 3.5H3.5v9h9v-3"/><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.5 8.5"/></svg>' +
@@ -1494,6 +1723,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}' +
     'const APP_VERSION = ' + safeScriptJson(appVersion) + ';' +
     'const INIT_TELEMETRY = ' + safeScriptJson(telemetryState) + ';' +
+    'const INIT_NETWORK = ' + safeScriptJson(networkState) + ';' +
     'const HAS_URL_CFG = ' + safeScriptJson(hasUrlCfg) + ';' +
     'const HAS_SAVED_CFG = ' + safeScriptJson(Boolean(cfg && cfg.raw)) + ';' +
     'const INIT_UI_LANG = ' + safeScriptJson(initUiLang) + ';' +
@@ -1519,6 +1749,22 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const openRepoGroups = {};' +
     'let installMode = "nuvio";' +
     'let linkMode = "saved";' +
+    'let lanState = Object.assign({ enabled: false, envLocked: false, bindHost: "127.0.0.1", port: 17410, ips: [], primaryIp: "", platform: "", isTermux: false }, INIT_NETWORK || {});' +
+    'let lanBusy = false;' +
+    'let lanErrMsg = "";' +
+    'let activeLanIp = lanState.primaryIp || (lanState.ips && lanState.ips[0] && lanState.ips[0].ip) || "";' +
+    'function isLoopbackPageOrigin() { try { const h = (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); return h === "127.0.0.1" || h === "localhost" || h === "::1"; } catch { return true; } }' +
+    'function pageOriginHostname() { try { return (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); } catch { return ""; } }' +
+    'function isLanIpPageOrigin() { const h = pageOriginHostname(); return Boolean(h && Array.isArray(lanState.ips) && lanState.ips.some(x => x.ip === h)); }' +
+    'let hostMode = (lanState.enabled && isLanIpPageOrigin()) ? "lan" : "local";' +
+    'if (isLanIpPageOrigin()) activeLanIp = pageOriginHostname();' +
+    'function getActiveOrigin() {' +
+    '  if (lanState.enabled && hostMode === "lan" && activeLanIp) {' +
+    '    const p = Number(lanState.port) > 0 ? Number(lanState.port) : 17410;' +
+    '    return "http://" + activeLanIp + ":" + p;' +
+    '  }' +
+    '  return ORIGIN;' +
+    '}' +
     'let uiLangPref = "auto";' +
     'let activeUiLang = INIT_UI_LANG;' +
     'let lastBlItems = null;' +
@@ -1612,6 +1858,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const failoverInp = document.getElementById("failoverInp");' +
     'const timeoutInp = document.getElementById("timeoutInp");' +
     'const liveTvOnEl = document.getElementById("liveTvOn");' +
+    'const trCatOnEl = document.getElementById("trCatOn");' +
+    'const trCatChipsEl = document.getElementById("trCatChips");' +
+    'const trCatInputs = [...document.querySelectorAll("input[data-trcat]")];' +
     'const mixOnEl = document.getElementById("mixOn");' +
     'const mixSettingsBox = document.getElementById("mixSettingsBox");' +
     'const mixOnlyWrap = document.getElementById("mixOnlyWrap");' +
@@ -1649,7 +1898,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (msg && ms > 0) statusTimer = setTimeout(() => { statusEl.textContent = ""; statusEl.style.color = ""; }, ms);' +
     '}' +
     'function saveUiPrefs() {' +
-    '  try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ installMode, linkMode, uiLang: uiLangPref, theme: themePref })); } catch {}' +
+    '  try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ installMode, linkMode, hostMode, lanIp: activeLanIp, uiLang: uiLangPref, theme: themePref })); } catch {}' +
     '}' +
     'function applyUiLang(pref, rerender) {' +
     '  uiLangPref = (pref && pref !== "auto" && I18N[pref]) ? pref : "auto";' +
@@ -1678,6 +1927,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (typeof syncTelemetryUi === "function") syncTelemetryUi();' +
     '  if (typeof syncBugSubmitState === "function") syncBugSubmitState();' +
     '  if (typeof syncSuggestSubmitState === "function") syncSuggestSubmitState();' +
+    '  if (typeof renderLanUi === "function") renderLanUi();' +
     '}' +
     'function getSortString() {' +
     '  const activeSort = sortState.filter(x => x.on);' +
@@ -1940,6 +2190,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      lc.textContent = "Live TV";' +
     '      previewChips.appendChild(lc);' +
     '    }' +
+    '    if (trCatOnEl && trCatOnEl.checked) {' +
+    '      const tc = document.createElement("span");' +
+    '      tc.className = "p-chip";' +
+    '      tc.textContent = "TR Katalog";' +
+    '      previewChips.appendChild(tc);' +
+    '    }' +
     '  } else if (installMode === "cs3") {' +
     '    previewHint.textContent = t("previewCs3");' +
     '    const h = document.createElement("span"); h.className = "p-chip is-head"; h.textContent = "CloudStream 3"; previewChips.appendChild(h);' +
@@ -1997,6 +2253,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }' +
     '  const ltvOn = !liveTvOnEl || liveTvOnEl.checked;' +
     '  if (!ltvOn) parts.push("ltv=0");' +
+    '  const trcOn = Boolean(trCatOnEl && trCatOnEl.checked);' +
+    '  parts.push("trcat=" + (trcOn ? "1" : "0"));' +
+    '  if (trcOn && trCatInputs.length) {' +
+    '    const selTrCats = trCatInputs.filter(i => i.checked).map(i => i.dataset.trcat);' +
+    '    if (selTrCats.length && selTrCats.length < trCatInputs.length) parts.push("trcatl=" + selTrCats.join(","));' +
+    '  }' +
     '  const activeRepoIds = new Set(dispLangs.flatMap(c => (REPOS_BY_LANG[c] || []).map(r => r.id)));' +
     '  const offList = [...disabledRepos].filter(id => activeRepoIds.has(id)).sort();' +
     '  if (offList.length) parts.push("off=" + offList.join(","));' +
@@ -2019,9 +2281,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  lastCfgStr = cfg;' +
     '  if (savedCfgSnapshot === null) savedCfgSnapshot = cfg;' +
     '  const sb = document.getElementById("saveBtn"); if (sb) sb.classList.toggle("is-dirty", savedCfgSnapshot !== cfg);' +
-    '  const url = linkMode === "saved" ? (installMode === "nuvio" ? (ORIGIN + "/saved/nuvio-repo/manifest.json") : (installMode === "cs3" ? (ORIGIN + "/saved/cs3/repo.json") : (ORIGIN + "/saved/manifest.json"))) : (installMode === "nuvio" ? (ORIGIN + "/c/" + encodeURIComponent(cfg) + "/nuvio-repo/manifest.json") : (installMode === "cs3" ? (ORIGIN + "/c/" + encodeURIComponent(cfg) + "/cs3/repo.json") : (ORIGIN + "/c/" + encodeURIComponent(cfg + "&mode=direct") + "/manifest.json")));' +
+    '  const baseOrigin = getActiveOrigin();' +
+    '  const url = linkMode === "saved" ? (installMode === "nuvio" ? (baseOrigin + "/saved/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/saved/cs3/repo.json") : (baseOrigin + "/saved/manifest.json"))) : (installMode === "nuvio" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/cs3/repo.json") : (baseOrigin + "/c/" + encodeURIComponent(cfg + "&mode=direct") + "/manifest.json")));' +
     '  document.getElementById("saveBtn").classList.toggle("hidden", linkMode !== "saved");' +
     '  out.textContent = url;' +
+    '  if (typeof renderQrIfOpen === "function") renderQrIfOpen(url);' +
     '  sbtn.classList.toggle("hidden", installMode === "nuvio");' +
     '  const sbtnLbl = document.getElementById("stremioBtnLbl");' +
     '  if (sbtnLbl) sbtnLbl.textContent = t(installMode === "cs3" ? "cs3Btn" : "stremioBtn");' +
@@ -2052,6 +2316,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'hubSeqOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'failoverOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'if (liveTvOnEl) liveTvOnEl.addEventListener("change", () => { renderPreview(); syncOutputUrl(true); });' +
+    'if (trCatOnEl) trCatOnEl.addEventListener("change", () => { if (trCatChipsEl) trCatChipsEl.classList.toggle("hidden", !trCatOnEl.checked); renderPreview(); syncOutputUrl(true); });' +
+    'trCatInputs.forEach(inp => inp.addEventListener("change", () => { const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); syncOutputUrl(true); }));' +
     'bindClampedNumber(failoverInp, 5, 45);' +
     'bindClampedNumber(timeoutInp, 10, 90);' +
     'if (mixOnEl) mixOnEl.addEventListener("change", () => { syncControlStates(); renderPreview(); syncOutputUrl(true); });' +
@@ -2146,6 +2412,105 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  document.querySelectorAll(".seg button[data-linkmode]").forEach(x => x.classList.toggle("is-active", x === b));' +
     '  saveUiPrefs(); renderPreview(); syncOutputUrl(false);' +
     '}));' +
+    'const lanBoxEl = document.getElementById("lanBox");' +
+    'const lanAccessToggle = document.getElementById("lanAccessToggle");' +
+    'const lanStatusBadge = document.getElementById("lanStatusBadge");' +
+    'const lanRefreshBtn = document.getElementById("lanRefreshBtn");' +
+    'const lanDetailsEl = document.getElementById("lanDetails");' +
+    'const lanTargetSeg = document.getElementById("lanTargetSeg");' +
+    'const lanIpChips = document.getElementById("lanIpChips");' +
+    'const lanHintEl = document.getElementById("lanHint");' +
+    'function normalizeLanSelection() {' +
+    '  const list = Array.isArray(lanState.ips) ? lanState.ips : [];' +
+    '  if (!list.length) { activeLanIp = ""; hostMode = "local"; return; }' +
+    '  if (!activeLanIp || !list.some(x => x.ip === activeLanIp)) {' +
+    '    activeLanIp = lanState.primaryIp && list.some(x => x.ip === lanState.primaryIp) ? lanState.primaryIp : list[0].ip;' +
+    '  }' +
+    '  if (!lanState.enabled) hostMode = "local";' +
+    '}' +
+    'function renderLanUi() {' +
+    '  normalizeLanSelection();' +
+    '  const on = Boolean(lanState.enabled);' +
+    '  const list = Array.isArray(lanState.ips) ? lanState.ips : [];' +
+    '  if (lanBoxEl) lanBoxEl.classList.toggle("is-on", on);' +
+    '  if (lanAccessToggle) { lanAccessToggle.checked = on; lanAccessToggle.disabled = Boolean(lanState.envLocked || lanBusy); }' +
+    '  if (lanRefreshBtn) {' +
+    '    lanRefreshBtn.classList.toggle("hidden", !on);' +
+    '    lanRefreshBtn.disabled = lanBusy;' +
+    '    lanRefreshBtn.title = t("lanRefreshTitle");' +
+    '    lanRefreshBtn.setAttribute("aria-label", t("lanRefreshTitle"));' +
+    '  }' +
+    '  if (lanStatusBadge) {' +
+    '    lanStatusBadge.classList.toggle("is-on", on && !lanBusy);' +
+    '    lanStatusBadge.textContent = lanBusy ? t("lanStatusBusy") : (lanState.envLocked ? t("lanStatusEnv") : (on ? t("lanStatusOn") : t("lanStatusOff")));' +
+    '  }' +
+    '  if (lanDetailsEl) lanDetailsEl.classList.toggle("hidden", !on);' +
+    '  const showTargetSeg = on && list.length > 0 && !isLanIpPageOrigin();' +
+    '  if (lanTargetSeg) {' +
+    '    lanTargetSeg.classList.toggle("hidden", !showTargetSeg);' +
+    '    lanTargetSeg.querySelectorAll("button[data-hostmode]").forEach(b => b.classList.toggle("is-active", b.dataset.hostmode === hostMode));' +
+    '  }' +
+    '  if (lanIpChips) {' +
+    '    lanIpChips.innerHTML = "";' +
+    '    const showChips = on && list.length > 0 && (hostMode === "lan" || isLanIpPageOrigin());' +
+    '    lanIpChips.classList.toggle("hidden", !showChips);' +
+    '    if (showChips) {' +
+    '      list.forEach(item => {' +
+    '        const btn = document.createElement("button");' +
+    '        btn.type = "button";' +
+    '        btn.className = "lan-ip-chip" + (item.ip === activeLanIp ? " is-active" : "");' +
+    '        const codeEl = document.createElement("code"); codeEl.textContent = item.ip;' +
+    '        btn.appendChild(codeEl);' +
+    '        if (item.iface) {' +
+    '          const ifEl = document.createElement("span"); ifEl.className = "lan-iface"; ifEl.textContent = item.iface;' +
+    '          btn.appendChild(ifEl);' +
+    '        }' +
+    '        btn.addEventListener("click", () => { activeLanIp = item.ip; hostMode = "lan"; saveUiPrefs(); renderLanUi(); syncOutputUrl(false); });' +
+    '        lanIpChips.appendChild(btn);' +
+    '      });' +
+    '    }' +
+    '  }' +
+    '  if (lanHintEl) {' +
+    '    lanHintEl.classList.toggle("is-err", Boolean(lanErrMsg));' +
+    '    if (lanErrMsg) lanHintEl.textContent = lanErrMsg;' +
+    '    else if (lanState.envLocked) lanHintEl.textContent = tf("lanHintEnv", { host: lanState.bindHost || "0.0.0.0" });' +
+    '    else if (!on) lanHintEl.textContent = t("lanHintOff");' +
+    '    else if (!list.length) lanHintEl.textContent = t("lanHintNoIp");' +
+    '    else lanHintEl.textContent = t(lanState.platform === "win32" ? "lanHintOnWin" : "lanHintOn");' +
+    '  }' +
+    '}' +
+    'document.querySelectorAll("#lanTargetSeg button[data-hostmode]").forEach(b => b.addEventListener("click", () => {' +
+    '  hostMode = b.dataset.hostmode === "lan" ? "lan" : "local";' +
+    '  saveUiPrefs(); renderLanUi(); syncOutputUrl(false);' +
+    '}));' +
+    'async function refreshLanStatus() {' +
+    '  lanBusy = true; lanErrMsg = ""; renderLanUi();' +
+    '  try {' +
+    '    const r = await apiFetch("/api/network/status?t=" + Date.now(), { cache: "no-store" });' +
+    '    const j = await r.json().catch(() => null);' +
+    '    if (r.ok && j && j.ok) { lanState = Object.assign({}, lanState, j); }' +
+    '  } catch {} finally { lanBusy = false; renderLanUi(); syncOutputUrl(false); }' +
+    '}' +
+    'if (lanRefreshBtn) lanRefreshBtn.addEventListener("click", refreshLanStatus);' +
+    'if (lanAccessToggle) lanAccessToggle.addEventListener("change", async () => {' +
+    '  if (lanState.envLocked || lanBusy) return;' +
+    '  const next = Boolean(lanAccessToggle.checked);' +
+    '  lanBusy = true; lanErrMsg = ""; renderLanUi();' +
+    '  try {' +
+    '    const r = await apiFetch("/api/network/lan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) });' +
+    '    const j = await r.json().catch(() => null);' +
+    '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));' +
+    '    lanState = Object.assign({}, lanState, j);' +
+    '    if (lanState.enabled && lanState.ips && lanState.ips.length) { hostMode = "lan"; activeLanIp = activeLanIp && lanState.ips.some(x => x.ip === activeLanIp) ? activeLanIp : (lanState.primaryIp || lanState.ips[0].ip); }' +
+    '    else { hostMode = "local"; }' +
+    '    saveUiPrefs();' +
+    '  } catch (err) {' +
+    '    lanErrMsg = tf("lanErrToggle", { err: (err && err.message) || "error" });' +
+    '    lanState.enabled = !next;' +
+    '  } finally {' +
+    '    lanBusy = false; renderLanUi(); syncOutputUrl(false);' +
+    '  }' +
+    '});' +
     'async function saveToServer(silent) {' +
     '  try {' +
     '    const res = await apiFetch("/api/save-config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cfg: lastCfgStr }) });' +
@@ -2179,6 +2544,76 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (linkMode === "saved") await saveToServer(true);' +
     '  try { await navigator.clipboard.writeText(out.textContent); setStatus(linkMode === "saved" ? t("stSavedCopied") : t("stCopied"), 2500, false); }' +
     '  catch { setStatus(t("stSelectCopy"), 3000, false); }' +
+    '});' +
+    'function encodeQrMatrix(str) {' +
+    '  const bytes = Array.from(new TextEncoder().encode(String(str || "")));' +
+    '  const VER = [null,[26,7,1,19,0,0],[44,10,1,34,0,0],[70,15,1,55,0,0],[100,20,1,80,0,0],[134,26,1,108,0,0],[172,18,2,68,0,0],[196,20,2,78,0,0],[242,24,2,97,0,0],[292,30,2,116,0,0],[346,18,2,68,2,69]];' +
+    '  const ALIGN = [null,[],[6,18],[6,22],[6,26],[6,30],[6,34],[6,22,38],[6,24,42],[6,26,46],[6,28,50]];' +
+    '  let ver = 0;' +
+    '  for (let v = 1; v <= 10; v++) { const capBits = (VER[v][2]*VER[v][3] + VER[v][4]*VER[v][5]) * 8; if (4 + (v < 10 ? 8 : 16) + bytes.length * 8 <= capBits) { ver = v; break; } }' +
+    '  if (!ver) return null;' +
+    '  const ecLen = VER[ver][1], b1 = VER[ver][2], d1 = VER[ver][3], b2 = VER[ver][4], d2 = VER[ver][5];' +
+    '  const totalDataCw = b1 * d1 + b2 * d2; const bits = [];' +
+    '  const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };' +
+    '  pushBits(4, 4); pushBits(bytes.length, ver < 10 ? 8 : 16); bytes.forEach(b => pushBits(b, 8));' +
+    '  const maxBits = totalDataCw * 8;' +
+    '  for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);' +
+    '  while (bits.length % 8 !== 0) bits.push(0);' +
+    '  const data = [];' +
+    '  for (let i = 0; i < bits.length; i += 8) { let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j]; data.push(v); }' +
+    '  for (let i = 0; data.length < totalDataCw; i++) data.push(i % 2 === 0 ? 236 : 17);' +
+    '  const gfMul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 285); z ^= ((y >>> i) & 1) * x; } return z; };' +
+    '  const rsDiv = (deg) => { const r = new Array(deg).fill(0); r[deg - 1] = 1; let rt = 1; for (let i = 0; i < deg; i++) { for (let j = 0; j < deg; j++) { r[j] = gfMul(r[j], rt); if (j + 1 < deg) r[j] ^= r[j + 1]; } rt = gfMul(rt, 2); } return r; };' +
+    '  const rsRem = (bl, div) => { const r = new Array(div.length).fill(0); for (const b of bl) { const f = b ^ r.shift(); r.push(0); for (let i = 0; i < div.length; i++) r[i] ^= gfMul(div[i], f); } return r; };' +
+    '  const div = rsDiv(ecLen); const blocks = []; const eccs = []; let off = 0;' +
+    '  for (let i = 0; i < b1; i++) { const bl = data.slice(off, off + d1); off += d1; blocks.push(bl); eccs.push(rsRem(bl, div)); }' +
+    '  for (let i = 0; i < b2; i++) { const bl = data.slice(off, off + d2); off += d2; blocks.push(bl); eccs.push(rsRem(bl, div)); }' +
+    '  const cw = []; const maxD = Math.max(d1, d2);' +
+    '  for (let i = 0; i < maxD; i++) for (const bl of blocks) if (i < bl.length) cw.push(bl[i]);' +
+    '  for (let i = 0; i < ecLen; i++) for (const ec of eccs) cw.push(ec[i]);' +
+    '  const sz = ver * 4 + 17;' +
+    '  const mod = Array.from({ length: sz }, () => new Uint8Array(sz));' +
+    '  const isFn = Array.from({ length: sz }, () => new Uint8Array(sz));' +
+    '  const setFn = (x, y, dk) => { if (x >= 0 && y >= 0 && x < sz && y < sz) { mod[y][x] = dk ? 1 : 0; isFn[y][x] = 1; } };' +
+    '  for (let i = 0; i < sz; i++) { setFn(6, i, i % 2 === 0); setFn(i, 6, i % 2 === 0); }' +
+    '  const drawFinder = (cx, cy) => { for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) { const d = Math.max(Math.abs(dx), Math.abs(dy)); setFn(cx + dx, cy + dy, d !== 2 && d !== 4); } };' +
+    '  drawFinder(3, 3); drawFinder(sz - 4, 3); drawFinder(3, sz - 4);' +
+    '  const ap = ALIGN[ver];' +
+    '  for (let i = 0; i < ap.length; i++) for (let j = 0; j < ap.length; j++) { if ((i === 0 && j === 0) || (i === 0 && j === ap.length - 1) || (i === ap.length - 1 && j === 0)) continue; const cx = ap[i], cy = ap[j]; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) setFn(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }' +
+    '  let rem = 8; for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 1335); const fmt = ((8 << 10) | rem) ^ 21522;' +
+    '  for (let i = 0; i <= 5; i++) setFn(8, i, ((fmt >>> i) & 1) !== 0); setFn(8, 7, ((fmt >>> 6) & 1) !== 0); setFn(8, 8, ((fmt >>> 7) & 1) !== 0); setFn(7, 8, ((fmt >>> 8) & 1) !== 0);' +
+    '  for (let i = 9; i < 15; i++) setFn(14 - i, 8, ((fmt >>> i) & 1) !== 0); for (let i = 0; i < 8; i++) setFn(sz - 1 - i, 8, ((fmt >>> i) & 1) !== 0); for (let i = 8; i < 15; i++) setFn(8, sz - 15 + i, ((fmt >>> i) & 1) !== 0); setFn(8, sz - 8, true);' +
+    '  if (ver >= 7) { let vr = ver; for (let i = 0; i < 12; i++) vr = (vr << 1) ^ ((vr >>> 11) * 7973); const vb = (ver << 12) | vr; for (let i = 0; i < 18; i++) { const bt = ((vb >>> i) & 1) !== 0; const a = sz - 11 + (i % 3), b = Math.floor(i / 3); setFn(a, b, bt); setFn(b, a, bt); } }' +
+    '  let bi = 0;' +
+    '  for (let right = sz - 1; right >= 1; right -= 2) { if (right === 6) right = 5; for (let vert = 0; vert < sz; vert++) { for (let j = 0; j < 2; j++) { const x = right - j; const y = (((right + 1) & 2) === 0) ? (sz - 1 - vert) : vert; if (!isFn[y][x]) { let dk = false; if (bi < cw.length * 8) { dk = ((cw[bi >>> 3] >>> (7 - (bi & 7))) & 1) !== 0; bi++; } if (((x + y) & 1) === 0) dk = !dk; mod[y][x] = dk ? 1 : 0; } } } }' +
+    '  return mod;' +
+    '}' +
+    'function makeQrSvg(text) {' +
+    '  const m = encodeQrMatrix(text); if (!m) return "";' +
+    '  const sz = m.length, pad = 2, vb = sz + pad * 2; let d = "";' +
+    '  for (let y = 0; y < sz; y++) for (let x = 0; x < sz; x++) if (m[y][x]) d += "M" + (x + pad) + "," + (y + pad) + "h1v1h-1z";' +
+    '  return "<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 " + vb + " " + vb + "\'><rect width=\'100%\' height=\'100%\' fill=\'#fff\'/><path d=\'" + d + "\' fill=\'#111\'/></svg>";' +
+    '}' +
+    'const qrBoxEl = document.getElementById("qrBox");' +
+    'const qrSvgWrapEl = document.getElementById("qrSvgWrap");' +
+    'const qrHintEl = document.getElementById("qrHint");' +
+    'const qrBtnEl = document.getElementById("qrBtn");' +
+    'function renderQrIfOpen(url) {' +
+    '  if (!qrBoxEl || qrBoxEl.classList.contains("hidden")) return;' +
+    '  const u = String(url || (out ? out.textContent : "") || "").trim();' +
+    '  const svg = makeQrSvg(u);' +
+    '  if (qrSvgWrapEl) qrSvgWrapEl.innerHTML = svg || "";' +
+    '  if (qrHintEl) {' +
+    '    if (!svg) qrHintEl.textContent = "Link QR için çok uzun (Sabit Link kullanın).";' +
+    '    else if (/127\.0\.0\.1|localhost/.test(u)) qrHintEl.textContent = "Başka cihaz/TV Box için yukarıdan Yerel Ağ (LAN) açın.";' +
+    '    else qrHintEl.textContent = "Telefon kamerası veya TV Box ile tarayıp linki hızlıca alın.";' +
+    '  }' +
+    '}' +
+    'if (qrBtnEl && qrBoxEl) qrBtnEl.addEventListener("click", async () => {' +
+    '  const willShow = qrBoxEl.classList.contains("hidden");' +
+    '  if (willShow && linkMode === "saved") await saveToServer(true);' +
+    '  qrBoxEl.classList.toggle("hidden", !willShow);' +
+    '  if (willShow) renderQrIfOpen(out ? out.textContent : "");' +
     '});' +
     'let donTimer = null;' +
     'document.querySelectorAll(".don-copy[data-don-addr]").forEach(btn => btn.addEventListener("click", async () => {' +
@@ -2417,6 +2852,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (uiSrc && typeof uiSrc === "object") {' +
     '    if (uiSrc.installMode === "nuvio" || uiSrc.installMode === "aio" || uiSrc.installMode === "cs3") { installMode = uiSrc.installMode; document.querySelectorAll(".seg button[data-install]").forEach(x => x.classList.toggle("is-active", x.dataset.install === installMode)); }' +
     '    if (uiSrc.linkMode === "saved" || uiSrc.linkMode === "inline") { linkMode = uiSrc.linkMode; document.querySelectorAll(".seg button[data-linkmode]").forEach(x => x.classList.toggle("is-active", x.dataset.linkmode === linkMode)); }' +
+    '    if (lanState.enabled && (uiSrc.hostMode === "lan" || uiSrc.hostMode === "local")) hostMode = uiSrc.hostMode;' +
+    '    if (typeof uiSrc.lanIp === "string" && uiSrc.lanIp && lanState.ips && lanState.ips.some(x => x.ip === uiSrc.lanIp)) activeLanIp = uiSrc.lanIp;' +
     '    if (typeof uiSrc.uiLang === "string") uiLangPref = uiSrc.uiLang;' +
     '    if (uiSrc.theme === "dark" || uiSrc.theme === "light" || uiSrc.theme === "auto") themePref = uiSrc.theme;' +
     '  }' +
@@ -2461,10 +2898,34 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const updNowBtn = document.getElementById("updNowBtn");' +
     'const updManualBtn = document.getElementById("updManualBtn");' +
     'const updReloadBtn = document.getElementById("updReloadBtn");' +
+    'const updAutoWrap = document.getElementById("updAutoWrap");' +
     'const updAutoToggle = document.getElementById("updAutoToggle");' +
     'const updTrackEl = document.getElementById("updTrack");' +
     'const updFillEl = document.getElementById("updFill");' +
-    'const updState = { mode: "checking", currentVersion: APP_VERSION, latestVersion: null, canSelfUpdate: false, autoUpdate: true, repoUrl: "https://github.com/0mamiis/lanettirr", stage: "idle", percent: 0, error: "", targetVersion: null };' +
+    'const IS_ANDROID_APK_UI = Boolean(window.LanettirrAndroid && typeof window.LanettirrAndroid.checkApkUpdate === "function");' +
+    'const updState = { mode: "checking", currentVersion: APP_VERSION, latestVersion: null, canSelfUpdate: false, isAndroidApk: IS_ANDROID_APK_UI, autoUpdate: true, repoUrl: "https://github.com/0mamiis/lanettirr", stage: "idle", percent: 0, error: "", targetVersion: null };' +
+    'if (IS_ANDROID_APK_UI && updAutoWrap) updAutoWrap.classList.add("hidden");' +
+    '(function initAndroidUnifiedBar(){' +
+    '  const bar = document.getElementById("apkCtrls");' +
+    '  if (!bar || !window.LanettirrAndroid || typeof window.LanettirrAndroid.openLogs !== "function") return;' +
+    '  bar.classList.add("is-on");' +
+    '  const stPill = document.getElementById("apkStatPill");' +
+    '  const stTxt = document.getElementById("apkStatTxt");' +
+    '  const batBtn = document.getElementById("apkBatBtn");' +
+    '  const logBtn = document.getElementById("apkLogBtn");' +
+    '  const stopBtn = document.getElementById("apkStopBtn");' +
+    '  window.__lanettirrNativeState = function(s) {' +
+    '    if (!s) return;' +
+    '    const r = Number(s.ready || 0), tot = Number(s.total || 5);' +
+    '    if (stTxt) stTxt.textContent = r + "/" + tot;' +
+    '    if (stPill) stPill.classList.toggle("is-warn", r < tot);' +
+    '    if (batBtn) batBtn.classList.toggle("hidden", !s.batteryNeeded);' +
+    '  };' +
+    '  if (logBtn) logBtn.addEventListener("click", () => window.LanettirrAndroid.openLogs());' +
+    '  if (stopBtn) stopBtn.addEventListener("click", () => window.LanettirrAndroid.stopServer());' +
+    '  if (batBtn) batBtn.addEventListener("click", () => window.LanettirrAndroid.openBatterySettings());' +
+    '  try { if (typeof window.LanettirrAndroid.getNativeState === "function") window.__lanettirrNativeState(JSON.parse(window.LanettirrAndroid.getNativeState())); } catch {}' +
+    '})();' +
     'let updPollTimer = null; let updReconnecting = false;' +
     'function updStageText(stage) {' +
     '  if (stage === "starting") return t("updStStarting");' +
@@ -2491,18 +2952,23 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  updTrackEl.classList.add("hidden");' +
     '  updNowBtn.disabled = false;' +
     '  updNowBtn.textContent = t("updNowBtn");' +
-    '  updCheckBtn.textContent = t("updCheckBtn");' +
+    '  updCheckBtn.innerHTML = ' + safeScriptJson('<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/><path d="M13.5 2.5v2.6h-2.6"/></svg>') + ';' +
+    '  updCheckBtn.title = t("updCheckBtn");' +
+    '  updCheckBtn.setAttribute("aria-label", t("updCheckBtn"));' +
     '  if (m === "checking") {' +
-    '    updMsgEl.textContent = t("updChecking");' +
+    '    updMsgEl.textContent = "v" + updState.currentVersion;' +
+    '    updMsgEl.title = t("updChecking");' +
     '  } else if (m === "ok") {' +
     '    updBarEl.classList.add("is-ok");' +
-    '    updMsgEl.textContent = "v" + updState.currentVersion + " · " + t("updUpToDate");' +
+    '    updMsgEl.textContent = "v" + updState.currentVersion;' +
+    '    updMsgEl.title = "v" + updState.currentVersion + " · " + t("updUpToDate");' +
     '    updCheckBtn.classList.remove("hidden");' +
     '  } else if (m === "avail") {' +
     '    updBarEl.classList.add("is-avail");' +
     '    updMsgEl.textContent = tf("updAvailable", { cur: updState.currentVersion, new: updState.latestVersion || "" });' +
     '    updCheckBtn.classList.remove("hidden");' +
-    '    if (updState.canSelfUpdate) { updNowBtn.classList.remove("hidden"); }' +
+    '    if (updState.isAndroidApk) { /* Native Android APK banner handles updates */ }' +
+    '    else if (updState.canSelfUpdate) { updNowBtn.classList.remove("hidden"); }' +
     '    else { updManualBtn.href = updState.repoUrl || "https://github.com/0mamiis/lanettirr"; updManualBtn.classList.remove("hidden"); }' +
     '  } else if (m === "busy") {' +
     '    updBarEl.classList.add("is-busy");' +
@@ -2535,6 +3001,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (j.currentVersion) updState.currentVersion = j.currentVersion;' +
     '    if (j.latestVersion) updState.latestVersion = j.latestVersion;' +
     '    updState.canSelfUpdate = Boolean(j.canSelfUpdate);' +
+    '    if (j.isAndroidApk) { updState.isAndroidApk = true; if (updAutoWrap) updAutoWrap.classList.add("hidden"); }' +
     '    if (typeof j.autoUpdate === "boolean") { updState.autoUpdate = j.autoUpdate; if (updAutoToggle) updAutoToggle.checked = j.autoUpdate; }' +
     '    if (j.repoUrl) updState.repoUrl = j.repoUrl;' +
     '    if (!j.ok) { updState.mode = "err"; updState.error = ""; }' +
@@ -2603,7 +3070,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    else { updState.mode = "err"; updState.error = (j && j.error) || ("HTTP " + r.status); renderUpdateBar(); }' +
     '  } catch { updState.mode = "err"; updState.error = "Network"; renderUpdateBar(); }' +
     '}' +
-    'if (updCheckBtn) updCheckBtn.addEventListener("click", () => checkForUpdateUi(true));' +
+    'if (updCheckBtn) updCheckBtn.addEventListener("click", () => { if (window.LanettirrAndroid && typeof window.LanettirrAndroid.checkApkUpdate === "function") { window.LanettirrAndroid.checkApkUpdate(); return; } checkForUpdateUi(true); });' +
     'if (updNowBtn) updNowBtn.addEventListener("click", startUpdateUi);' +
     'if (updReloadBtn) updReloadBtn.addEventListener("click", () => window.location.reload());' +
     'if (updAutoToggle) updAutoToggle.addEventListener("change", async () => { const next = updAutoToggle.checked; updAutoToggle.disabled = true; try { const r = await apiFetch("/api/update/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) }); const j = await r.json(); if (r.ok && typeof j.autoUpdate === "boolean") { updState.autoUpdate = j.autoUpdate; updAutoToggle.checked = j.autoUpdate; if (j.autoUpdate) schedulePoll(1500, () => pollUpdateStatus(true)); } else { updAutoToggle.checked = !next; } } catch { updAutoToggle.checked = !next; } finally { updAutoToggle.disabled = false; } });' +
@@ -2923,6 +3390,156 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'syncHeroSelects();' +
     'renderAll(false);' +
     'loadBlacklistUi();' +
+    '(function initCustomReposAndBackup(){' +
+    '  let crType = "nuvio";' +
+    '  const crList = document.getElementById("crList");' +
+    '  const crCount = document.getElementById("crCount");' +
+    '  const crMsg = document.getElementById("crMsg");' +
+    '  const crUrlInp = document.getElementById("crUrlInp");' +
+    '  const crAddBtn = document.getElementById("crAddBtn");' +
+    '  const setCrMsg = (txt, cls) => { if (!crMsg) return; crMsg.textContent = txt || ""; crMsg.className = "cr-msg" + (cls ? (" " + cls) : ""); };' +
+    '  document.querySelectorAll("#crTypeSeg button[data-crtype]").forEach(b => b.addEventListener("click", () => {' +
+    '    crType = b.dataset.crtype === "cs3" ? "cs3" : "nuvio";' +
+    '    document.querySelectorAll("#crTypeSeg button[data-crtype]").forEach(x => x.classList.toggle("is-active", x === b));' +
+    '  }));' +
+    '  function renderCustomRepos(items) {' +
+    '    const list = Array.isArray(items) ? items : [];' +
+    '    if (crCount) crCount.textContent = String(list.length);' +
+    '    if (!crList) return;' +
+    '    crList.innerHTML = "";' +
+    '    if (!list.length) { const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = "Henüz özel depo eklenmedi."; crList.appendChild(sp); return; }' +
+    '    list.forEach(it => {' +
+    '      const row = document.createElement("div"); row.className = "cr-item";' +
+    '      const meta = document.createElement("div"); meta.className = "cr-meta";' +
+    '      const top = document.createElement("div"); top.className = "cr-top";' +
+    '      const bdg = document.createElement("span"); bdg.className = "cr-badge"; bdg.textContent = it.type === "cs3" ? "CS3" : "Nuvio";' +
+    '      const nm = document.createElement("span"); nm.className = "cr-name"; nm.textContent = it.name || it.url;' +
+    '      top.append(bdg, nm);' +
+    '      const uEl = document.createElement("div"); uEl.className = "cr-url"; uEl.textContent = it.url;' +
+    '      meta.append(top, uEl);' +
+    '      const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-flat"; del.style.height = "30px"; del.style.padding = "0 10px"; del.style.fontSize = "11.5px"; del.textContent = "Sil";' +
+    '      del.addEventListener("click", async () => {' +
+    '        del.disabled = true;' +
+    '        try { const r = await apiFetch("/api/custom-repos/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomRepos(j.items); setCrMsg("Depo kaldırıldı.", "is-ok"); } else setCrMsg((j && j.error) || "Silinemedi", "is-err"); }' +
+    '        catch { setCrMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
+    '      });' +
+    '      row.append(meta, del); crList.appendChild(row);' +
+    '    });' +
+    '  }' +
+    '  async function loadCustomRepos() { try { const r = await apiFetch("/api/custom-repos"); const j = await r.json(); if (r.ok && j.ok) renderCustomRepos(j.items); } catch {} }' +
+    '  if (crAddBtn) crAddBtn.addEventListener("click", async () => {' +
+    '    const url = crUrlInp ? crUrlInp.value.trim() : "";' +
+    '    if (!url) { setCrMsg("Lütfen bir HTTPS repo linki girin.", "is-err"); return; }' +
+    '    crAddBtn.disabled = true; setCrMsg("Ekleniyor...", "");' +
+    '    try {' +
+    '      const r = await apiFetch("/api/custom-repos/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: crType, url }) });' +
+    '      const j = await r.json();' +
+    '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; renderCustomRepos(j.items); setCrMsg("Özel depo eklendi ve aktifleştirildi.", "is-ok"); }' +
+    '      else setCrMsg((j && j.error) || "Eklenemedi", "is-err");' +
+    '    } catch { setCrMsg("Bağlantı hatası", "is-err"); } finally { crAddBtn.disabled = false; }' +
+    '  });' +
+    '  loadCustomRepos();' +
+    '  const bkMsg = document.getElementById("bkMsg");' +
+    '  const setBkMsg = (txt, cls) => { if (!bkMsg) return; bkMsg.textContent = txt || ""; bkMsg.className = "cr-msg" + (cls ? (" " + cls) : ""); };' +
+    '  async function fetchBackupJson() {' +
+    '    if (linkMode === "saved") await saveToServer(true);' +
+    '    const r = await apiFetch("/api/backup/export"); const j = await r.json();' +
+    '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || "Yedek alınamadı");' +
+    '    return JSON.stringify(j.backup, null, 2);' +
+    '  }' +
+    '  const bkExportBtn = document.getElementById("bkExportBtn");' +
+    '  if (bkExportBtn) bkExportBtn.addEventListener("click", async () => {' +
+    '    try {' +
+    '      const txt = await fetchBackupJson();' +
+    '      const blob = new Blob([txt], { type: "application/json" });' +
+    '      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "lanettirr-backup-v" + APP_VERSION + ".json"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 400);' +
+    '      try { await navigator.clipboard.writeText(txt); } catch {}' +
+    '      setBkMsg("Yedek indirildi (ve panoya kopyalandı).", "is-ok");' +
+    '    } catch (e) { setBkMsg(e.message || "Hata", "is-err"); }' +
+    '  });' +
+    '  const bkCopyBtn = document.getElementById("bkCopyBtn");' +
+    '  if (bkCopyBtn) bkCopyBtn.addEventListener("click", async () => {' +
+    '    try { const txt = await fetchBackupJson(); await navigator.clipboard.writeText(txt); setBkMsg("Yedek JSON panoya kopyalandı.", "is-ok"); } catch (e) { setBkMsg(e.message || "Kopyalanamadı", "is-err"); }' +
+    '  });' +
+    '  async function applyBackupText(rawTxt) {' +
+    '    let parsed;' +
+    '    try { parsed = JSON.parse(String(rawTxt || "").trim()); } catch { setBkMsg("Geçersiz JSON formatı.", "is-err"); return; }' +
+    '    setBkMsg("Geri yükleniyor...", "");' +
+    '    try {' +
+    '      const r = await apiFetch("/api/backup/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ backup: parsed }) });' +
+    '      const j = await r.json();' +
+    '      if (r.ok && j.ok) { setBkMsg("Yedek geri yüklendi! Sayfa yenileniyor...", "is-ok"); setTimeout(() => window.location.reload(), 900); }' +
+    '      else setBkMsg((j && j.error) || "Geri yüklenemedi", "is-err");' +
+    '    } catch { setBkMsg("Bağlantı hatası", "is-err"); }' +
+    '  }' +
+    '  const bkFileBtn = document.getElementById("bkFileBtn");' +
+    '  const bkFileInp = document.getElementById("bkFileInp");' +
+    '  if (bkFileBtn && bkFileInp) {' +
+    '    bkFileBtn.addEventListener("click", () => bkFileInp.click());' +
+    '    bkFileInp.addEventListener("change", () => { const f = bkFileInp.files && bkFileInp.files[0]; if (!f) return; const fr = new FileReader(); fr.onload = () => applyBackupText(fr.result); fr.readAsText(f); bkFileInp.value = ""; });' +
+    '  }' +
+    '  const bkPasteToggleBtn = document.getElementById("bkPasteToggleBtn");' +
+    '  const bkPasteBox = document.getElementById("bkPasteBox");' +
+    '  const bkPasteTa = document.getElementById("bkPasteTa");' +
+    '  const bkPasteApplyBtn = document.getElementById("bkPasteApplyBtn");' +
+    '  if (bkPasteToggleBtn && bkPasteBox) bkPasteToggleBtn.addEventListener("click", () => bkPasteBox.classList.toggle("hidden"));' +
+    '  if (bkPasteApplyBtn && bkPasteTa) bkPasteApplyBtn.addEventListener("click", () => applyBackupText(bkPasteTa.value));' +
+    '  const m3uList = document.getElementById("m3uList");' +
+    '  const m3uCount = document.getElementById("m3uCount");' +
+    '  const m3uMsg = document.getElementById("m3uMsg");' +
+    '  const m3uNameInp = document.getElementById("m3uNameInp");' +
+    '  const m3uUrlInp = document.getElementById("m3uUrlInp");' +
+    '  const m3uAddBtn = document.getElementById("m3uAddBtn");' +
+    '  const m3uFileBtn = document.getElementById("m3uFileBtn");' +
+    '  const m3uFileInp = document.getElementById("m3uFileInp");' +
+    '  const setM3uMsg = (txt, cls) => { if (!m3uMsg) return; m3uMsg.textContent = txt || ""; m3uMsg.className = "cr-msg" + (cls ? (" " + cls) : ""); };' +
+    '  function renderCustomM3u(items) {' +
+    '    const list = Array.isArray(items) ? items : [];' +
+    '    if (m3uCount) m3uCount.textContent = String(list.length);' +
+    '    if (!m3uList) return;' +
+    '    m3uList.innerHTML = "";' +
+    '    if (!list.length) { const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = "Henüz özel M3U listesi eklenmedi."; m3uList.appendChild(sp); return; }' +
+    '    list.forEach(it => {' +
+    '      const row = document.createElement("div"); row.className = "cr-item";' +
+    '      const meta = document.createElement("div"); meta.className = "cr-meta";' +
+    '      const top = document.createElement("div"); top.className = "cr-top";' +
+    '      const bdg = document.createElement("span"); bdg.className = "cr-badge"; bdg.textContent = it.hasInline ? "DOSYA" : "M3U";' +
+    '      const nm = document.createElement("span"); nm.className = "cr-name"; nm.textContent = it.name || "M3U";' +
+    '      top.append(bdg, nm);' +
+    '      const uEl = document.createElement("div"); uEl.className = "cr-url"; uEl.textContent = it.url || "Yerel yüklenmiş M3U listesi";' +
+    '      meta.append(top, uEl);' +
+    '      const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-flat"; del.style.height = "30px"; del.style.padding = "0 10px"; del.style.fontSize = "11.5px"; del.textContent = "Sil";' +
+    '      del.addEventListener("click", async () => {' +
+    '        del.disabled = true;' +
+    '        try { const r = await apiFetch("/api/custom-m3u/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomM3u(j.items); setM3uMsg("M3U listesi kaldırıldı.", "is-ok"); } else setM3uMsg((j && j.error) || "Silinemedi", "is-err"); }' +
+    '        catch { setM3uMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
+    '      });' +
+    '      row.append(meta, del); m3uList.appendChild(row);' +
+    '    });' +
+    '  }' +
+    '  async function loadCustomM3u() { try { const r = await apiFetch("/api/custom-m3u"); const j = await r.json(); if (r.ok && j.ok) renderCustomM3u(j.items); } catch {} }' +
+    '  async function submitM3u(payload) {' +
+    '    setM3uMsg("Ekleniyor...", "");' +
+    '    try {' +
+    '      const r = await apiFetch("/api/custom-m3u/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });' +
+    '      const j = await r.json();' +
+    '      if (r.ok && j.ok) { if (m3uUrlInp) m3uUrlInp.value = ""; if (m3uNameInp) m3uNameInp.value = ""; renderCustomM3u(j.items); setM3uMsg("M3U listesi Canlı TV kataloğuna eklendi.", "is-ok"); }' +
+    '      else setM3uMsg((j && j.error) || "Eklenemedi", "is-err");' +
+    '    } catch { setM3uMsg("Bağlantı hatası", "is-err"); }' +
+    '  }' +
+    '  if (m3uAddBtn) m3uAddBtn.addEventListener("click", async () => {' +
+    '    const url = m3uUrlInp ? m3uUrlInp.value.trim() : "";' +
+    '    const name = m3uNameInp ? m3uNameInp.value.trim() : "";' +
+    '    if (!url) { setM3uMsg("HTTPS M3U linki girin veya .m3u dosyası seçin.", "is-err"); return; }' +
+    '    m3uAddBtn.disabled = true; await submitM3u({ name, url }); m3uAddBtn.disabled = false;' +
+    '  });' +
+    '  if (m3uFileBtn && m3uFileInp) {' +
+    '    m3uFileBtn.addEventListener("click", () => m3uFileInp.click());' +
+    '    m3uFileInp.addEventListener("change", () => { const f = m3uFileInp.files && m3uFileInp.files[0]; if (!f) return; const nm = (m3uNameInp && m3uNameInp.value.trim()) || f.name.replace(/\\.m3u8?$/i, ""); const fr = new FileReader(); fr.onload = () => submitM3u({ name: nm, content: String(fr.result || "") }); fr.readAsText(f); m3uFileInp.value = ""; });' +
+    '  }' +
+    '  loadCustomM3u();' +
+    '  document.addEventListener("focusin", (e) => { try { if (e.target && typeof e.target.scrollIntoView === "function" && window.matchMedia && window.matchMedia("(hover: none)").matches) e.target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {} });' +
+    '})();' +
     '(async () => {' +
     '  try {' +
     '    const r = await apiFetch("/api/update/status?t=" + Date.now(), { cache: "no-store" });' +

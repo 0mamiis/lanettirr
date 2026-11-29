@@ -23,6 +23,9 @@
     <a href="https://github.com/0mamiis/lanettirr/releases/latest">
       <img src="https://img.shields.io/github/v/release/0mamiis/lanettirr?style=for-the-badge&logo=rocket&logoColor=white&label=Release&color=16a34a&labelColor=14532d" alt="Latest Release" />
     </a>
+    <a href="https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-arm64-v8a.apk">
+      <img src="https://img.shields.io/badge/Android_APK-16a34a?style=for-the-badge&logo=android&logoColor=white" alt="Download Android APK" />
+    </a>
     <a href="https://github.com/0mamiis/lanettirr/archive/refs/heads/main.zip">
       <img src="https://img.shields.io/badge/Download_ZIP-0284c7?style=for-the-badge&logo=files&logoColor=white" alt="Download ZIP" />
     </a>
@@ -51,12 +54,33 @@
 
 ## Quick Start
 
+### Highlights
+
+- **All-in-One Android APK (64-bit & 32-bit TV Box)**: Built-in Node.js, FFmpeg, native CloudStream host, D-Pad remote navigation, auto-start on boot, and SHA-256 verified in-app updates.
+- **Turkish Catalogs & Platform Lists**: Optional Turkish Movies/Series plus Netflix, Disney+, Prime Video, Max/BluTV, Apple TV+, and Tabii/Gain/Exxen catalogs for Nuvio & Stremio.
+- **Live TV & Custom M3U**: Built-in Turkish Live TV plus support for adding your own M3U URL or `.m3u` playlist from the config panel.
+- **Custom Repos, Backup & LAN Sync**: Add custom Nuvio/CS3 repos, export/import your full setup as JSON, and share over local Wi-Fi with one-tap QR code for TV Boxes.
+
+![Android APK](https://img.shields.io/badge/Android_APK_(Recommended)-16a34a?style=for-the-badge&logo=android&logoColor=white)
+
+No Termux, no terminal commands, and no manual dependencies required — Node.js, FFmpeg, and a native Android CloudStream host are all bundled inside the open-source APK (source in `android-app/`).
+
+> **Video Setup Guide (Android APK):** _Soon_
+
+1. Download and install [**Lanettirr-arm64-v8a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-arm64-v8a.apk) (64-bit phones & modern TV Boxes) or [**Lanettirr-armeabi-v7a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-armeabi-v7a.apk) (32-bit Mi Box S / Mi Stick / older TV Boxes).
+2. Open **Lanettirr** — all 5 services start automatically and the config panel opens right inside the app.
+3. Tap **Pil** (Battery) once if prompted to allow background playback.
+4. For **Android TV Box** or another device on the same Wi-Fi, turn on **TV Box / Local Network (LAN)** in the Install tab (and tap **QR** to scan the link), or enable **Auto-start on boot** inside the app's **Log** menu.
+5. Updates are built into the app with automatic SHA-256 verification.
+
 ![Windows](https://img.shields.io/badge/Windows-0284c7?style=for-the-badge)
 
 1. Download via [**Download ZIP**](https://github.com/0mamiis/lanettirr/archive/refs/heads/main.zip) or `git clone` and extract.
 2. Run `install.bat` → then `start.bat`.
 
 ![Android Termux](https://img.shields.io/badge/Android_Termux-16a34a?style=for-the-badge&logo=android&logoColor=white)
+
+> **Video Setup Guide (OLD - TERMUX):** [Watch on YouTube](https://youtu.be/BLeFO-JHLOQ)
 
 1. Install [Termux](https://f-droid.org/packages/com.termux/) and [Termux:Widget](https://f-droid.org/packages/com.termux.widget/) from F-Droid.
 2. Open **Termux** and update packages first (whenever output pauses to ask for confirmation, type `Y` and press **Enter**):

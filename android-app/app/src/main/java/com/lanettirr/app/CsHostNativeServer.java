@@ -1,0 +1,1029 @@
+package com.lanettirr.app;
+
+import android.content.Context;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dalvik.system.InMemoryDexClassLoader;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import kotlin.coroutines.EmptyCoroutineContext;
+import kotlinx.coroutines.BuildersKt;
+
+/**
+ * Native Android ART CloudStream (.cs3) host server listening on 127.0.0.1:7200.
+ * Loads .cs3 classes.dex directly via InMemoryDexClassLoader without dex2jar or OpenJDK.
+ */
+public final class CsHostNativeServer {
+    private static final int PORT = 7200;
+    private static final long SYNC_MS = 30L * 60_000L;
+    private static final long FAILED_KEY_TTL_MS = 86_400_000L;
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Set<String> SKIP = new HashSet<>(Arrays.asList(
+        "class", "recommendations", "actors", "trailers", "syncData", "comingSoon",
+        "posterHeaders", "backgroundPosterUrl", "logoUrl", "plot", "tags", "contentRating", "duration"
+    ));
+
+    private final Context appContext;
+    private final File cacheDir;
+    private final File reposFile;
+    private final Map<String, Entry> reg = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> failedKeys = new ConcurrentHashMap<>();
+    private final AtomicBoolean okHttpConfigured = new AtomicBoolean(false);
+    private final Object loadLock = new Object();
+    private final Object dynSyncLock = new Object();
+    private final Map<String, List<String>> dynRepos = new ConcurrentHashMap<>();
+
+    private volatile ServerSocket serverSocket;
+    private volatile boolean running = false;
+    private volatile long lastSync = 0;
+    private volatile String lastSyncNote = "never";
+    private volatile long lastDynSync = 0;
+    private volatile String lastDynSyncNote = "idle";
+
+    private ExecutorService workerPool;
+    private ExecutorService httpPool;
+    private ScheduledExecutorService scheduler;
+    private Thread acceptThread;
+
+    static final class Entry {
+        String name, key, version, lang, url, scope = "core", repoUrl = "";
+        int status;
+        List<String> tvTypes = new ArrayList<>();
+        Set<String> dynLangs = ConcurrentHashMap.newKeySet();
+        List<Object> providers = new ArrayList<>();
+        ClassLoader loader;
+        String error;
+        AtomicInteger ok = new AtomicInteger();
+        AtomicInteger fail = new AtomicInteger();
+    }
+
+    public CsHostNativeServer(Context context, File appRootDir) {
+        this.appContext = context.getApplicationContext();
+        this.cacheDir = new File(appRootDir, "cs-cache");
+        this.reposFile = new File(new File(appRootDir, "cs-host"), "repos.txt");
+    }
+
+    private static ExecutorService boundedPool(int maxThreads, final String name, final boolean daemon) {
+        int n = Math.max(1, maxThreads);
+        ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+            Thread t = new Thread(r, name);
+            t.setDaemon(daemon);
+            return t;
+        });
+        ex.allowCoreThreadTimeOut(true);
+        return ex;
+    }
+
+    private static void log(String m) {
+        LogBuffer.add("cs-host", m);
+    }
+
+    public synchronized void start() throws IOException {
+        if (running) return;
+        cacheDir.mkdirs();
+        workerPool = boundedPool(4, "cs-worker", true);
+        httpPool = boundedPool(6, "cs-http", true);
+        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "cs-sync");
+            t.setDaemon(true);
+            return t;
+        });
+        serverSocket = new ServerSocket(PORT, 32, InetAddress.getByName("127.0.0.1"));
+        running = true;
+        acceptThread = new Thread(this::acceptLoop, "cs-accept");
+        acceptThread.setDaemon(true);
+        acceptThread.start();
+        log("native ART cs-host listening on 127.0.0.1:" + PORT);
+        workerPool.submit(this::sync);
+        scheduler.scheduleWithFixedDelay(() -> {
+            if (!running) return;
+            sync();
+            if (!dynRepos.isEmpty()) syncDynamic(new LinkedHashMap<>(dynRepos));
+        }, SYNC_MS, SYNC_MS, TimeUnit.MILLISECONDS);
+        scheduler.scheduleWithFixedDelay(this::evictOkHttpPools, 5L, 5L, TimeUnit.MINUTES);
+    }
+
+    public synchronized void stop() {
+        running = false;
+        try { if (serverSocket != null) serverSocket.close(); } catch (Throwable ignored) {}
+        serverSocket = null;
+        try { if (scheduler != null) scheduler.shutdownNow(); } catch (Throwable ignored) {}
+        try { if (httpPool != null) httpPool.shutdownNow(); } catch (Throwable ignored) {}
+        try { if (workerPool != null) workerPool.shutdownNow(); } catch (Throwable ignored) {}
+        log("native ART cs-host stopped");
+    }
+
+    public boolean isRunning() {
+        return running && serverSocket != null && !serverSocket.isClosed();
+    }
+
+    public int getLoadedPluginCount() {
+        return reg.size();
+    }
+
+    private void acceptLoop() {
+        while (running) {
+            try {
+                final Socket sock = serverSocket.accept();
+                httpPool.submit(() -> handleSocket(sock));
+            } catch (IOException e) {
+                if (running) log("accept error: " + e.getMessage());
+            }
+        }
+    }
+
+    private void handleSocket(Socket sock) {
+        try (Socket s = sock) {
+            s.setSoTimeout(30000);
+            InputStream in = new BufferedInputStream(s.getInputStream(), 8192);
+            OutputStream out = s.getOutputStream();
+
+            String reqLine = readLine(in);
+            if (reqLine == null || reqLine.isEmpty()) return;
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 2) {
+                writeReply(out, 400, "{\"error\":\"bad request\"}");
+                return;
+            }
+            String method = parts[0].toUpperCase(Locale.ROOT);
+            String rawTarget = parts[1];
+
+            Map<String, String> headers = new HashMap<>();
+            int contentLength = 0;
+            int headerCount = 0;
+            String line;
+            while ((line = readLine(in)) != null && !line.isEmpty()) {
+                if (++headerCount > 64) {
+                    writeReply(out, 400, "{\"error\":\"too many headers\"}");
+                    return;
+                }
+                int col = line.indexOf(':');
+                if (col > 0) {
+                    String k = line.substring(0, col).trim().toLowerCase(Locale.ROOT);
+                    String v = line.substring(col + 1).trim();
+                    headers.put(k, v);
+                    if ("content-length".equals(k)) {
+                        try { contentLength = Integer.parseInt(v); } catch (NumberFormatException ignored) {}
+                    }
+                }
+            }
+            if (contentLength < 0 || contentLength > 262144) {
+                writeReply(out, 413, "{\"error\":\"payload too large\"}");
+                return;
+            }
+            byte[] bodyBytes = new byte[contentLength];
+            int readOff = 0;
+            while (readOff < contentLength) {
+                int n = in.read(bodyBytes, readOff, contentLength - readOff);
+                if (n < 0) break;
+                readOff += n;
+            }
+            if (readOff < contentLength) bodyBytes = Arrays.copyOf(bodyBytes, readOff);
+
+            handleHttp(method, rawTarget, headers, bodyBytes, out);
+        } catch (Throwable t) {
+            // ignore broken pipe from client disconnects
+        }
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(128);
+        int b;
+        while ((b = in.read()) != -1) {
+            if (b == '\n') break;
+            if (b != '\r') bos.write(b);
+            if (bos.size() > 16384) throw new IOException("header line too long");
+        }
+        if (b == -1 && bos.size() == 0) return null;
+        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static void writeReply(OutputStream out, int code, String body) throws IOException {
+        byte[] b = body.getBytes(StandardCharsets.UTF_8);
+        String reason = code == 200 ? "OK" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 400 ? "Bad Request" : "Error";
+        String hdr = "HTTP/1.1 " + code + " " + reason + "\r\n"
+            + "Content-Type: application/json; charset=utf-8\r\n"
+            + "Content-Length: " + b.length + "\r\n"
+            + "Connection: close\r\n\r\n";
+        out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+        out.write(b);
+        out.flush();
+    }
+
+    private static boolean isBrowserCrossOrigin(Map<String, String> hdrs) {
+        String host = hdrs.get("host");
+        if (host != null && !host.isEmpty()) {
+            String h = host.trim().toLowerCase(Locale.ROOT);
+            if (h.startsWith("[")) {
+                if (!h.startsWith("[::1]")) return true;
+            } else {
+                int col = h.indexOf(':');
+                String hn = col >= 0 ? h.substring(0, col) : h;
+                if (!hn.equals("127.0.0.1") && !hn.equals("localhost")) return true;
+            }
+        }
+        String sfs = hdrs.get("sec-fetch-site");
+        if (sfs != null && !sfs.isEmpty() && !sfs.equalsIgnoreCase("same-origin") && !sfs.equalsIgnoreCase("none")) return true;
+        String orig = hdrs.get("origin");
+        return orig != null && !orig.isEmpty();
+    }
+
+    private void handleHttp(String method, String rawTarget, Map<String, String> hdrs, byte[] bodyBytes, OutputStream out) throws IOException {
+        try {
+            URI u = URI.create("http://127.0.0.1" + (rawTarget.startsWith("/") ? rawTarget : "/" + rawTarget));
+            String path = u.getPath();
+            Map<String, String> q = query(u);
+
+            if ("/health".equals(path)) {
+                int dynCnt = 0;
+                for (Entry e : reg.values()) if ("dyn".equals(e.scope) && e.error == null) dynCnt++;
+                writeReply(out, 200, "{\"plugins\":" + reg.size() + ",\"dynPlugins\":" + dynCnt + ",\"lastSync\":" + lastSync + ",\"note\":" + json(lastSyncNote) + ",\"dynNote\":" + json(lastDynSyncNote) + ",\"nativeArt\":true}");
+                return;
+            }
+            if ("/providers".equals(path)) {
+                List<Object> list = new ArrayList<>();
+                for (Entry e : reg.values()) {
+                    for (Object p : e.providers) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        try {
+                            m.put("name", p.getClass().getMethod("getName").invoke(p));
+                            m.put("mainUrl", p.getClass().getMethod("getMainUrl").invoke(p));
+                        } catch (Throwable t) { continue; }
+                        m.put("plugin", e.name); m.put("version", e.version); m.put("status", e.status);
+                        m.put("lang", e.lang); m.put("tvTypes", e.tvTypes); m.put("scope", e.scope);
+                        m.put("repoUrl", e.repoUrl); m.put("dynLangs", new ArrayList<>(e.dynLangs));
+                        m.put("ok", e.ok.get()); m.put("fail", e.fail.get());
+                        list.add(m);
+                    }
+                }
+                writeReply(out, 200, json(list));
+                return;
+            }
+            if ("/sync".equals(path)) {
+                if (isBrowserCrossOrigin(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
+                workerPool.submit(this::sync);
+                writeReply(out, 200, "{\"started\":true}");
+                return;
+            }
+            if ("/dyn-sync".equals(path) && "POST".equals(method)) {
+                if (isBrowserCrossOrigin(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
+                JsonNode root = bodyBytes.length > 0 ? MAPPER.readTree(bodyBytes) : MAPPER.createObjectNode();
+                Map<String, List<String>> reqLangs = new LinkedHashMap<>();
+                JsonNode langsNode = root.path("langs");
+                if (langsNode.isObject()) {
+                    Iterator<Map.Entry<String, JsonNode>> it = langsNode.fields();
+                    while (it.hasNext()) {
+                        Map.Entry<String, JsonNode> fe = it.next();
+                        List<String> urls = new ArrayList<>();
+                        if (fe.getValue().isArray()) {
+                            for (JsonNode uNode : fe.getValue()) {
+                                String us = uNode.asText("").trim();
+                                if (isSafePublicRepoUrl(us)) urls.add(us);
+                            }
+                        }
+                        if (!urls.isEmpty()) reqLangs.put(fe.getKey(), urls);
+                    }
+                }
+                if ("1".equals(q.get("async"))) {
+                    workerPool.submit(() -> syncDynamic(reqLangs));
+                    writeReply(out, 200, "{\"ok\":true,\"started\":true}");
+                } else {
+                    writeReply(out, 200, json(syncDynamic(reqLangs)));
+                }
+                return;
+            }
+
+            Object prov = findProvider(q.containsKey("p") ? q.get("p") : "");
+            if (prov == null) { writeReply(out, 404, "{\"error\":\"unknown provider\"}"); return; }
+            Entry en = entryOf(prov);
+            try {
+                if ("/search".equals(path)) writeReply(out, 200, json(timed(en, 25000, () -> search(prov, q.get("q")))));
+                else if ("/load".equals(path)) writeReply(out, 200, json(timed(en, 30000, () -> load(prov, q.get("url")))));
+                else if ("/links".equals(path)) writeReply(out, 200, json(links(en, prov, q.get("data"))));
+                else writeReply(out, 404, "{\"error\":\"not found\"}");
+            } catch (RuntimeException re) {
+                log("ERR " + path + " " + q.get("p") + ": " + describe(re));
+                writeReply(out, 200, "{\"error\":" + json(describe(re)) + "}");
+            }
+        } catch (Throwable t) {
+            writeReply(out, 500, "{\"error\":" + json(String.valueOf(t)) + "}");
+        }
+    }
+
+    // ---- CloudStream plugin runtime & sync ----
+    private void warmUp() {
+        for (String c : new String[]{
+            "com.lagradost.cloudstream3.MainAPIKt",
+            "com.lagradost.cloudstream3.utils.AppUtils",
+            "com.lagradost.cloudstream3.utils.ExtractorApiKt",
+            "com.lagradost.cloudstream3.utils.Qualities"
+        }) {
+            try { Class.forName(c, true, CsHostNativeServer.class.getClassLoader()); }
+            catch (Throwable t) { log("warmup " + c + ": " + describe(t)); }
+        }
+        configureOkHttpPool();
+    }
+
+    private void configureOkHttpPool() {
+        if (!okHttpConfigured.compareAndSet(false, true)) return;
+        try {
+            Class<?> mainAct = Class.forName("com.lagradost.cloudstream3.MainActivityKt");
+            Class<?> clientCls = Class.forName("okhttp3.OkHttpClient");
+            Class<?> poolCls = Class.forName("okhttp3.ConnectionPool");
+            Constructor<?> poolCtor = poolCls.getConstructor(int.class, long.class, TimeUnit.class);
+            for (String getter : new String[]{"getApp", "getInsecureApp"}) {
+                try {
+                    Object req = mainAct.getMethod(getter).invoke(null);
+                    if (req == null) continue;
+                    Object client = req.getClass().getMethod("getBaseClient").invoke(req);
+                    if (client == null) continue;
+                    Object builder = client.getClass().getMethod("newBuilder").invoke(client);
+                    Object pool = poolCtor.newInstance(8, 30L, TimeUnit.SECONDS);
+                    builder.getClass().getMethod("connectionPool", poolCls).invoke(builder, pool);
+                    Object nextClient = builder.getClass().getMethod("build").invoke(builder);
+                    req.getClass().getMethod("setBaseClient", clientCls).invoke(req, nextClient);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void evictOkHttpPools() {
+        try {
+            Class<?> mainAct = Class.forName("com.lagradost.cloudstream3.MainActivityKt");
+            for (String getter : new String[]{"getApp", "getInsecureApp"}) {
+                try {
+                    Object req = mainAct.getMethod(getter).invoke(null);
+                    if (req == null) continue;
+                    Object client = req.getClass().getMethod("getBaseClient").invoke(req);
+                    if (client == null) continue;
+                    Object pool = client.getClass().getMethod("connectionPool").invoke(client);
+                    if (pool != null) pool.getClass().getMethod("evictAll").invoke(pool);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean isCoreVodPlugin(JsonNode p, String name) {
+        if (p == null || name == null || name.isEmpty()) return false;
+        if (p.path("url").asText("").isEmpty() || p.path("status").asInt(1) == 0) return false;
+        if (name.matches("(?i).*(porn|xham|spank|hentai|uncut|xnxx|xvideo|torrent|magnet|iptv|live[-_ ]?tv|canli[-_ ]?tv|pluto[-_ ]?tv|radio|manga|novel|comic|audiobook|podcast|sports?live|spor(paketi|ts)|trgoals|betmatik|catcast|ardaspor|papazsports|mahsunsports|beyazelma|ailetv|mrc-live|newtvlive).*")) return false;
+        JsonNode tv = p.path("tvTypes");
+        if (tv.isArray() && tv.size() > 0) {
+            boolean hasVod = false;
+            for (JsonNode t : tv) {
+                String v = t.asText("");
+                if (v.equalsIgnoreCase("NSFW")) return false;
+                if (v.equalsIgnoreCase("Movie") || v.equalsIgnoreCase("TvSeries") || v.equalsIgnoreCase("Anime") || v.equalsIgnoreCase("AnimeMovie") || v.equalsIgnoreCase("OVA") || v.equalsIgnoreCase("Cartoon") || v.equalsIgnoreCase("AsianDrama") || v.equalsIgnoreCase("Documentary")) hasVod = true;
+            }
+            if (!hasVod) return false;
+        }
+        return true;
+    }
+
+    private static boolean isDynVodPlugin(JsonNode p, String name) {
+        if (name == null || name.isEmpty()) return false;
+        if (p.path("status").asInt(1) == 0 || p.path("url").asText("").isEmpty()) return false;
+        if (name.matches("(?i).*(porn|xham|spank|hentai|uncut|xnxx|xvideo|torrent|magnet|iptv|live[-_ ]?tv|radio|manga|novel|comic|audiobook|podcast).*")) return false;
+        JsonNode tv = p.path("tvTypes");
+        if (tv.isArray() && tv.size() > 0) {
+            boolean hasVod = false;
+            for (JsonNode t : tv) {
+                String v = t.asText("");
+                if (v.equalsIgnoreCase("NSFW")) return false;
+                if (v.equalsIgnoreCase("Movie") || v.equalsIgnoreCase("TvSeries") || v.equalsIgnoreCase("Anime") || v.equalsIgnoreCase("AnimeMovie") || v.equalsIgnoreCase("OVA") || v.equalsIgnoreCase("Cartoon") || v.equalsIgnoreCase("AsianDrama") || v.equalsIgnoreCase("Documentary")) hasVod = true;
+            }
+            if (!hasVod) return false;
+        }
+        return true;
+    }
+
+    private static boolean langMatchesDyn(String pluginLang, String targetLang, int repoSize) {
+        String tl = targetLang == null ? "" : targetLang.trim().toLowerCase(Locale.ROOT);
+        String pl = pluginLang == null ? "" : pluginLang.trim().toLowerCase(Locale.ROOT);
+        if (tl.isEmpty()) return true;
+        if (pl.isEmpty() || pl.equals("none") || pl.equals("multi") || pl.equals("all")) return repoSize <= 60;
+        String tBase = tl.split("[-_]")[0];
+        String pBase = pl.split("[-_]")[0];
+        if (pl.equals(tl) || pBase.equals(tBase)) return true;
+        if ("zh".equals(tBase) && (pl.startsWith("zh") || pl.equals("cn") || pl.equals("tw") || pl.equals("hk"))) return true;
+        if ("pt".equals(tBase) && (pl.equals("br") || pl.equals("pt-br"))) return true;
+        if ("es".equals(tBase) && (pl.equals("mx") || pl.equals("lat") || pl.equals("es-mx"))) return true;
+        return false;
+    }
+
+    private synchronized void sync() {
+        try {
+            warmUp();
+            cacheDir.mkdirs();
+            long nowMs = System.currentTimeMillis();
+            failedKeys.entrySet().removeIf(fe -> (nowMs - fe.getValue()) >= FAILED_KEY_TTL_MS);
+            List<JsonNode> list = fetchPlugins();
+            Set<String> seen = new HashSet<>();
+            int loaded = 0, failed = 0, skipped = 0;
+            for (JsonNode p : list) {
+                String name = p.path("internalName").asText("");
+                if (!isCoreVodPlugin(p, name)) { skipped++; continue; }
+                String url = p.path("url").asText("");
+                seen.add(name);
+                int status = p.path("status").asInt(1);
+                String hash = p.path("fileHash").asText("");
+                String ver = p.path("version").asText("");
+                String cleanHash = hash.replace("sha256-", "");
+                String suffix = cleanHash.isEmpty() ? ver : cleanHash.substring(0, Math.min(10, cleanHash.length()));
+                String key = (name + "-" + suffix).replaceAll("[^A-Za-z0-9._-]", "_");
+                Entry old = reg.get(name);
+                if (old != null && old.key.equals(key) && old.error == null) {
+                    old.status = status; old.scope = "core"; skipped++; continue;
+                }
+                Long failAt = failedKeys.get(key);
+                if (failAt != null && (nowMs - failAt) < FAILED_KEY_TTL_MS) { skipped++; continue; }
+                try {
+                    loadPlugin(p, name, key, hash, url, status, old, "core", "", null);
+                    failedKeys.remove(key);
+                    loaded++;
+                } catch (Throwable t) {
+                    failed++;
+                    failedKeys.put(key, System.currentTimeMillis());
+                    if (old == null || old.error != null) {
+                        Entry err = new Entry(); err.name = name; err.key = key; err.status = status; err.scope = "core"; err.error = t.toString();
+                        reg.put(name, err);
+                    }
+                    log("plugin " + name + " FAILED: " + t.getMessage());
+                }
+            }
+            for (String n : new ArrayList<>(reg.keySet())) {
+                Entry cur = reg.get(n);
+                if (cur != null && "core".equals(cur.scope) && !seen.contains(n)) removeProviders(reg.remove(n));
+            }
+            if (loaded > 0) { evictOkHttpPools(); System.gc(); }
+            lastSync = System.currentTimeMillis();
+            lastSyncNote = "loaded=" + loaded + " failed=" + failed + " skipped=" + skipped + " total=" + reg.size();
+            log("sync: " + lastSyncNote);
+        } catch (Throwable t) {
+            lastSyncNote = "sync error: " + t;
+            log(lastSyncNote);
+        }
+    }
+
+    private List<JsonNode> fetchRepoPluginList(String repoUrl) {
+        List<JsonNode> out = new ArrayList<>();
+        try {
+            JsonNode root = MAPPER.readTree(httpGetString(repoUrl));
+            List<JsonNode> lists = new ArrayList<>();
+            if (root.isArray()) lists.add(root);
+            else for (JsonNode pl : root.path("pluginLists")) {
+                try { lists.add(MAPPER.readTree(httpGetString(pl.asText().replace("%s", "")))); }
+                catch (Throwable t) { log("dyn pluginList failed " + pl + ": " + t.getMessage()); }
+            }
+            Set<String> seen = new HashSet<>();
+            for (JsonNode l : lists) {
+                for (JsonNode p : l) {
+                    String nm = p.path("internalName").asText("").trim();
+                    if (!nm.isEmpty() && seen.add(nm)) out.add(p);
+                }
+            }
+        } catch (Throwable t) { log("dyn repo failed " + repoUrl + ": " + t.getMessage()); }
+        return out;
+    }
+
+    private Map<String, Object> syncDynamic(Map<String, List<String>> langRepos) {
+        synchronized (dynSyncLock) {
+            Map<String, Object> res = new LinkedHashMap<>();
+            try {
+                warmUp();
+                cacheDir.mkdirs();
+                dynRepos.clear();
+                if (langRepos != null) {
+                    for (Map.Entry<String, List<String>> me : langRepos.entrySet()) {
+                        if (me.getKey() != null && !me.getKey().trim().isEmpty() && me.getValue() != null && !me.getValue().isEmpty()) {
+                            dynRepos.put(me.getKey().trim().toLowerCase(Locale.ROOT), new ArrayList<>(me.getValue()));
+                        }
+                    }
+                }
+                int maxPerLang = 10;
+                int maxTotal = 32;
+                Map<String, List<JsonNode>> fetchedCache = new HashMap<>();
+                Map<String, JsonNode> desiredNode = new LinkedHashMap<>();
+                Map<String, String> desiredRepo = new HashMap<>();
+                Map<String, Set<String>> desiredLangs = new HashMap<>();
+                Map<String, Integer> byLangCount = new LinkedHashMap<>();
+                for (Map.Entry<String, List<String>> me : dynRepos.entrySet()) {
+                    String lang = me.getKey();
+                    int langCount = 0;
+                    for (String repoUrl : me.getValue()) {
+                        if (langCount >= maxPerLang || desiredNode.size() >= maxTotal) break;
+                        List<JsonNode> list = fetchedCache.computeIfAbsent(repoUrl, this::fetchRepoPluginList);
+                        int repoSize = list.size();
+                        for (JsonNode p : list) {
+                            if (langCount >= maxPerLang || desiredNode.size() >= maxTotal) break;
+                            String name = p.path("internalName").asText("").trim();
+                            if (!isDynVodPlugin(p, name)) continue;
+                            if (!langMatchesDyn(p.path("language").asText(""), lang, repoSize)) continue;
+                            Entry existingCore = reg.get(name);
+                            if (existingCore != null && "core".equals(existingCore.scope)) continue;
+                            if (!desiredNode.containsKey(name)) {
+                                desiredNode.put(name, p);
+                                desiredRepo.put(name, repoUrl);
+                                desiredLangs.put(name, new LinkedHashSet<>());
+                            }
+                            if (desiredLangs.get(name).add(lang)) langCount++;
+                        }
+                    }
+                    byLangCount.put(lang, langCount);
+                }
+                int unloaded = 0;
+                for (String n : new ArrayList<>(reg.keySet())) {
+                    Entry cur = reg.get(n);
+                    if (cur != null && "dyn".equals(cur.scope) && !desiredNode.containsKey(n)) {
+                        removeProviders(reg.remove(n));
+                        unloaded++;
+                    }
+                }
+                int loaded = 0, reused = 0, failed = 0;
+                for (Map.Entry<String, JsonNode> de : desiredNode.entrySet()) {
+                    String name = de.getKey();
+                    JsonNode p = de.getValue();
+                    int status = p.path("status").asInt(1);
+                    String hash = p.path("fileHash").asText("");
+                    String url = p.path("url").asText("");
+                    String cleanHash = hash.replace("sha256-", "");
+                    String key = (name + "-" + cleanHash.substring(0, Math.min(10, cleanHash.length()))).replaceAll("[^A-Za-z0-9._-]", "_");
+                    Entry old = reg.get(name);
+                    Set<String> dLangs = desiredLangs.get(name);
+                    String rUrl = desiredRepo.getOrDefault(name, "");
+                    if (old != null && old.key.equals(key) && old.error == null) {
+                        old.status = status; old.repoUrl = rUrl; old.dynLangs.clear();
+                        if (dLangs != null) old.dynLangs.addAll(dLangs);
+                        reused++;
+                        continue;
+                    }
+                    try { loadPlugin(p, name, key, hash, url, status, old, "dyn", rUrl, dLangs); loaded++; }
+                    catch (Throwable t) { failed++; log("dyn plugin " + name + " FAILED: " + t.getMessage()); }
+                }
+                int activeDyn = 0;
+                for (Entry e : reg.values()) if ("dyn".equals(e.scope) && e.error == null) activeDyn++;
+                if (loaded > 0 || unloaded > 0) { evictOkHttpPools(); System.gc(); }
+                lastDynSync = System.currentTimeMillis();
+                lastDynSyncNote = "loaded=" + loaded + " reused=" + reused + " unloaded=" + unloaded + " failed=" + failed + " activeDyn=" + activeDyn;
+                log("dyn-sync: " + lastDynSyncNote);
+                res.put("ok", true); res.put("loaded", loaded); res.put("reused", reused);
+                res.put("unloaded", unloaded); res.put("failed", failed); res.put("activeDyn", activeDyn);
+                res.put("byLang", byLangCount);
+            } catch (Throwable t) {
+                lastDynSyncNote = "error: " + t;
+                log("dyn-sync error: " + t);
+                res.put("ok", false); res.put("error", String.valueOf(t));
+            }
+            return res;
+        }
+    }
+
+    private List<JsonNode> fetchPlugins() throws Exception {
+        List<String> urls = new ArrayList<>();
+        if (reposFile.exists() && reposFile.canRead()) {
+            String raw = readFileUtf8(reposFile);
+            for (String l : raw.split("\r?\n")) {
+                l = l.trim();
+                if (!l.isEmpty() && !l.startsWith("#")) urls.add(l);
+            }
+        }
+        if (urls.isEmpty()) {
+            urls.add("https://raw.githubusercontent.com/F0Rextasy/bigbullapp-cs/builds/plugins.json");
+        }
+        List<JsonNode> merged = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        for (String u : urls) {
+            try {
+                JsonNode root = MAPPER.readTree(httpGetString(u));
+                List<JsonNode> lists = new ArrayList<>();
+                if (root.isArray()) lists.add(root);
+                else for (JsonNode pl : root.path("pluginLists")) {
+                    try { lists.add(MAPPER.readTree(httpGetString(pl.asText().replace("%s", "")))); }
+                    catch (Throwable t) { log("pluginList failed " + pl + ": " + t.getMessage()); }
+                }
+                for (JsonNode l : lists) for (JsonNode p : l) if (seenNames.add(p.path("internalName").asText())) merged.add(p);
+            } catch (Throwable t) { log("repo failed " + u + ": " + t.getMessage()); }
+        }
+        return merged;
+    }
+
+    private void loadPlugin(JsonNode p, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs) throws Exception {
+        String safeKey = key.replace("..", "_").replaceAll("^\\.+", "");
+        if (safeKey.isEmpty()) safeKey = "plugin";
+        File cacheRoot = cacheDir.getCanonicalFile();
+        File cs3 = new File(cacheRoot, safeKey + ".cs3").getCanonicalFile();
+        if (!cs3.getPath().startsWith(cacheRoot.getPath() + File.separator)) {
+            throw new IOException("unsafe plugin cache key");
+        }
+        if (!cs3.exists() || cs3.length() == 0) {
+            byte[] data = httpGetBytes(url);
+            String want = hash.replace("sha256-", "").toLowerCase(Locale.ROOT);
+            String got = hex(MessageDigest.getInstance("SHA-256").digest(data));
+            if (!want.isEmpty() && !want.equals(got)) {
+                throw new IOException("hash mismatch");
+            }
+            try (FileOutputStream fos = new FileOutputStream(cs3)) { fos.write(data); }
+        }
+        String pluginClass;
+        byte[] dexBytes;
+        try (ZipFile z = new ZipFile(cs3)) {
+            ZipEntry mfEntry = z.getEntry("manifest.json");
+            ZipEntry dexEntry = z.getEntry("classes.dex");
+            if (mfEntry == null || dexEntry == null) throw new IOException("invalid cs3 archive");
+            try (InputStream mis = z.getInputStream(mfEntry)) {
+                pluginClass = MAPPER.readTree(mis).path("pluginClassName").asText();
+            }
+            try (InputStream dis = z.getInputStream(dexEntry)) {
+                dexBytes = readAllBytes(dis, 32 * 1024 * 1024);
+            }
+        }
+        Entry e = new Entry();
+        e.name = name; e.key = key; e.status = status; e.version = p.path("version").asText();
+        e.lang = p.path("language").asText(""); e.url = url; e.scope = scope != null ? scope : "core";
+        e.repoUrl = repoUrl != null ? repoUrl : "";
+        if (dynLangs != null) e.dynLangs.addAll(dynLangs);
+        for (JsonNode t : p.path("tvTypes")) e.tvTypes.add(t.asText());
+
+        synchronized (loadLock) {
+            ClassLoader cl = new InMemoryDexClassLoader(ByteBuffer.wrap(dexBytes), CsHostNativeServer.class.getClassLoader());
+            Class<?> pc = cl.loadClass(pluginClass);
+            Object plugin = pc.getDeclaredConstructor().newInstance();
+            List<Object> all = allProviders();
+            int before = all.size();
+            boolean did = false;
+            for (Method m : pc.getMethods()) {
+                if (m.getName().equals("load") && m.getParameterCount() == 1) {
+                    m.invoke(plugin, appContext);
+                    did = true;
+                    break;
+                }
+            }
+            if (!did) pc.getMethod("load").invoke(plugin);
+            all = allProviders();
+            e.providers = new ArrayList<>(all.subList(before, all.size()));
+            e.loader = cl;
+            if (old != null) removeProviders(old);
+            reg.put(name, e);
+        }
+        log("plugin " + name + " v" + e.version + " -> " + e.providers.size() + " provider(s)");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Object> allProviders() throws Exception {
+        Class<?> holder = Class.forName("com.lagradost.cloudstream3.APIHolder");
+        return (List<Object>) holder.getMethod("getAllProviders").invoke(holder.getField("INSTANCE").get(null));
+    }
+
+    private static void removeProviders(Entry e) {
+        if (e == null) return;
+        try { allProviders().removeAll(e.providers); } catch (Throwable ignored) {}
+        e.loader = null;
+    }
+
+    // ---- HTTP download with strict SSRF guard ----
+    private static boolean isSafePublicRepoUrl(String raw) {
+        try {
+            URI u = URI.create(raw);
+            String sch = u.getScheme();
+            if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) return false;
+            String host = u.getHost();
+            if (host == null || host.trim().isEmpty()) return false;
+            String lh = host.toLowerCase(Locale.ROOT);
+            if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) return false;
+            for (InetAddress ia : InetAddress.getAllByName(host)) {
+                if (ia.isAnyLocalAddress() || ia.isLoopbackAddress() || ia.isLinkLocalAddress() || ia.isSiteLocalAddress() || ia.isMulticastAddress()) return false;
+                byte[] b = ia.getAddress();
+                if (b.length == 4) {
+                    int a = b[0] & 0xFF, b1 = b[1] & 0xFF, c = b[2] & 0xFF;
+                    if (a == 0 || a == 10 || a == 127
+                        || (a == 100 && b1 >= 64 && b1 <= 127)
+                        || (a == 169 && b1 == 254)
+                        || (a == 172 && b1 >= 16 && b1 <= 31)
+                        || (a == 192 && b1 == 0 && (c == 0 || c == 2))
+                        || (a == 192 && b1 == 168)
+                        || (a == 198 && (b1 == 18 || b1 == 19))
+                        || (a == 198 && b1 == 51 && c == 100)
+                        || (a == 203 && b1 == 0 && c == 113)
+                        || a >= 224) return false;
+                } else if (b.length == 16) {
+                    if ((b[0] & 0xFE) == 0xFC) return false;
+                }
+            }
+            return true;
+        } catch (Throwable t) { return false; }
+    }
+
+    private static String httpGetString(String url) throws Exception {
+        return new String(httpGetBytes(url), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] httpGetBytes(String url) throws Exception {
+        String cur = url;
+        for (int hop = 0; hop <= 5; hop++) {
+            if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden URL: " + cur);
+            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(45000);
+            conn.setRequestProperty("User-Agent", "bb-host-android");
+            try {
+                int sc = conn.getResponseCode();
+                if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) throw new IOException("empty redirect");
+                    cur = URI.create(cur).resolve(loc).toString();
+                    continue;
+                }
+                if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
+                try (InputStream is = conn.getInputStream()) {
+                    return readAllBytes(is, 24 * 1024 * 1024);
+                }
+            } finally {
+                conn.disconnect();
+            }
+        }
+        throw new IOException("too many redirects");
+    }
+
+    private static byte[] readAllBytes(InputStream is, int maxBytes) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(8192);
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) != -1) {
+            if (bos.size() + n > maxBytes) throw new IOException("response too large");
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+
+    private static String readFileUtf8(File f) throws IOException {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            return new String(readAllBytes(fis, 1024 * 1024), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder s = new StringBuilder(b.length * 2);
+        for (byte x : b) s.append(String.format("%02x", x));
+        return s.toString();
+    }
+
+    // ---- provider invocation ----
+    private Object findProvider(String name) {
+        for (Entry e : reg.values()) {
+            for (Object p : e.providers) {
+                try {
+                    if (name.equalsIgnoreCase(String.valueOf(p.getClass().getMethod("getName").invoke(p)))) return p;
+                } catch (Throwable ignored) {}
+            }
+        }
+        return null;
+    }
+
+    private Entry entryOf(Object prov) {
+        for (Entry e : reg.values()) if (e.providers.contains(prov)) return e;
+        return null;
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Object blocking(java.util.function.Function<Object, Object> f) throws Exception {
+        return BuildersKt.runBlocking(EmptyCoroutineContext.INSTANCE, (kotlin.jvm.functions.Function2) (scope, cont) -> f.apply(cont));
+    }
+
+    private static Object invoke(Method m, Object target, Object... args) {
+        try { return m.invoke(target, args); }
+        catch (InvocationTargetException e) { throw new RuntimeException(e.getCause()); }
+        catch (Exception e) { throw new RuntimeException(e); }
+    }
+
+    private static Object search(Object prov, String q) throws Exception {
+        Method two = null, three = null;
+        Class<?> mainApi = Class.forName("com.lagradost.cloudstream3.MainAPI");
+        for (Method m : prov.getClass().getMethods()) {
+            if (m.getName().equals("search")) {
+                boolean own = m.getDeclaringClass() != mainApi;
+                if (m.getParameterCount() == 2 && (two == null || own)) two = m;
+                else if (m.getParameterCount() == 3 && (three == null || own)) three = m;
+            }
+        }
+        boolean twoOwn = two != null && two.getDeclaringClass() != mainApi;
+        final Method a = twoOwn || three == null ? two : null, b = three;
+        return blocking(c -> a != null ? invoke(a, prov, q, c) : invoke(b, prov, q, 1, c));
+    }
+
+    private static Object load(Object prov, String url) throws Exception {
+        Method m = null;
+        for (Method x : prov.getClass().getMethods()) {
+            if (x.getName().equals("load") && x.getParameterCount() == 2 && x.getParameterTypes()[0] == String.class) m = x;
+        }
+        final Method mm = m;
+        return blocking(c -> invoke(mm, prov, url, c));
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private Map<String, Object> links(Entry e, Object prov, String data) throws Exception {
+        List<Object> links = Collections.synchronizedList(new ArrayList<>());
+        List<Object> subs = Collections.synchronizedList(new ArrayList<>());
+        Method m = null;
+        for (Method x : prov.getClass().getMethods()) {
+            if (x.getName().equals("loadLinks") && x.getParameterCount() == 5) m = x;
+        }
+        final Method mm = m;
+        kotlin.jvm.functions.Function1 onSub = s -> { subs.add(s); return kotlin.Unit.INSTANCE; };
+        kotlin.jvm.functions.Function1 onLink = l -> { links.add(l); return kotlin.Unit.INSTANCE; };
+        Future<Object> f = workerPool.submit(() -> blocking(c -> invoke(mm, prov, data, false, onSub, onLink, c)));
+        try { f.get(45, TimeUnit.SECONDS); }
+        catch (TimeoutException te) { f.cancel(true); }
+        catch (ExecutionException ee) {
+            if (links.isEmpty()) {
+                if (e != null) e.fail.incrementAndGet();
+                Throwable c2 = ee.getCause();
+                throw new RuntimeException(c2 == null ? ee : c2);
+            }
+        }
+        if (e != null) e.ok.incrementAndGet();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("links", new ArrayList<>(links));
+        out.put("subs", new ArrayList<>(subs));
+        return out;
+    }
+
+    private Object timed(Entry e, long ms, Callable<Object> c) throws Exception {
+        Future<Object> f = workerPool.submit(c);
+        try {
+            Object r = f.get(ms, TimeUnit.MILLISECONDS);
+            if (e != null) e.ok.incrementAndGet();
+            return r;
+        } catch (TimeoutException t) {
+            f.cancel(true);
+            if (e != null) e.fail.incrementAndGet();
+            throw new RuntimeException("timeout");
+        } catch (ExecutionException x) {
+            if (e != null) e.fail.incrementAndGet();
+            Throwable c2 = x.getCause();
+            throw new RuntimeException(c2 == null ? x : c2);
+        }
+    }
+
+    // ---- JSON serialization ----
+    private static void ser(Object o, StringBuilder sb, int depth, IdentityHashMap<Object, Boolean> path) {
+        if (o == null) { sb.append("null"); return; }
+        if (o instanceof CharSequence || o instanceof Character) { str(o.toString(), sb); return; }
+        if (o instanceof Number || o instanceof Boolean) { sb.append(o); return; }
+        if (o instanceof Enum) { str(((Enum<?>) o).name(), sb); return; }
+        if (path.containsKey(o) || depth > 4) {
+            String sv = String.valueOf(o);
+            str(sv.length() > 120 ? sv.substring(0, 120) : sv, sb);
+            return;
+        }
+        path.put(o, true);
+        try {
+            if (o instanceof Map) {
+                sb.append('{');
+                boolean f = true;
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) {
+                    if (!f) sb.append(',');
+                    f = false;
+                    str(String.valueOf(e.getKey()), sb);
+                    sb.append(':');
+                    ser(e.getValue(), sb, depth + 1, path);
+                }
+                sb.append('}');
+            } else if (o instanceof Iterable || o.getClass().isArray()) {
+                sb.append('[');
+                boolean f = true;
+                int n = 0;
+                Iterable<?> it = o instanceof Iterable ? (Iterable<?>) o : Arrays.asList((Object[]) o);
+                for (Object x : it) {
+                    if (n++ >= 1500) break;
+                    if (!f) sb.append(',');
+                    f = false;
+                    ser(x, sb, depth + 1, path);
+                }
+                sb.append(']');
+            } else {
+                sb.append('{');
+                boolean f = true;
+                Set<String> done = new HashSet<>();
+                for (Method m : o.getClass().getMethods()) {
+                    String n = m.getName();
+                    if (m.getParameterCount() != 0 || Modifier.isStatic(m.getModifiers()) || m.getDeclaringClass() == Object.class) continue;
+                    String prop = n.startsWith("get") && n.length() > 3
+                        ? Character.toLowerCase(n.charAt(3)) + n.substring(4)
+                        : (n.startsWith("is") && n.length() > 2 ? Character.toLowerCase(n.charAt(2)) + n.substring(3) : null);
+                    if (prop == null || SKIP.contains(prop) || !done.add(prop)) continue;
+                    Object v;
+                    try { v = m.invoke(o); } catch (Throwable t) { continue; }
+                    if (!f) sb.append(',');
+                    f = false;
+                    str(prop, sb);
+                    sb.append(':');
+                    ser(v, sb, depth + 1, path);
+                }
+                sb.append('}');
+            }
+        } finally {
+            path.remove(o);
+        }
+    }
+
+    private static void str(String s, StringBuilder sb) {
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        sb.append('"');
+    }
+
+    private static String json(Object o) {
+        StringBuilder sb = new StringBuilder();
+        ser(o, sb, 0, new IdentityHashMap<>());
+        return sb.toString();
+    }
+
+    private static String describe(Throwable t) {
+        StringBuilder sb = new StringBuilder();
+        int n = 0;
+        for (Throwable c = t; c != null && n < 5; c = c.getCause(), n++) {
+            StackTraceElement[] st = c.getStackTrace();
+            String msg = String.valueOf(c.getMessage());
+            sb.append(n > 0 ? " <- " : "").append(c.getClass().getSimpleName()).append(": ")
+              .append(msg, 0, Math.min(120, msg.length()));
+            if (st.length > 0) sb.append(" @").append(st[0].getClassName()).append(".").append(st[0].getMethodName());
+        }
+        return sb.toString();
+    }
+
+    private static Map<String, String> query(URI u) {
+        Map<String, String> m = new HashMap<>();
+        String q = u.getRawQuery();
+        if (q == null) return m;
+        for (String kv : q.split("&")) {
+            int i = kv.indexOf('=');
+            if (i < 0) continue;
+            try {
+                m.put(URLDecoder.decode(kv.substring(0, i), "UTF-8"), URLDecoder.decode(kv.substring(i + 1), "UTF-8"));
+            } catch (Exception ignored) {}
+        }
+        return m;
+    }
+}
+

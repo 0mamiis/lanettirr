@@ -910,16 +910,20 @@ export function createServer() {
       let m = p.match(/^\/tl\/([0-9a-fA-F]{40})\/(a|\d+)\/(movie|series)\/([^/]+)\/([\w.]+)$/);
       if (m) return await serveTl(req, res, st, m, url);
       m = p.match(/^\/internal\/stream\/(movie|series)\/(.+)\.json$/);
-      if (m) return send(200, { streams: await internalList(m[1], decodeURIComponent(m[2]), st) });
+      if (m) {
+        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
+        return send(200, { streams: await internalList(m[1], decodeURIComponent(m[2]), st) }, { 'content-type': 'application/json; charset=utf-8' });
+      }
       m = p.match(/^\/dubs\/(movie|series)\/(.+)\.json$/);
       if (m) { const a = await getAgg(); try { return send(200, { dubs: await a.dubsFor(m[1], decodeURIComponent(m[2])) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
       m = p.match(/^\/sync\/(movie|series)\/(.+)\.json$/);
       if (m) {
+        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { ok: false, error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
         const srcParam = url.searchParams.get('src');
-        const { isSafeSyncSource } = await import('../unified/audiosync.mjs');
-        if (srcParam && !isSafeSyncSource(srcParam)) return send(403, { ok: false, error: 'forbidden source' });
+        const { isSafeSyncSourceAsync } = await import('../unified/audiosync.mjs');
+        if (srcParam && !(await isSafeSyncSourceAsync(srcParam))) return send(403, { ok: false, error: 'forbidden source' }, { 'content-type': 'application/json; charset=utf-8' });
         const a = await getAgg();
-        return send(200, await a.measureDelay(m[1], decodeURIComponent(m[2]), Number(url.searchParams.get('i')), srcParam));
+        return send(200, await a.measureDelay(m[1], decodeURIComponent(m[2]), Number(url.searchParams.get('i')), srcParam), { 'content-type': 'application/json; charset=utf-8' });
       }
       m = p.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
       if (m) return send(200, { streams: await streamsFor(m[1], decodeURIComponent(m[2]), st, 'all', parseWaitOpts(url.searchParams)) });
@@ -930,6 +934,14 @@ export function createServer() {
   return srv;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isDirectMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+if (isDirectMain) {
   createServer().listen(PORT, HOST, () => log('trhub on http://' + HOST + ':' + PORT));
 }

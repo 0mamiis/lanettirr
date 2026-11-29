@@ -68,7 +68,8 @@ write_status() {
   if command -v node >/dev/null 2>&1; then
     node -e 'const fs=require("fs");const [r,st,pc,m,dn,er,cv,tv,sa,ua,pid,out]=process.argv.slice(1);fs.writeFileSync(out,JSON.stringify({running:r==="true",stage:st,percent:Number(pc)||0,message:m,done:dn==="true",error:er||null,currentVersion:cv,targetVersion:tv,startedAt:sa,updatedAt:ua,pid:Number(pid)||null},null,2));' "$running" "$stage" "$pct" "$msg" "$done" "$err" "$CUR_VER" "$TARGET_VER" "$STARTED_AT" "$now" "$$" "$tmp"
   else
-    printf '{"running":%s,"stage":"%s","percent":%s,"message":"%s","done":%s,"error":%s,"currentVersion":"%s","targetVersion":"%s","startedAt":"%s","updatedAt":"%s","pid":%s}\n' "$running" "$stage" "$pct" "$msg" "$done" "$([ -n "$err" ] && printf '"%s"' "$err" || printf 'null')" "$CUR_VER" "$TARGET_VER" "$STARTED_AT" "$now" "$$" > "$tmp"
+    esc_json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\r\n' '  '; }
+    printf '{"running":%s,"stage":"%s","percent":%s,"message":"%s","done":%s,"error":%s,"currentVersion":"%s","targetVersion":"%s","startedAt":"%s","updatedAt":"%s","pid":%s}\n' "$running" "$(esc_json "$stage")" "$pct" "$(esc_json "$msg")" "$done" "$([ -n "$err" ] && printf '"%s"' "$(esc_json "$err")" || printf 'null')" "$(esc_json "$CUR_VER")" "$(esc_json "$TARGET_VER")" "$(esc_json "$STARTED_AT")" "$(esc_json "$now")" "$$" > "$tmp"
   fi
   mv -f "$tmp" "$STATUS_FILE"
 }
@@ -108,7 +109,7 @@ say "[1/5] Ayarlar yedekleniyor..."
 write_status true "backup" 15 "Backing up user settings..." false ""
 BAK_DIR="$TMP_WORK/backup"
 mkdir -p "$BAK_DIR"
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json saved-config.json blacklist.json; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json saved-config.json blacklist.json; do
   if [ -f "$ROOT/$rel" ]; then
     mkdir -p "$BAK_DIR/$(dirname "$rel")"
     cp -f "$ROOT/$rel" "$BAK_DIR/$rel"
@@ -164,7 +165,7 @@ else
     (cd "$SRC_ROOT" && find . -type f) | while IFS= read -r rel; do
       clean="${rel#./}"
       case "$clean" in
-        .git/*|.runtime/*|node_modules/*|*/node_modules/*|.env|cloudflared.exe|mega-bridge/saved-config.json|mega-bridge/blacklist.json|saved-config.json|blacklist.json|trhub/speed.json|trhub/provstat.json|trhub/tl/*|kraptor-bridge/cache/*|kraptor-bridge/tx/*|cs-host/cache/*|cs-host/lib/*|cs-host/tools/*) continue ;;
+        .git/*|.runtime/*|node_modules/*|*/node_modules/*|.env|cloudflared.exe|mega-bridge/saved-config.json|mega-bridge/blacklist.json|mega-bridge/custom-repos.json|mega-bridge/custom-m3u.json|saved-config.json|blacklist.json|trhub/speed.json|trhub/provstat.json|trhub/tl/*|kraptor-bridge/cache/*|kraptor-bridge/tx/*|cs-host/cache/*|cs-host/lib/*|cs-host/tools/*) continue ;;
       esac
       mkdir -p "$ROOT/$(dirname "$clean")"
       copy_atomic "$SRC_ROOT/$clean" "$ROOT/$clean"
@@ -175,7 +176,7 @@ else
   fi
 fi
 
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json saved-config.json blacklist.json; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json saved-config.json blacklist.json; do
   if [ -f "$BAK_DIR/$rel" ] && [ ! -f "$ROOT/$rel" ]; then
     mkdir -p "$ROOT/$(dirname "$rel")"
     cp -f "$BAK_DIR/$rel" "$ROOT/$rel"

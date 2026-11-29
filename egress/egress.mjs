@@ -255,6 +255,7 @@ async function localPx(req, res) {
 }
 
 const server = http.createServer(async (req, res) => {
+  if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') { res.writeHead(403); return res.end('forbidden'); }
   if (req.url.startsWith('/px')) return localPx(req, res);
   let target;
   try { target = new URL(req.url); } catch { res.writeHead(400); return res.end('absolute URI required'); }

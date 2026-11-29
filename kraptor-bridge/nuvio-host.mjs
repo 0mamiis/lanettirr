@@ -134,7 +134,7 @@ async function curlFetch(p, ua, ctx) {
 			wout = await new Promise((resolve, reject) => {
 				if (ctx?.signal?.aborted || ctx?.isDone?.()) return reject(new Error("aborted"));
 				let settled = false;
-				const cp = execFile(process.platform === "win32" ? "curl.exe" : "curl", args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => {
+    const cp = execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => {
 					ctx?.activeProcs?.delete(cp);
 					if (settled) return;
 					settled = true;

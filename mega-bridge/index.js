@@ -32,6 +32,7 @@ const { Readable, pipeline } = require('stream');
 const { AsyncLocalStorage } = require('async_hooks');
 const cheerio = require('cheerio');
 const { createLiveTvManager } = require('./livetv');
+const { createTrCatalogManager } = require('./tr-catalog');
 const CHEERIO_WRAP = Object.assign({}, cheerio, { default: cheerio });
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
 function detectLowMem() {
@@ -139,8 +140,13 @@ function withScraperHttpPermit(signal, fn) {
     scraperHttpQueue.push(waiter);
   });
 }
-const liveTv = createLiveTvManager();
-const HOST = (process.env.MEGA_HOST || process.env.HOST || '127.0.0.1').trim();
+const RAW_MEGA_HOST_ENV = String(process.env.MEGA_HOST || '').trim();
+const RAW_HOST_ENV = String(process.env.HOST || '').trim();
+function isLoopbackBindTarget(h) {
+  const clean = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
+}
+const ENV_FORCED_HOST = RAW_MEGA_HOST_ENV || (RAW_HOST_ENV && !isLoopbackBindTarget(RAW_HOST_ENV) ? RAW_HOST_ENV : '');
 const HUB_URL = (process.env.HUB_URL || 'http://127.0.0.1:7100').replace(/\/+$/, '');
 const HUB_PARSED = (() => { try { const u = new URL(HUB_URL); return { host: u.hostname.toLowerCase(), port: u.port || (u.protocol === 'https:' ? '443' : '80') }; } catch { return { host: '127.0.0.1', port: '7100' }; } })();
 function capMap(m, max) { while (m.size > max) m.delete(m.keys().next().value); }
@@ -239,9 +245,11 @@ function isPrivateOrLoopbackIp(ip) {
 function isInternalHubUrl(u) {
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
-  if ((host === '127.0.0.1' && port === '7100') || (host === HUB_PARSED.host && port === HUB_PARSED.port)) return true;
-  const bridgePort = String(process.env.BRIDGE_PORT || '7000');
   const p = String(u.pathname || '');
+  if ((host === '127.0.0.1' && port === '7100') || (host === HUB_PARSED.host && port === HUB_PARSED.port)) {
+    return /^\/(?:tl|mx|stream|g\/(?:tl|cs|nu|mx|tr)\/stream|internal\/stream|nuvio-repo\/provider|dubs|sync)\//.test(p);
+  }
+  const bridgePort = String(process.env.BRIDGE_PORT || '7000');
   if (host === '127.0.0.1' && port === bridgePort && /^\/(?:[0-9a-f]{16,}\/)?(?:px(?:\/|$)|tx\/)/.test(p)) return true;
   return false;
 }
@@ -279,6 +287,30 @@ async function resolveAllowedProxyUrl(rawUrl) {
     return false;
   }
 }
+async function resolvePublicScraperUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  if (net.isIP(host)) return !isPrivateOrLoopbackIp(host);
+  const now = Date.now();
+  const hit = dnsCheckCache.get(host);
+  if (hit && now - hit.t < 60000) return hit.ok;
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivateOrLoopbackIp(a.address));
+    dnsCheckCache.set(host, { ok, t: now });
+    capMap(dnsCheckCache, 512);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+function isLoopbackRemoteAddr(req) {
+  const raw = String(req?.socket?.remoteAddress || '').trim().toLowerCase().replace(/^::ffff:/, '');
+  return raw === '127.0.0.1' || raw === '::1' || raw === '0:0:0:0:0:0:0:1';
+}
 async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
   let currentUrl = String(rawUrl || '').trim();
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -301,7 +333,8 @@ async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
   throw Object.assign(new Error('Too many redirects'), { status: 502 });
 }
 function safeOrigin(req) {
-  const rawProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const trustFwd = isLoopbackRemoteAddr(req) || Boolean(ENV_FORCED_HOST) || Boolean(String(process.env.LANETTIRR_PUBLIC_HOST || '').trim());
+  const rawProto = trustFwd ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() : '';
   const proto = (rawProto === 'https' || rawProto === 'http') ? rawProto : 'http';
   const rawHost = String(req.headers.host || '').trim();
   const host = (rawHost && rawHost.length <= 255 && /^[a-z0-9.\-\[\]:]+$/i.test(rawHost)) ? rawHost : ('127.0.0.1:' + PORT);
@@ -333,15 +366,17 @@ function isAllowedAdminHost(hostname) {
   return false;
 }
 function isSameOriginAdminRequest(req) {
-  if (hasValidAdminToken(req)) return true;
   const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
   if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
   const rawHost = String(req.headers.host || ('127.0.0.1:' + PORT)).trim().toLowerCase();
   let hu;
   try { hu = new URL('http://' + rawHost); } catch { return false; }
   if (!isAllowedAdminHost(hu.hostname)) return false;
+  if (hasValidAdminToken(req)) return true;
+  const method = String(req.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') return false;
   const rawOrigin = String(req.headers.origin || '').trim();
-  if (!rawOrigin) return true;
+  if (!rawOrigin) return isLoopbackRemoteAddr(req);
   if (rawOrigin === 'null') return false;
   let ou;
   try { ou = new URL(rawOrigin); } catch { return false; }
@@ -445,7 +480,80 @@ const { renderConfigureHtml } = require('./configure-ui');
 const MUXER = require('./muxer');
 const { createTelemetryManager } = require('./telemetry');
 const DATA_DIR = process.env.NUVIO_DATA_DIR || __dirname;
+const liveTv = createLiveTvManager({ dataDir: DATA_DIR });
 const SAVED_CFG_PATH = path.join(DATA_DIR, "saved-config.json");
+const CUSTOM_REPOS_PATH = path.join(DATA_DIR, "custom-repos.json");
+const TRHUB_SETTINGS_PATH = path.join(__dirname, "..", "trhub", "settings.json");
+const CS_REPOS_TXT_PATH = path.join(__dirname, "..", "cs-host", "repos.txt");
+
+function validateCustomRepoUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s || s.length > 512) return { ok: false, error: "URL geçersiz veya çok uzun" };
+  let u;
+  try { u = new URL(s); } catch { return { ok: false, error: "Geçerli bir HTTPS URL girin" }; }
+  if (u.protocol !== "https:") return { ok: false, error: "Yalnızca HTTPS bağlantıları desteklenir" };
+  const host = (u.hostname || "").toLowerCase();
+  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || isPrivateOrLoopbackIp(host)) {
+    return { ok: false, error: "Yerel/özel ağ adreslerine izin verilmez" };
+  }
+  return { ok: true, url: u.toString() };
+}
+
+function loadCustomRepos() {
+  try {
+    if (!fs.existsSync(CUSTOM_REPOS_PATH)) return [];
+    const j = JSON.parse(fs.readFileSync(CUSTOM_REPOS_PATH, "utf8"));
+    if (!Array.isArray(j)) return [];
+    return j.filter(x => x && typeof x.url === "string" && (x.type === "nuvio" || x.type === "cs3")).slice(0, 50);
+  } catch { return []; }
+}
+
+function saveCustomRepos(items) {
+  const clean = Array.isArray(items) ? items.slice(0, 50) : [];
+  writeJsonAtomic(CUSTOM_REPOS_PATH, JSON.stringify(clean, null, 2));
+  return clean;
+}
+
+function triggerCsHostSync() {
+  try {
+    const req = http.request({ host: "127.0.0.1", port: Number(process.env.CS_PORT || 7200), path: "/sync", method: "POST", timeout: 4000 }, (res) => { res.resume(); });
+    req.on("error", () => {});
+    req.end();
+  } catch {}
+}
+
+function syncCustomRepoToBackend(type, repoUrl, isAdd) {
+  if (type === "nuvio") {
+    try {
+      let st = {};
+      if (fs.existsSync(TRHUB_SETTINGS_PATH)) st = JSON.parse(fs.readFileSync(TRHUB_SETTINGS_PATH, "utf8")) || {};
+      const list = Array.isArray(st.nuvioRepos) ? st.nuvioRepos : [];
+      const idx = list.findIndex(r => r && String(r.url || "").trim() === repoUrl);
+      if (isAdd) {
+        if (idx === -1) list.push({ url: repoUrl, enabled: true });
+        else list[idx].enabled = true;
+      } else if (idx !== -1) {
+        list.splice(idx, 1);
+      }
+      st.nuvioRepos = list;
+      writeJsonAtomic(TRHUB_SETTINGS_PATH, JSON.stringify(st, null, 2));
+    } catch {}
+  } else if (type === "cs3") {
+    try {
+      let lines = fs.existsSync(CS_REPOS_TXT_PATH) ? fs.readFileSync(CS_REPOS_TXT_PATH, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
+      const norm = l => l.replace(/^#\s*/, "").trim();
+      if (isAdd) {
+        const idx = lines.findIndex(l => norm(l) === repoUrl);
+        if (idx === -1) lines.push(repoUrl);
+        else lines[idx] = repoUrl;
+      } else {
+        lines = lines.filter(l => norm(l) !== repoUrl);
+      }
+      fs.writeFileSync(CS_REPOS_TXT_PATH, lines.join("\n") + "\n", "utf8");
+      triggerCsHostSync();
+    } catch {}
+  }
+}
 function writeJsonAtomic(filePath, content) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -488,6 +596,7 @@ function writeJsonAtomic(filePath, content) {
 }
 let savedCfgMem = null;
 let autoUpdateMem = null;
+let lanAccessMem = null;
 function readSavedPrefsFile() {
   try {
     if (!fs.existsSync(SAVED_CFG_PATH)) return {};
@@ -503,6 +612,7 @@ function writeSavedPrefsFile(patch) {
   writeJsonAtomic(SAVED_CFG_PATH, JSON.stringify(merged, null, 2));
   if (typeof merged.cfg === "string") savedCfgMem = merged.cfg;
   if (typeof merged.autoUpdate === "boolean") autoUpdateMem = merged.autoUpdate;
+  if (typeof merged.lanAccess === "boolean") lanAccessMem = merged.lanAccess;
   return merged;
 }
 function loadAutoUpdatePref() {
@@ -521,6 +631,90 @@ function saveAutoUpdatePref(enabled) {
   writeSavedPrefsFile({ cfg: cfgStr, autoUpdate: val });
   autoUpdateMem = val;
   return val;
+}
+function loadLanAccessPref() {
+  if (ENV_FORCED_HOST) return !isLoopbackBindTarget(ENV_FORCED_HOST);
+  if (lanAccessMem !== null) return lanAccessMem;
+  const envVal = String(process.env.LAN_ACCESS || process.env.MEGA_LAN_ACCESS || "").trim().toLowerCase();
+  if (envVal === "1" || envVal === "true" || envVal === "on") { lanAccessMem = true; return true; }
+  if (envVal === "0" || envVal === "false" || envVal === "off") { lanAccessMem = false; return false; }
+  try {
+    const j = readSavedPrefsFile();
+    lanAccessMem = typeof j?.lanAccess === "boolean" ? j.lanAccess : false;
+    return lanAccessMem;
+  } catch { lanAccessMem = false; return false; }
+}
+function saveLanAccessPref(enabled) {
+  const val = Boolean(enabled);
+  writeSavedPrefsFile({ lanAccess: val });
+  lanAccessMem = val;
+  return val;
+}
+let currentBindHost = ENV_FORCED_HOST || (loadLanAccessPref() ? '0.0.0.0' : '127.0.0.1');
+function isUiManagedLanOnly() {
+  if (ENV_FORCED_HOST) return false;
+  if (String(process.env.LANETTIRR_PUBLIC_HOST || '').trim()) return false;
+  return currentBindHost === '0.0.0.0' || currentBindHost === '::';
+}
+function listLanCandidates() {
+  const ifaces = (() => { try { return os.networkInterfaces() || {}; } catch { return {}; } })();
+  const hardVirtualRe = /vethernet|hyper-v|\bwsl\b|docker|^br-[0-9a-f]|virbr|veth|vmnet|vmware|virtualbox|vbox|hamachi|zerotier|utun|\bwg\d|nordlynx|proton|mullvad|cloudflarewarp|rmnet|ccmni|dummy/i;
+  const lanAdapterRe = /^(?:wi-?fi|wlan\d*|wlp\w+|ethernet|eth\d*|en\d+|enp\w+|eno\w+|ap\d*|swlan\d*)/i;
+  const hotspotNameRe = /yerel\s+a[gğ]\s+ba[gğ]lant[iı]s[iı]\*|local\s+area\s+connection\*|hotspot/i;
+  const raw = [];
+  for (const [name, list] of Object.entries(ifaces)) {
+    for (const a of list || []) {
+      const fam = typeof a.family === 'number' ? a.family : (a.family === 'IPv4' ? 4 : 0);
+      if (fam !== 4 || a.internal) continue;
+      const ip = String(a.address || '').trim();
+      if (!ip || ip.startsWith('127.') || ip.startsWith('0.') || ip.startsWith('169.254.')) continue;
+      if (!isPrivateOrLoopbackIpv4(ip)) continue;
+      const parts = ip.split('.').map(n => parseInt(n, 10));
+      const isCgnat = parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+      const isTailscale = /tailscale/i.test(name) || isCgnat;
+      const isHotspot = ip === '192.168.137.1' || hotspotNameRe.test(name);
+      const isHardVirtual = hardVirtualRe.test(name) || ip === '192.168.56.1';
+      let score = 0;
+      let kind = 'lan';
+      if (isHardVirtual) { score -= 75; kind = 'virtual'; }
+      else if (isTailscale) { score += 10; kind = 'vpn'; }
+      else if (isHotspot) { score -= 10; kind = 'hotspot'; }
+      if (!isHardVirtual && !isTailscale && !isHotspot) {
+        if (lanAdapterRe.test(name)) score += 60;
+        if (parts[0] === 192 && parts[1] === 168) score += 40;
+        else if (parts[0] === 10) score += 30;
+        else if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) score += 20;
+      }
+      raw.push({ ip, iface: String(name || '').trim(), kind, score, isHardVirtual });
+    }
+  }
+  const nonVirt = raw.filter(x => !x.isHardVirtual);
+  const pool = nonVirt.length ? nonVirt : raw;
+  pool.sort((a, b) => (b.score - a.score) || a.ip.localeCompare(b.ip));
+  const seen = new Set();
+  const out = [];
+  for (const item of pool) {
+    if (seen.has(item.ip)) continue;
+    seen.add(item.ip);
+    out.push({ ip: item.ip, iface: item.iface, kind: item.kind });
+  }
+  return out;
+}
+function getNetworkUiState() {
+  const ips = listLanCandidates();
+  const envLocked = Boolean(ENV_FORCED_HOST);
+  const enabled = envLocked ? !isLoopbackBindTarget(ENV_FORCED_HOST) : (currentBindHost === '0.0.0.0' || currentBindHost === '::');
+  return {
+    enabled,
+    prefEnabled: loadLanAccessPref(),
+    envLocked,
+    bindHost: currentBindHost,
+    port: PORT,
+    ips,
+    primaryIp: ips[0]?.ip || '',
+    platform: process.platform,
+    isTermux: IS_TERMUX,
+  };
 }
 function loadSavedConfigStr() {
   if (savedCfgMem !== null) return savedCfgMem;
@@ -554,6 +748,7 @@ const telemetry = createTelemetryManager({
       failover: Boolean(c.failover),
       hubSeq: Boolean(c.hubSeq),
       autoUpdate: Boolean(loadAutoUpdatePref()),
+      lanAccess: Boolean(loadLanAccessPref()),
       isTermux: IS_TERMUX,
       isLowMem: IS_LOW_MEM,
       providersLoaded: Array.isArray(providers) ? providers.length : 0,
@@ -945,6 +1140,7 @@ const TMDB_KEYS = [
   '439c478a771f35c05022f9feabcca01c',
   '1c29a5198ee1854bd5eb45dbe8d17d92',
 ].filter(Boolean);
+const trCatalog = createTrCatalogManager({ tmdbKeys: TMDB_KEYS });
 const titleCache = new Map();
 const infoCache = new Map();
 
@@ -1121,6 +1317,9 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
     const remainingMs = ctx.deadlineAt - Date.now();
     if (remainingMs <= 0) throw new Error('aborted: deadline');
     attemptTimeout = Math.max(500, Math.min(timeoutMs, remainingMs, IS_TERMUX ? 9000 : 15000));
+  }
+  if (useScraperPermit && !(await resolvePublicScraperUrl(url))) {
+    throw Object.assign(new Error('Forbidden scraper target'), { status: 403 });
   }
 
   const doAttempt = () => new Promise((resolve, reject) => {
@@ -1402,6 +1601,9 @@ const AXIOS_SHIM = (() => {
       if (remainingMs <= 0) throw new Error('aborted: deadline');
       effTout = Math.max(500, Math.min(tout, remainingMs, IS_TERMUX ? 9000 : 15000));
     }
+    if (!(await resolvePublicScraperUrl(url))) {
+      throw Object.assign(new Error('Forbidden scraper target'), { status: 403 });
+    }
     const doPost = () => new Promise((resolve, reject) => {
       if (mergedSignal && mergedSignal.aborted) {
         return reject(mergedSignal.reason instanceof Error ? mergedSignal.reason : new Error('aborted'));
@@ -1513,26 +1715,52 @@ const AXIOS_SHIM = (() => {
 // ─── Load a provider in a sandboxed vm ───────────────────────────────────────
 const SAFE_BUILTIN_MODULES = new Set([
   'assert', 'util', 'util/types', 'stream', 'buffer', 'events', 'zlib',
-  'crypto', 'url', 'timers', 'http', 'https', 'http2', 'net', 'tls',
-  'querystring', 'string_decoder', 'path', 'diagnostics_channel', 'async_hooks',
+  'crypto', 'url', 'timers', 'querystring', 'string_decoder', 'path',
 ]);
 const BLOCKED_MODULES = new Set([
   'fs', 'child_process', 'worker_threads', 'vm', 'module', 'os',
   'cluster', 'dgram', 'inspector', 'v8', 'repl', 'dns',
+  'http', 'https', 'http2', 'net', 'tls', 'diagnostics_channel', 'async_hooks',
 ]);
-const SANDBOX_PROCESS = Object.freeze({
-  env: Object.freeze({}),
+const SANDBOX_PROCESS = Object.freeze(Object.assign(Object.create(null), {
+  env: Object.freeze(Object.create(null)),
   version: process.version,
-  versions: Object.freeze({ node: process.versions.node }),
+  versions: Object.freeze(Object.assign(Object.create(null), { node: process.versions.node })),
   argv: Object.freeze([]),
   platform: process.platform,
   nextTick: (...a) => process.nextTick(...a),
   exit: () => {},
-});
+}));
 
+async function safeScraperFetch(input, init) {
+  let currentUrl = typeof input === 'string' ? input : (input instanceof URL ? input.href : String(input?.url || ''));
+  const manualRedirect = String(init?.redirect || '').toLowerCase() === 'manual';
+  let firstHop = true;
+  for (let hop = 0; hop <= 5; hop++) {
+    if (!(await resolvePublicScraperUrl(currentUrl))) {
+      throw Object.assign(new Error('Forbidden scraper target'), { status: 403 });
+    }
+    const reqInput = (firstHop && typeof input === 'object' && input && !(input instanceof URL)) ? input : currentUrl;
+    const reqInit = firstHop ? { ...(init || {}), redirect: 'manual' } : { method: 'GET', headers: init?.headers, signal: init?.signal, redirect: 'manual' };
+    firstHop = false;
+    const r = await fetch(reqInput, reqInit);
+    if (!manualRedirect && r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      if (loc) {
+        try { await r.body?.cancel(); } catch {}
+        let nextUrl;
+        try { nextUrl = new URL(loc, currentUrl).href; } catch { throw Object.assign(new Error('Invalid redirect target'), { status: 403 }); }
+        currentUrl = nextUrl;
+        continue;
+      }
+    }
+    return r;
+  }
+  throw Object.assign(new Error('Too many redirects'), { status: 502 });
+}
 async function sandboxFetch(input, init) {
   const ctx = scrapeCtx.getStore();
-  if (!ctx) return fetch(input, init);
+  if (!ctx) return safeScraperFetch(input, init);
   if (ctx.signal && ctx.signal.aborted) {
     throw (ctx.signal.reason instanceof Error ? ctx.signal.reason : new Error('aborted'));
   }
@@ -1550,7 +1778,7 @@ async function sandboxFetch(input, init) {
     if (input && typeof input === 'object' && input.signal) signals.push(input.signal);
     const mergedSignal = combineAbortSignals(signals);
     const nextInit = init ? { ...init, signal: mergedSignal } : { signal: mergedSignal };
-    return fetch(input, nextInit);
+    return safeScraperFetch(input, nextInit);
   });
 }
 sandboxFetch.__nuvioRetry = true;
@@ -1872,6 +2100,8 @@ function parseConfig(raw) {
     mixLangs: [],
     mixSync: true,
     liveTv: true,
+    trCat: true,
+    trCatList: [],
     disabledRepos: [],
     disabledProvs: [],
     raw: "",
@@ -1937,10 +2167,13 @@ function parseConfig(raw) {
   const mixLangs = [...new Set((p.get("mixl") || "").split(",").map(normLangCode).filter(c => c && LANG_CATALOG[c]))];
   const mixSync = !(p.get("mixsync") === "0" || p.get("mixsync") === "false");
   const liveTvEnabled = !(p.get("ltv") === "0" || p.get("ltv") === "false");
+  const trCatRaw = p.get("trcat");
+  const trCatEnabled = trCatRaw === null ? langs.includes("tr") : !(trCatRaw === "0" || trCatRaw === "false");
+  const trCatList = (p.get("trcatl") || "").split(",").map(s => s.trim()).filter(Boolean);
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, disabledRepos, disabledProvs, raw: dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, trCat: trCatEnabled, trCatList, disabledRepos, disabledProvs, raw: dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 const langManifestCache = new Map();
@@ -2243,8 +2476,11 @@ function manifestForConfig(cfg) {
   const baseMeta = stremioMeta || { version: getLocalVersion(), resources: ["stream"], types: ["movie", "series"], idPrefixes: ["tt", "tmdb:"], catalogs: [] };
   const wantLive = cfg.liveTv !== false;
   const liveCatalogs = wantLive ? liveTv.getCatalogDefs(orderHubLangs(cfg), LANG_CATALOG) : [];
+  const trCatalogs = cfg.trCat ? trCatalog.getCatalogDefs(cfg.trCatList) : [];
+  const allCatalogs = trCatalogs.concat(liveCatalogs);
   const hasLive = liveCatalogs.length > 0;
-  const resources = hasLive ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", "meta", "stream"])] : (baseMeta.resources || ["stream"]);
+  const hasAnyCat = allCatalogs.length > 0;
+  const resources = hasAnyCat ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", ...(hasLive ? ["meta"] : []), "stream"])] : (baseMeta.resources || ["stream"]);
   const types = hasLive ? [...new Set([...(baseMeta.types || ["movie", "series"]), "tv"])] : (baseMeta.types || ["movie", "series"]);
   const idPrefixes = hasLive ? [...new Set([...(baseMeta.idPrefixes || ["tt", "tmdb:"]), "ltv:"])] : (baseMeta.idPrefixes || ["tt", "tmdb:"]);
   return {
@@ -2252,10 +2488,10 @@ function manifestForConfig(cfg) {
     resources,
     types,
     idPrefixes,
-    catalogs: hasLive ? liveCatalogs : (baseMeta.catalogs || []),
+    catalogs: hasAnyCat ? allCatalogs : (baseMeta.catalogs || []),
     id: "community.lanettirr." + slug + (cfg.mode === "mega" ? ".mega" : ""),
     name: shortName,
-    description: "Lanettirr (" + ls.join(", ") + ") · Direct VOD" + (hasLive ? " + Live TV" : "") + " (no torrents)",
+    description: "Lanettirr (" + ls.join(", ") + ") · Direct VOD" + (trCatalogs.length ? " + TR Catalog" : "") + (hasLive ? " + Live TV" : "") + " (no torrents)",
     behaviorHints: { configurable: true, configurationRequired: false },
   };
 }
@@ -2653,8 +2889,9 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
     const rawUrl = String(st?.url || "");
     const reqHdrs = st?.behaviorHints?.proxyHeaders?.request || {};
     const isHls = !!st?._needsProxy || isLikelyHlsUrl(rawUrl);
-    if (isHls && rawUrl && !rawUrl.startsWith(localOrigin + "/p/")) {
-      return { url: proxyUrl(localOrigin, rawUrl, reqHdrs, "s.m3u8", st?._hubLang || langHint || ""), headers: {} };
+    const needsLocalHttp = process.env.FFMPEG_HTTP_PROXY === "1" && /^https:\/\//i.test(rawUrl);
+    if ((isHls || needsLocalHttp) && rawUrl && !rawUrl.startsWith(localOrigin + "/p/")) {
+      return { url: proxyUrl(localOrigin, rawUrl, reqHdrs, isHls ? "s.m3u8" : "s.mp4", st?._hubLang || langHint || ""), headers: {} };
     }
     return { url: rawUrl, headers: reqHdrs };
   };
@@ -3496,23 +3733,25 @@ function probeStreamVideoInfo(s) {
   if (!isAllowedProxyUrl(u)) return Promise.resolve({ res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null });
   const hit = videoInfoCache.get(u);
   if (hit && Date.now() - hit.t < (hit.v?.res ? 600000 : 60000)) return Promise.resolve(hit.v);
-  return singleflight(videoInfoInflight, u, () => withFfprobeSlot(() => {
+  return singleflight(videoInfoInflight, u, () => withFfprobeSlot(async () => {
     const hit2 = videoInfoCache.get(u);
     if (hit2 && Date.now() - hit2.t < (hit2.v?.res ? 600000 : 60000)) return Promise.resolve(hit2.v);
+    if (!(await resolveAllowedProxyUrl(u))) return { res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null };
     const rawHeaders = s?.behaviorHints?.proxyHeaders?.request || {};
     const hasUa = Object.keys(rawHeaders).some(k => k.toLowerCase() === "user-agent");
     const headers = hasUa ? { ...rawHeaders } : { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", ...rawHeaders };
     const isHls = isLikelyHlsUrl(u);
-    const target = isHls ? proxyUrl("http://127.0.0.1:" + PORT, u, headers) : u;
-    const args = ["-v", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto,data", "-rw_timeout", "4500000", ...(isHls ? ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"] : []), "-analyzeduration", "2500000", "-probesize", "2500000"];
-    if (!isHls) {
+    const needsLocalHttp = process.env.FFMPEG_HTTP_PROXY === "1" && /^https:\/\//i.test(u);
+    const target = (isHls || needsLocalHttp) ? proxyUrl("http://127.0.0.1:" + PORT, u, headers, isHls ? "s.m3u8" : "s.mp4") : u;
+    const args = ["-v", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-rw_timeout", "4500000", ...(isHls ? ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"] : []), "-analyzeduration", "2500000", "-probesize", "2500000"];
+    if (!isHls && !needsLocalHttp) {
       const hdrLines = Object.entries(headers)
         .filter(([k]) => /^[!#$%&'*+\-.^_\x60|~0-9a-z]+$/i.test(String(k || "")))
         .map(([k, v]) => String(k).replace(/[\r\n]+/g, "") + ": " + String(v).replace(/[\r\n]+/g, " "))
         .join("\r\n");
       if (hdrLines) args.push("-headers", hdrLines + "\r\n");
     }
-    args.push("-show_entries", "stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,pix_fmt,color_transfer,field_order,avg_frame_rate,r_frame_rate,channels,channel_layout:stream_disposition=default,comment,visual_impaired,hearing_impaired:stream_tags=language,title:stream_side_data=side_data_type,dv_profile,el_present_flag,dv_bl_signal_compatibility_id:format=bit_rate,format_name", "-of", "json", target);
+    args.push("-show_entries", "stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,pix_fmt,color_transfer,field_order,avg_frame_rate,r_frame_rate,channels,channel_layout:stream_disposition=default,comment,visual_impaired,hearing_impaired:stream_tags=language,title:stream_side_data=side_data_type,dv_profile,el_present_flag,dv_bl_signal_compatibility_id:format=bit_rate,format_name", "-of", "json", "-i", target);
     return new Promise(resolve => {
       require("child_process").execFile(FFPROBE, args, { timeout: 5500, windowsHide: true }, (err, out) => {
         let res = null, kbps = null, mediaMeta = null;
@@ -4166,6 +4405,24 @@ function buildNuvioRepoManifest(cfg) {
       }]);
     }
   }
+  if (cfg && cfg.trCat) {
+    const trCatalogs = trCatalog.getCatalogDefs(cfg.trCatList);
+    if (trCatalogs.length) {
+      scrapers = scrapers.concat([{
+        id: "hub_trcat",
+        name: "TR Katalog",
+        description: "Türk Filmleri, Türk Dizileri ve Platform Katalogları (Netflix, Disney+, Prime, Max, Apple TV+, Tabii)",
+        version: "2.0.0",
+        author: "Lanettirr",
+        supportedTypes: ["movie", "series"],
+        resources: ["catalog"],
+        catalogs: trCatalogs,
+        filename: "p/trcat.js",
+        enabled: true,
+        contentLanguage: ["tr"],
+      }]);
+    }
+  }
   scrapers.forEach((sc, idx) => { sc.name = zwSortPrefix(idx) + sc.name; });
   return {
     name: "Lanettirr",
@@ -4679,11 +4936,14 @@ function json(res, status, data, opts = {}) {
     hdrs['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
     hdrs['Access-Control-Allow-Headers'] = 'Content-Type';
   }
+  if (opts.close) {
+    hdrs['Connection'] = 'close';
+  }
   res.writeHead(status, hdrs);
   res.end(JSON.stringify(data));
 }
-function adminJson(res, status, data) {
-  return json(res, status, data, { cors: false });
+function adminJson(res, status, data, opts = {}) {
+  return json(res, status, data, Object.assign({}, opts, { cors: false }));
 }
 
 // ---- Mega HLS master: single card, quality + audio selectable in player ----
@@ -4814,11 +5074,32 @@ function audioClass(name) {
   if (/Turkish/i.test(name)) return ['dub', 'T\u00fcrk\u00e7e Dublaj', 'tr'];
   return ['orig', 'Orijinal', 'und'];
 }
+const PROXY_HMAC_KEY = crypto.randomBytes(32);
+function signProxyPayload(payload) {
+  return crypto.createHmac('sha256', PROXY_HMAC_KEY).update(payload).digest('base64url').slice(0, 22);
+}
+function verifyProxyToken(token) {
+  const raw = String(token || '').trim();
+  const dot = raw.lastIndexOf('.');
+  if (dot <= 0 || dot === raw.length - 1) return null;
+  const payload = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  const expected = signProxyPayload(payload);
+  if (sig.length !== expected.length) return null;
+  try {
+    if (!crypto.timingSafeEqual(Buffer.from(sig, 'utf8'), Buffer.from(expected, 'utf8'))) return null;
+    const spec = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return (spec && typeof spec === 'object' && typeof spec.u === 'string' && spec.u.trim()) ? spec : null;
+  } catch {
+    return null;
+  }
+}
 const enc = (u, h, l, fb) => {
   const obj = { u, h: h || {} };
   if (l) obj.l = l;
   if (fb) obj.fb = fb;
-  return Buffer.from(JSON.stringify(obj)).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(obj)).toString('base64url');
+  return payload + '.' + signProxyPayload(payload);
 };
 const proxyUrl = (base, u, h, ext = 's.m3u8', lang = '', fb = null) => base + '/p/' + enc(u, h, lang, fb) + '/' + ext;
 function markPlayCandidateFailed(spec, reason, timedOut) {
@@ -5075,13 +5356,17 @@ function cleanAudioLabels(list, fallbackName) {
 }
 function probeWidth(u) {
   if (!isAllowedProxyUrl(u)) return Promise.resolve(null);
-  return withFfprobeSlot(() => new Promise(resolve => {
-    require('child_process').execFile(FFPROBE, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-rw_timeout', '4500000', '-allowed_extensions', 'ALL', '-extension_picky', '0', '-select_streams', 'v:0',
-      '-show_entries', 'stream=width', '-of', 'csv=p=0', u], { timeout: 15000, windowsHide: true }, (err, out) => {
-      const w = parseInt(String(out || '').trim());
-      resolve(Number.isFinite(w) ? w : null);
+  return withFfprobeSlot(async () => {
+    if (!(await resolveAllowedProxyUrl(u))) return null;
+    const target = (process.env.FFMPEG_HTTP_PROXY === '1' && /^https:\/\//i.test(u)) ? proxyUrl('http://127.0.0.1:' + PORT, u, {}, 's.mp4') : u;
+    return new Promise(resolve => {
+      require('child_process').execFile(FFPROBE, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-rw_timeout', '4500000', '-allowed_extensions', 'ALL', '-extension_picky', '0', '-select_streams', 'v:0',
+        '-show_entries', 'stream=width', '-of', 'csv=p=0', '-i', target], { timeout: 15000, windowsHide: true }, (err, out) => {
+        const w = parseInt(String(out || '').trim());
+        resolve(Number.isFinite(w) ? w : null);
+      });
     });
-  }));
+  });
 }
 // A 1080p label is not quality: many TR sites serve one 1080p rendition at
 // ~1 Mbps. Measure the real bitrate and rank by that instead.
@@ -5347,10 +5632,12 @@ async function fetchBody(u, h, extSignal) {
 }
 
 async function handleProxy(req, res, token) {
-  let spec;
-  try { spec = JSON.parse(Buffer.from(token, 'base64url').toString()); } catch { res.writeHead(400, { 'Content-Length': 0 }); res.end(); return; }
-  if (!spec || typeof spec !== 'object' || typeof spec.u !== 'string' || !spec.u.trim()) {
-    res.writeHead(400, { 'Content-Length': 0 }); res.end(); return;
+  const spec = verifyProxyToken(token);
+  if (!spec) {
+    const msg = Buffer.from('Forbidden proxy token');
+    res.writeHead(403, { 'Content-Length': msg.length });
+    res.end(msg);
+    return;
   }
   if (!(await resolveAllowedProxyUrl(spec.u))) {
     const msg = Buffer.from('Forbidden proxy target');
@@ -6101,8 +6388,15 @@ function cs3LinkType(urlStr, isHls) {
 }
 
 let badgesJsonCache = null;
-const server = http.createServer(async (req, res) => {
+async function handleHttpRequest(req, res) {
  try {
+  if (isUiManagedLanOnly()) {
+    const remoteIp = String(req.socket?.remoteAddress || '').trim();
+    if (remoteIp && !isPrivateOrLoopbackIp(remoteIp)) {
+      json(res, 403, { ok: false, error: 'LAN access is restricted to local network devices' }, { cors: false });
+      return;
+    }
+  }
   const url = req.url.split('?')[0];
   const adminApiM = url.match(/^(?:\/saved|\/c\/[^/]+)?(\/api\/.*)$/);
   const adminApiPath = adminApiM ? adminApiM[1] : "";
@@ -6149,6 +6443,10 @@ const server = http.createServer(async (req, res) => {
   }
 
   const origin = safeOrigin(req);
+  if (isAdminApiPath && isUiManagedLanOnly() && !isLoopbackRemoteAddr(req)) {
+    adminJson(res, 403, { ok: false, error: "Admin API is only accessible from this device (127.0.0.1)" });
+    return;
+  }
   if (isAdminApiPath && !isSameOriginAdminRequest(req)) {
     adminJson(res, 403, { ok: false, error: "Cross-origin request blocked" });
     return;
@@ -6206,6 +6504,144 @@ const server = http.createServer(async (req, res) => {
     adminJson(res, 200, { ok: true, items: clearBlacklist() });
     return;
   }
+  if (adminApiPath === "/api/custom-repos" && req.method === "GET") {
+    adminJson(res, 200, { ok: true, items: loadCustomRepos() });
+    return;
+  }
+  if (adminApiPath === "/api/custom-repos/add" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 16384);
+      const type = (p && p.type === "cs3") ? "cs3" : "nuvio";
+      const chk = validateCustomRepoUrl(p && p.url);
+      if (!chk.ok) { adminJson(res, 400, { ok: false, error: chk.error }); return; }
+      const items = loadCustomRepos();
+      if (items.length >= 50) { adminJson(res, 400, { ok: false, error: "En fazla 50 özel depo eklenebilir" }); return; }
+      if (!items.some(x => x.type === type && x.url === chk.url)) {
+        const rawName = String((p && p.name) || "").trim().slice(0, 60);
+        let label = rawName;
+        if (!label) {
+          try {
+            const u = new URL(chk.url);
+            const segs = u.pathname.split("/").filter(Boolean);
+            label = segs.length >= 2 ? (segs[0] + "/" + segs[1]) : u.hostname;
+          } catch { label = chk.url.slice(0, 40); }
+        }
+        items.push({ id: crypto.randomBytes(6).toString("hex"), type, name: label, url: chk.url, addedAt: Date.now() });
+        saveCustomRepos(items);
+      }
+      syncCustomRepoToBackend(type, chk.url, true);
+      adminJson(res, 200, { ok: true, items: loadCustomRepos() });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
+    return;
+  }
+  if (adminApiPath === "/api/custom-repos/remove" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 8192);
+      const id = String((p && p.id) || "").trim();
+      const items = loadCustomRepos();
+      const hit = items.find(x => x.id === id);
+      if (hit) {
+        saveCustomRepos(items.filter(x => x.id !== id));
+        syncCustomRepoToBackend(hit.type, hit.url, false);
+      }
+      adminJson(res, 200, { ok: true, items: loadCustomRepos() });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
+    return;
+  }
+  if (adminApiPath === "/api/custom-m3u" && req.method === "GET") {
+    adminJson(res, 200, { ok: true, items: liveTv.getCustomM3uSummaries() });
+    return;
+  }
+  if (adminApiPath === "/api/custom-m3u/add" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 2.2 * 1024 * 1024);
+      const items = await liveTv.addCustomM3uList({ name: p && p.name, url: p && p.url, content: p && p.content });
+      adminJson(res, 200, { ok: true, items });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "M3U eklenemedi" });
+    }
+    return;
+  }
+  if (adminApiPath === "/api/custom-m3u/remove" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 8192);
+      const items = liveTv.removeCustomM3uList(p && p.id);
+      adminJson(res, 200, { ok: true, items });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "M3U silinemedi" });
+    }
+    return;
+  }
+  if (adminApiPath === "/api/backup/export" && req.method === "GET") {
+    const prefs = readSavedPrefsFile();
+    const backup = {
+      format: "lanettirr-backup-v1",
+      version: getLocalVersion(),
+      exportedAt: new Date().toISOString(),
+      savedPrefs: {
+        cfg: typeof prefs.cfg === "string" ? prefs.cfg : "",
+        autoUpdate: typeof prefs.autoUpdate === "boolean" ? prefs.autoUpdate : true,
+        lanAccess: typeof prefs.lanAccess === "boolean" ? prefs.lanAccess : false,
+      },
+      blacklist: loadBlacklist(),
+      customRepos: loadCustomRepos(),
+      customM3u: liveTv.loadCustomM3uLists(),
+    };
+    adminJson(res, 200, { ok: true, backup });
+    return;
+  }
+  if (adminApiPath === "/api/backup/import" && req.method === "POST") {
+    try {
+      const body = await readJsonBody(req, 262144);
+      const bk = (body && body.backup && typeof body.backup === "object") ? body.backup : body;
+      if (!bk || bk.format !== "lanettirr-backup-v1") {
+        adminJson(res, 400, { ok: false, error: "Geçersiz yedek dosyası (lanettirr-backup-v1 bekleniyor)" });
+        return;
+      }
+      if (bk.savedPrefs && typeof bk.savedPrefs === "object") {
+        if (typeof bk.savedPrefs.cfg === "string") saveConfigStr(bk.savedPrefs.cfg);
+        if (typeof bk.savedPrefs.autoUpdate === "boolean") saveAutoUpdatePref(bk.savedPrefs.autoUpdate);
+        if (typeof bk.savedPrefs.lanAccess === "boolean" && !ENV_FORCED_HOST) saveLanAccessPref(bk.savedPrefs.lanAccess);
+      }
+      if (Array.isArray(bk.blacklist)) {
+        clearBlacklist();
+        for (const it of bk.blacklist.slice(0, 200)) {
+          if (it && typeof it === "object") {
+            addBlacklistEntry({ mediaKey: it.mediaKey || "*", mediaLabel: it.mediaLabel || it.mediaKey || "*", provider: it.provider || "", url: it.url || "", reason: it.reason || "manual" });
+          }
+        }
+      }
+      let restoredRepos = 0;
+      if (Array.isArray(bk.customRepos)) {
+        const existing = loadCustomRepos();
+        for (const r of bk.customRepos.slice(0, 50)) {
+          if (!r || (r.type !== "nuvio" && r.type !== "cs3")) continue;
+          const chk = validateCustomRepoUrl(r.url);
+          if (!chk.ok) continue;
+          if (!existing.some(x => x.type === r.type && x.url === chk.url) && existing.length < 50) {
+            existing.push({ id: crypto.randomBytes(6).toString("hex"), type: r.type, name: String(r.name || "").slice(0, 60) || chk.url.slice(0, 40), url: chk.url, addedAt: Date.now() });
+          }
+          syncCustomRepoToBackend(r.type, chk.url, true);
+          restoredRepos++;
+        }
+        saveCustomRepos(existing);
+      }
+      if (Array.isArray(bk.customM3u)) {
+        for (const m of bk.customM3u.slice(0, 20)) {
+          if (!m || typeof m !== "object") continue;
+          try { await liveTv.addCustomM3uList({ name: m.name, url: m.url, content: m.content }); } catch {}
+        }
+      }
+      adminJson(res, 200, { ok: true, restoredRepos });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Yedek yüklenemedi" });
+    }
+    return;
+  }
   if (adminApiPath === "/api/update/check" && req.method === "GET") {
     let force = false;
     try {
@@ -6213,11 +6649,11 @@ const server = http.createServer(async (req, res) => {
       force = (f === "1" || f === "true");
     } catch {}
     const info = await checkRemoteUpdate(force);
-    adminJson(res, 200, Object.assign({}, info, { autoUpdate: loadAutoUpdatePref() }));
+    adminJson(res, 200, Object.assign({}, info, { autoUpdate: loadAutoUpdatePref(), isAndroidApk: process.env.IS_ANDROID_APK === "1" }));
     return;
   }
   if (adminApiPath === "/api/update/status" && req.method === "GET") {
-    adminJson(res, 200, Object.assign({ ok: true, canSelfUpdate: Boolean(resolveUpdaterScript()), autoUpdate: loadAutoUpdatePref() }, readUpdateStatus()));
+    adminJson(res, 200, Object.assign({ ok: true, canSelfUpdate: Boolean(resolveUpdaterScript()), autoUpdate: loadAutoUpdatePref(), isAndroidApk: process.env.IS_ANDROID_APK === "1" }, readUpdateStatus()));
     return;
   }
   if (adminApiPath === "/api/update/auto" && req.method === "POST") {
@@ -6239,6 +6675,34 @@ const server = http.createServer(async (req, res) => {
     } catch {}
     const r = startSelfUpdate(targetVersion);
     adminJson(res, r.status || 200, r);
+    return;
+  }
+  if (adminApiPath === "/api/network/status" && req.method === "GET") {
+    adminJson(res, 200, Object.assign({ ok: true }, getNetworkUiState()));
+    return;
+  }
+  if (adminApiPath === "/api/network/lan" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 4096);
+      if (!p || typeof p !== "object" || typeof p.enabled !== "boolean") {
+        adminJson(res, 400, { ok: false, error: "Boolean enabled is required" });
+        return;
+      }
+      if (ENV_FORCED_HOST) {
+        adminJson(res, 409, Object.assign({ ok: false, error: "Bind host is managed by MEGA_HOST/HOST env" }, getNetworkUiState()));
+        return;
+      }
+      const nextHost = p.enabled ? '0.0.0.0' : '127.0.0.1';
+      const didRebind = currentBindHost !== nextHost;
+      if (didRebind) {
+        await rebindServerHost(nextHost);
+      }
+      saveLanAccessPref(p.enabled);
+      adminJson(res, 200, Object.assign({ ok: true }, getNetworkUiState()), { close: didRebind });
+    } catch (e) {
+      console.error("[NET-LAN]", e && e.message ? e.message : e);
+      adminJson(res, e?.status || 500, Object.assign({ ok: false, error: e?.code || e?.message || "Failed to update network bind" }, getNetworkUiState()));
+    }
     return;
   }
   const telemetryApiPath = adminApiPath;
@@ -6366,6 +6830,12 @@ const server = http.createServer(async (req, res) => {
   const cfg = parseConfig(cfgRaw);
 
   if (routeUrl === "/" || routeUrl === "/configure") {
+    if (isUiManagedLanOnly() && !isLoopbackRemoteAddr(req)) {
+      const msg = "Admin panel is only accessible on this device (http://127.0.0.1:" + PORT + "/configure). TV Box / LAN devices can use the stream links directly.";
+      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" });
+      res.end(msg);
+      return;
+    }
     telemetry.recordConfigureView();
     const uiCfg = cfgRaw ? cfg : parseConfig(loadSavedConfigStr());
     let qUiLang = "";
@@ -6376,6 +6846,7 @@ const server = http.createServer(async (req, res) => {
       uiLang: qUiLang,
       appVersion: getLocalVersion(),
       telemetryState: telemetry.getUiState(),
+      networkState: getNetworkUiState(),
       adminToken: ADMIN_CSRF_TOKEN,
     });
     const etag = 'W/"' + crypto.createHash("sha1").update(html).digest("hex") + '"';
@@ -6579,7 +7050,22 @@ const server = http.createServer(async (req, res) => {
     const prefix = routePrefix;
     res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Access-Control-Allow-Origin": "*" });
     if (nrp[1].toLowerCase() === "livetv") res.end(liveTv.buildNuvioLiveTvJs(origin, prefix));
+    else if (nrp[1].toLowerCase() === "trcat") res.end(trCatalog.buildNuvioTrCatalogJs(origin, prefix));
     else res.end(buildNuvioScraperJs(origin, prefix, nrp[1]));
+    return;
+  }
+
+  const nrtc = routeUrl.match(/^\/nuvio-repo\/trcat\/catalog$/i);
+  if (nrtc) {
+    const q = new URL(req.url, origin).searchParams;
+    try {
+      const out = await trCatalog.getCatalogMetas(q.get("id") || "lanettirr_tr_movies", q.get("type") || "movie", {
+        genre: q.get("genre") || "",
+        search: q.get("search") || "",
+        skip: q.get("skip") || "0",
+      });
+      json(res, 200, out);
+    } catch { json(res, 200, { metas: [] }); }
     return;
   }
 
@@ -6872,6 +7358,23 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const trCatM = routeUrl.match(/^\/catalog\/(movie|series)\/([^/]+?)(?:\/([^/]+))?\.json$/i);
+  if (trCatM) {
+    try {
+      const tp = trCatM[1].toLowerCase();
+      const catId = decodeURIComponent(trCatM[2]);
+      const extra = {};
+      if (trCatM[3]) {
+        for (const seg of decodeURIComponent(trCatM[3]).split("&")) {
+          const eq = seg.indexOf("=");
+          if (eq > 0) extra[seg.slice(0, eq)] = seg.slice(eq + 1);
+        }
+      }
+      json(res, 200, await trCatalog.getCatalogMetas(catId, extra.type || tp, extra));
+    } catch { json(res, 200, { metas: [] }); }
+    return;
+  }
+
   const catM = routeUrl.match(/^\/catalog\/(?:tv|channel)\/([^/]+?)(?:\/([^/]+))?\.json$/i);
   if (catM) {
     try {
@@ -7020,13 +7523,71 @@ const server = http.createServer(async (req, res) => {
      try { res.end(); } catch {}
    }
  }
-});
+}
+
+let activeServer = null;
+let rebindLock = Promise.resolve();
+function createBoundServer(bindHost) {
+  return new Promise((resolve, reject) => {
+    const srv = http.createServer(handleHttpRequest);
+    const onErr = (e) => { srv.off('listening', onOk); reject(e); };
+    const onOk = () => {
+      srv.off('error', onErr);
+      srv.on('error', (e) => { console.error('Server runtime error:', e && e.message ? e.message : e); });
+      resolve(srv);
+    };
+    srv.once('error', onErr);
+    srv.once('listening', onOk);
+    srv.listen(PORT, bindHost);
+  });
+}
+function rebindServerHost(nextHost) {
+  const task = rebindLock.then(async () => {
+    if (currentBindHost === nextHost && activeServer && activeServer.listening) return;
+    const prevHost = currentBindHost;
+    const oldSrv = activeServer;
+    if (oldSrv) {
+      try { oldSrv.close(); } catch {}
+      try { if (typeof oldSrv.closeIdleConnections === 'function') oldSrv.closeIdleConnections(); } catch {}
+    }
+    let lastErr = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const nextSrv = await createBoundServer(nextHost);
+        activeServer = nextSrv;
+        currentBindHost = nextHost;
+        console.log(`[NET] Rebound server to ${nextHost}:${PORT}`);
+        return;
+      } catch (e) {
+        lastErr = e;
+        if (e && e.code === 'EADDRINUSE' && attempt < 5) {
+          await new Promise(r => setTimeout(r, 80));
+          continue;
+        }
+        break;
+      }
+    }
+    try {
+      activeServer = await createBoundServer(prevHost);
+      currentBindHost = prevHost;
+    } catch (rbErr) {
+      console.error('[NET] Rollback bind failed:', rbErr && rbErr.message ? rbErr.message : rbErr);
+    }
+    throw lastErr || new Error('Failed to rebind server');
+  });
+  rebindLock = task.catch(() => {});
+  return task;
+}
 
 const onListen = async () => {
-  const dispHost = HOST || '127.0.0.1';
+  const dispHost = (currentBindHost === '0.0.0.0' || currentBindHost === '::') ? '127.0.0.1' : (currentBindHost || '127.0.0.1');
+  const netState = getNetworkUiState();
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log('  🎬  Lanettirr — Direct Stream Hub');
-  console.log(`  📡  http://${dispHost}:${PORT} (HUB_URL=${HUB_URL})`);
+  console.log(`  📡  http://${dispHost}:${PORT} (bind=${currentBindHost}, HUB_URL=${HUB_URL})`);
+  if (netState.enabled && netState.primaryIp) {
+    console.log(`  📺  LAN / TV Box : http://${netState.primaryIp}:${PORT}/saved/nuvio-repo/manifest.json`);
+  }
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   const initCfg = parseConfig(loadSavedConfigStr());
   await ensureProviders({ needEn: langsNeedEnRepos(initCfg.langs || ["en", "tr"]) });
@@ -7041,10 +7602,11 @@ const onListen = async () => {
   console.log(`  ✅  CloudStream  : http://${dispHost}:${PORT}/saved/cs3/repo.json`);
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
 };
-server.listen(PORT, HOST, onListen);
-
-server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') console.error(`❌  Port ${PORT} in use`);
+createBoundServer(currentBindHost).then((srv) => {
+  activeServer = srv;
+  onListen();
+}).catch((e) => {
+  if (e && e.code === 'EADDRINUSE') console.error(`❌  Port ${PORT} in use`);
   else console.error('Server error:', e);
   process.exit(1);
 });

@@ -1,7 +1,15 @@
 import * as TL from './tl.mjs';
 import crypto from 'node:crypto';
+import dns from 'node:dns';
 import net from 'node:net';
 const ALLOWED_LOCAL_PORTS = new Set([String(process.env.BRIDGE_PORT || 7000), String(process.env.EGRESS_PORT || 7301), String(process.env.MEGA_PORT || 17410)]);
+function isPrivMxIp(ip) {
+  const s = String(ip || '').replace(/^\[|\]$/g, '').toLowerCase().replace(/^::ffff:/, '');
+  const v = net.isIP(s);
+  if (v === 4) { const p = s.split('.').map(Number); return p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224; }
+  if (v === 6) return s === '::' || s === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(s);
+  return true;
+}
 function isSafeMxSource(raw) {
   let u; try { u = new URL(String(raw || '').trim()); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
@@ -18,6 +26,20 @@ function isSafeMxSource(raw) {
     if (host === '::' || host === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(host) || /^::ffff:/i.test(host)) return false;
   }
   return true;
+}
+async function isSafeMxSourceAsync(raw) {
+  if (!isSafeMxSource(raw)) return false;
+  let u; try { u = new URL(String(raw || '').trim()); } catch { return false; }
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  if (host === '127.0.0.1' && ALLOWED_LOCAL_PORTS.has(port)) return true;
+  if (net.isIP(host)) return !isPrivMxIp(host);
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+    return Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivMxIp(a.address));
+  } catch {
+    return false;
+  }
 }
 export function makeServeTl(getAgg, log) {
   return async function serveTl(req, res, st, m, url) {
@@ -37,8 +59,9 @@ export function makeServeTl(getAgg, log) {
       };
       let s;
       if (hash.startsWith('mx')) {
+        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return fail(403, 'forbidden cross-site request');
         const src = Buffer.from(hash.slice(2), 'base64url').toString();
-        if (!isSafeMxSource(src)) return fail(403, 'forbidden source');
+        if (!(await isSafeMxSourceAsync(src))) return fail(403, 'forbidden source');
         const prov = url.searchParams.get('p') || '';
         const own = async () => (await dubsProvider()).filter((d) => String(d.title).split(' · ')[0] !== prov);
         s = await TL.sessionUrl({ key: 'mx-' + crypto.createHash('sha1').update(src).digest('hex'), url: src, maxDubs: st.torrentlio.maxDubs ?? 8, dubsProvider: own });

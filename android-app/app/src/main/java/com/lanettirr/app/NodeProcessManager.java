@@ -1,0 +1,506 @@
+package com.lanettirr.app;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public final class NodeProcessManager {
+    private static final String BUNDLE_ASSET = "lanettirr-bundle.zip";
+    private static final long MAX_LOG_BYTES = 512L * 1024L;
+    private static final int MAX_AUTO_RESTARTS = 3;
+
+    private static final Set<String> PRESERVE_PATHS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "mega-bridge/saved-config.json",
+        "mega-bridge/blacklist.json",
+        "mega-bridge/custom-repos.json",
+        "mega-bridge/custom-m3u.json",
+        "mega-bridge/telemetry-state.json",
+        "mega-bridge/telemetry-meta.json",
+        "trhub/settings.json",
+        "trhub/speed.json",
+        "trhub/provstat.json",
+        ".env"
+    )));
+
+    private static final Set<String> BLOCKED_ENV_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+        "BASH_ENV", "ENV", "IFS", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS",
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PATH"
+    )));
+
+    private final Context appContext;
+    private final File appRootDir;
+    private final File nativeLibDir;
+    private final File cacheTmpDir;
+    private final File logDir;
+
+    private final Map<String, Process> processes = new ConcurrentHashMap<>();
+    private final Map<String, AtomicInteger> restartCounts = new ConcurrentHashMap<>();
+
+    private volatile boolean stopping = false;
+    private volatile boolean extracting = false;
+    private volatile boolean egressReady = false;
+    private volatile boolean kraptorReady = false;
+    private volatile boolean trhubReady = false;
+    private volatile boolean megaReady = false;
+    private volatile String lastError = null;
+    private volatile Runnable stateCallback = null;
+
+    public NodeProcessManager(Context context) {
+        this.appContext = context.getApplicationContext();
+        this.appRootDir = new File(appContext.getFilesDir(), "app");
+        this.nativeLibDir = new File(appContext.getApplicationInfo().nativeLibraryDir);
+        this.cacheTmpDir = new File(appContext.getCacheDir(), "tmp");
+        this.logDir = new File(new File(appRootDir, ".runtime"), "logs");
+    }
+
+    public File getAppRootDir() { return appRootDir; }
+    public boolean isExtracting() { return extracting; }
+    public boolean isEgressReady() { return egressReady; }
+    public boolean isKraptorReady() { return kraptorReady; }
+    public boolean isTrhubReady() { return trhubReady; }
+    public boolean isMegaReady() { return megaReady; }
+    public String getLastError() { return lastError; }
+
+    public int findBusyPort(int... ports) {
+        for (int port : ports) {
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", port), 250);
+                return port;
+            } catch (IOException ignored) {}
+        }
+        return -1;
+    }
+
+    private void notifyState() {
+        Runnable cb = stateCallback;
+        if (cb != null) {
+            try { cb.run(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private String computeExpectedStamp() {
+        try {
+            PackageInfo pi = appContext.getPackageManager().getPackageInfo(appContext.getPackageName(), 0);
+            long vc = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+            return vc + "_" + pi.lastUpdateTime + "_" + (pi.versionName == null ? "" : pi.versionName);
+        } catch (Throwable t) {
+            return "v2.1.10";
+        }
+    }
+
+    public synchronized void ensureExtracted(Runnable onStateChange) throws IOException {
+        this.stateCallback = onStateChange;
+        if (!appRootDir.exists()) appRootDir.mkdirs();
+        if (!cacheTmpDir.exists()) cacheTmpDir.mkdirs();
+        if (!logDir.exists()) logDir.mkdirs();
+
+        String expectedStamp = computeExpectedStamp();
+        File stampFile = new File(appRootDir, ".bundle_stamp");
+        File megaEntry = new File(appRootDir, "mega-bridge/index.js");
+        File certFile = new File(appRootDir, "cacert.pem");
+
+        if (stampFile.isFile() && megaEntry.isFile() && certFile.isFile()) {
+            String cur = readSmallText(stampFile).trim();
+            if (expectedStamp.equals(cur)) {
+                LogBuffer.add("bundle", "Bundle up-to-date (" + expectedStamp + ")");
+                return;
+            }
+        }
+
+        extracting = true;
+        notifyState();
+        long t0 = System.currentTimeMillis();
+        LogBuffer.add("bundle", "Extracting " + BUNDLE_ASSET + "...");
+        int filesCount = 0;
+        int preservedCount = 0;
+        String canonicalRoot = appRootDir.getCanonicalPath();
+        byte[] buf = new byte[32768];
+
+        try (InputStream raw = appContext.getAssets().open(BUNDLE_ASSET);
+             ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, 65536))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName().replace('\\', '/');
+                while (name.startsWith("/")) name = name.substring(1);
+                if (name.isEmpty() || name.startsWith("META-INF/")) {
+                    zis.closeEntry();
+                    continue;
+                }
+                File out = new File(appRootDir, name);
+                String outCanon = out.getCanonicalPath();
+                if (!outCanon.equals(canonicalRoot) && !outCanon.startsWith(canonicalRoot + File.separator)) {
+                    throw new IOException("Zip Slip blocked: " + name);
+                }
+                if (entry.isDirectory()) {
+                    out.mkdirs();
+                } else {
+                    if (PRESERVE_PATHS.contains(name) && out.isFile() && out.length() > 0) {
+                        preservedCount++;
+                        zis.closeEntry();
+                        continue;
+                    }
+                    File parent = out.getParentFile();
+                    if (parent != null && !parent.exists()) parent.mkdirs();
+                    try (BufferedOutputStream bos = new BufferedOutputStream(new FileOutputStream(out), 32768)) {
+                        int r;
+                        while ((r = zis.read(buf)) > 0) {
+                            bos.write(buf, 0, r);
+                        }
+                    }
+                    filesCount++;
+                }
+                zis.closeEntry();
+            }
+        } finally {
+            extracting = false;
+            notifyState();
+        }
+
+        writeSmallText(stampFile, expectedStamp);
+        long dt = System.currentTimeMillis() - t0;
+        LogBuffer.add("bundle", "Extracted " + filesCount + " files (preserved " + preservedCount + ") in " + dt + "ms");
+    }
+
+    public void startAll(Runnable onStateChange) throws IOException {
+        this.stateCallback = onStateChange;
+        this.stopping = false;
+        this.lastError = null;
+        this.egressReady = false;
+        this.kraptorReady = false;
+        this.trhubReady = false;
+        this.megaReady = false;
+        this.restartCounts.clear();
+        notifyState();
+
+        File nodeBin = new File(nativeLibDir, "libnode.so");
+        if (!nodeBin.isFile()) {
+            String err = "Missing libnode.so in " + nativeLibDir.getAbsolutePath();
+            lastError = err;
+            LogBuffer.add("node", "ERROR: " + err);
+            throw new IOException(err);
+        }
+        LogBuffer.add("node", "nativeLibDir=" + nativeLibDir.getAbsolutePath() + " node=" + nodeBin.length() + "B");
+
+        if (!cacheTmpDir.exists()) cacheTmpDir.mkdirs();
+        if (!logDir.exists()) logDir.mkdirs();
+
+        final boolean is32 = is32BitDevice();
+        if (stopping) return;
+        Process pEgress = spawnNodeService("egress", new File(appRootDir, "egress"), "egress.mjs", is32 ? "--max-old-space-size=64" : "--max-old-space-size=96");
+        egressReady = waitTcp(pEgress, 7301, 10000);
+        LogBuffer.add("egress", egressReady ? "Ready on :7301" : "Failed/timed out on :7301");
+        notifyState();
+
+        if (stopping) return;
+        Process pKraptor = spawnNodeService("kraptor-bridge", new File(appRootDir, "kraptor-bridge"), "server.mjs", is32 ? "--max-old-space-size=96" : "--max-old-space-size=128");
+        kraptorReady = waitTcp(pKraptor, 7000, 14000);
+        LogBuffer.add("kraptor-bridge", kraptorReady ? "Ready on :7000" : "Failed/timed out on :7000");
+        notifyState();
+
+        if (stopping) return;
+        Process pTrhub = spawnNodeService("trhub", new File(appRootDir, "trhub"), "hub.mjs", is32 ? "--max-old-space-size=128" : "--max-old-space-size=192");
+        trhubReady = waitHttp(pTrhub, "http://127.0.0.1:7100/en-repo/manifest.json", 20000) || waitTcp(pTrhub, 7100, 2000);
+        LogBuffer.add("trhub", trhubReady ? "Ready on :7100" : "Failed/timed out on :7100");
+        notifyState();
+
+        if (stopping) return;
+        Process pMega = spawnNodeService("mega-bridge", new File(appRootDir, "mega-bridge"), "index.js", is32 ? "--max-old-space-size=224" : "--max-old-space-size=320");
+        megaReady = waitHttp(pMega, "http://127.0.0.1:17410/health", 25000);
+        if (!megaReady && !stopping) {
+            lastError = "mega-bridge :17410 yanit vermedi (loglari kontrol edin)";
+            LogBuffer.add("mega-bridge", "ERROR: " + lastError);
+        } else if (megaReady) {
+            LogBuffer.add("mega-bridge", "Ready on :17410");
+        }
+        notifyState();
+    }
+
+    private Process spawnNodeService(final String name, final File workDir, final String scriptName, final String nodeOpts) throws IOException {
+        stopProcess(name);
+
+        File nodeBin = new File(nativeLibDir, "libnode.so");
+        File scriptFile = new File(workDir, scriptName);
+        if (!scriptFile.isFile()) {
+            throw new IOException("Script not found: " + scriptFile.getAbsolutePath());
+        }
+
+        ProcessBuilder pb = new ProcessBuilder(nodeBin.getAbsolutePath(), scriptFile.getAbsolutePath());
+        pb.directory(workDir);
+        pb.redirectErrorStream(true);
+
+        Map<String, String> env = pb.environment();
+        applyCommonEnv(env, nodeOpts);
+
+        LogBuffer.add(name, "Starting " + scriptName + " (" + nodeOpts + ")");
+        final long startMs = System.currentTimeMillis();
+        final Process proc = pb.start();
+        processes.put(name, proc);
+
+        Thread reader = new Thread(() -> {
+            File outLog = new File(logDir, name + ".out.log");
+            try {
+                if (outLog.isFile() && outLog.length() > MAX_LOG_BYTES) {
+                    new FileOutputStream(outLog, false).close();
+                }
+            } catch (IOException ignored) {}
+
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
+                 OutputStreamWriter fw = new OutputStreamWriter(new FileOutputStream(outLog, true), StandardCharsets.UTF_8)) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    LogBuffer.add(name, line);
+                    try {
+                        fw.write(line);
+                        fw.write('\n');
+                        fw.flush();
+                    } catch (IOException ignored) {}
+                }
+            } catch (Throwable ignored) {}
+
+            int code = -1;
+            try { code = proc.waitFor(); } catch (InterruptedException ignored) {}
+
+            if (processes.get(name) == proc) {
+                processes.remove(name);
+            }
+            if (!stopping) {
+                markReady(name, false);
+                LogBuffer.add(name, "Exited unexpectedly (code=" + code + ")");
+                notifyState();
+
+                long livedMs = System.currentTimeMillis() - startMs;
+                AtomicInteger cnt = restartCounts.computeIfAbsent(name, k -> new AtomicInteger(0));
+                if (livedMs > 8000L && cnt.incrementAndGet() <= MAX_AUTO_RESTARTS) {
+                    LogBuffer.add(name, "Auto-restarting (" + cnt.get() + "/" + MAX_AUTO_RESTARTS + ")...");
+                    try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
+                    if (!stopping) {
+                        try {
+                            spawnNodeService(name, workDir, scriptName, nodeOpts);
+                            boolean ok = waitForService(name);
+                            markReady(name, ok);
+                            notifyState();
+                        } catch (Throwable e) {
+                            LogBuffer.add(name, "Restart failed: " + e.getMessage());
+                        }
+                    }
+                }
+            }
+        }, "lanettirr-log-" + name);
+        reader.setDaemon(true);
+        reader.start();
+        return proc;
+    }
+
+    private boolean waitForService(String name) {
+        Process proc = processes.get(name);
+        if ("egress".equals(name)) return waitTcp(proc, 7301, 10000);
+        if ("kraptor-bridge".equals(name)) return waitTcp(proc, 7000, 14000);
+        if ("trhub".equals(name)) return waitHttp(proc, "http://127.0.0.1:7100/en-repo/manifest.json", 18000);
+        if ("mega-bridge".equals(name)) return waitHttp(proc, "http://127.0.0.1:17410/health", 20000);
+        return false;
+    }
+
+    private void markReady(String name, boolean ready) {
+        if ("egress".equals(name)) egressReady = ready;
+        else if ("kraptor-bridge".equals(name)) kraptorReady = ready;
+        else if ("trhub".equals(name)) trhubReady = ready;
+        else if ("mega-bridge".equals(name)) megaReady = ready;
+    }
+
+    private static boolean is32BitDevice() {
+        String[] abis64 = android.os.Build.SUPPORTED_64_BIT_ABIS;
+        return abis64 == null || abis64.length == 0;
+    }
+
+    private void applyCommonEnv(Map<String, String> env, String nodeOpts) {
+        String libDir = nativeLibDir.getAbsolutePath();
+        String certPath = new File(appRootDir, "cacert.pem").getAbsolutePath();
+        boolean is32 = is32BitDevice();
+
+        env.put("LD_LIBRARY_PATH", libDir);
+        env.put("OPENSSL_CONF", "/dev/null");
+        env.put("OPENSSL_MODULES", "/dev/null");
+        env.put("TMPDIR", cacheTmpDir.getAbsolutePath());
+        env.put("HOME", appRootDir.getAbsolutePath());
+        env.put("SSL_CERT_FILE", certPath);
+        env.put("NODE_EXTRA_CA_CERTS", certPath);
+        env.put("CURL_CA_BUNDLE", certPath);
+        env.put("CURL_BIN", new File(nativeLibDir, "libcurlbin.so").getAbsolutePath());
+        env.put("FFMPEG_PATH", new File(nativeLibDir, "libffmpeg.so").getAbsolutePath());
+        env.put("FFPROBE_PATH", new File(nativeLibDir, "libffprobe.so").getAbsolutePath());
+        env.put("MEGA_FFPROBE", new File(nativeLibDir, "libffprobe.so").getAbsolutePath());
+        env.put("FFMPEG_HTTP_PROXY", "1");
+
+        env.put("IS_TERMUX", "1");
+        env.put("IS_LOW_MEM", "1");
+        env.put("IS_ANDROID_APK", "1");
+        env.put("MALLOC_ARENA_MAX", "2");
+
+        env.put("NU_CONC", is32 ? "3" : "4");
+        env.put("BB_CONC", is32 ? "3" : "4");
+        env.put("BB_THREADS", is32 ? "3" : "4");
+        env.put("BB_HTTP_THREADS", is32 ? "4" : "6");
+        env.put("BB_DYN_MAX_PER_LANG", is32 ? "6" : "10");
+        env.put("BB_DYN_MAX_TOTAL", is32 ? "20" : "32");
+        env.put("MEGA_PROV_CONC", "12");
+        env.put("MEGA_HTTP_CONC", "14");
+        env.put("MEGA_FFPROBE_CONC", "1");
+        env.put("EGRESS_CACHE_MB", "20");
+        env.put("EGRESS_PREFETCH", "0");
+        env.put("KRAPTOR_MEDIA_CACHE_MB", "16");
+        env.put("TL_LITE", "1");
+        env.put("TRHUB_PREFETCH", "0");
+        env.put("TRHUB_SPEED_PROBE", "0");
+
+        env.put("BB_PORT", "7200");
+        env.put("BB_HOST", "http://127.0.0.1:7200");
+        env.put("EGRESS_PORT", "7301");
+        env.put("EGRESS_HOST", "127.0.0.1");
+        env.put("BRIDGE_PORT", "7000");
+        env.put("BRIDGE_HOST", "127.0.0.1");
+        env.put("BRIDGE_ORIGIN", "http://127.0.0.1:7000");
+        env.put("HUB_PORT", "7100");
+        env.put("HUB_HOST", "127.0.0.1");
+        env.put("HUB_URL", "http://127.0.0.1:7100");
+        env.put("UNIFIED_PORT", "7100");
+        env.put("PORT", "17410");
+        env.put("HOST", "127.0.0.1");
+        env.put("NODE_OPTIONS", nodeOpts);
+
+        Map<String, String> dotEnv = loadDotEnv(new File(appRootDir, ".env"));
+        for (Map.Entry<String, String> e : dotEnv.entrySet()) {
+            if (!BLOCKED_ENV_KEYS.contains(e.getKey())) {
+                env.put(e.getKey(), e.getValue());
+            }
+        }
+    }
+
+    private static Map<String, String> loadDotEnv(File f) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (!f.isFile()) return out;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            String raw;
+            while ((raw = br.readLine()) != null) {
+                String line = raw.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim();
+                String v = line.substring(eq + 1).trim();
+                if (!k.matches("[A-Za-z_][A-Za-z0-9_]*")) continue;
+                if (v.length() >= 2 && ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("'") && v.endsWith("'")))) {
+                    v = v.substring(1, v.length() - 1);
+                }
+                out.put(k, v);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public void stopAll() {
+        stopping = true;
+        String[] order = new String[]{"mega-bridge", "trhub", "kraptor-bridge", "egress"};
+        for (String name : order) {
+            stopProcess(name);
+        }
+        for (String name : processes.keySet().toArray(new String[0])) {
+            stopProcess(name);
+        }
+        egressReady = false;
+        kraptorReady = false;
+        trhubReady = false;
+        megaReady = false;
+        notifyState();
+    }
+
+    private void stopProcess(String name) {
+        Process p = processes.remove(name);
+        if (p == null) return;
+        try {
+            p.destroy();
+            if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                p.destroyForcibly();
+                p.waitFor(500, TimeUnit.MILLISECONDS);
+            }
+        } catch (Throwable ignored) {
+            try { p.destroyForcibly(); } catch (Throwable ignored2) {}
+        }
+        LogBuffer.add(name, "Stopped");
+    }
+
+    private boolean waitTcp(Process proc, int port, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (!stopping && System.currentTimeMillis() < deadline) {
+            if (proc != null && !proc.isAlive()) return false;
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress("127.0.0.1", port), 350);
+                return true;
+            } catch (IOException ignored) {}
+            try { Thread.sleep(250); } catch (InterruptedException e) { return false; }
+        }
+        return false;
+    }
+
+    private boolean waitHttp(Process proc, String urlStr, long timeoutMs) {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (!stopping && System.currentTimeMillis() < deadline) {
+            if (proc != null && !proc.isAlive()) return false;
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(urlStr).openConnection();
+                c.setConnectTimeout(600);
+                c.setReadTimeout(1200);
+                c.setRequestMethod("GET");
+                int code = c.getResponseCode();
+                if (code >= 200 && code < 400) return true;
+            } catch (Throwable ignored) {
+            } finally {
+                if (c != null) c.disconnect();
+            }
+            try { Thread.sleep(350); } catch (InterruptedException e) { return false; }
+        }
+        return false;
+    }
+
+    private static String readSmallText(File f) {
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] b = new byte[(int) Math.min(f.length(), 4096)];
+            int n = fis.read(b);
+            return n > 0 ? new String(b, 0, n, StandardCharsets.UTF_8) : "";
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static void writeSmallText(File f, String text) {
+        try (FileOutputStream fos = new FileOutputStream(f)) {
+            fos.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {}
+    }
+}

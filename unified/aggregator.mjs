@@ -149,8 +149,8 @@ export async function measureDelay(type, id, index, src) {
   try {
     const { measureOffset, probeLanguages } = await import('./audiosync.mjs');
     const { spawnSync } = await import('node:child_process');
-    const { ffmpegPath } = await import('./audiosync.mjs');
-    const side = u => { const p = spawnSync(ffmpegPath().replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1'), ['-v', 'error', '-show_entries', 'format=duration:stream=codec_type', '-of', 'csv=p=0', '-timeout', '15000000', u], { encoding: 'utf8', timeout: 25000 }); return ((p.stdout || '') + (p.stderr || '')).replace(/\s+/g, ' ').slice(0, 160); };
+    const { ffprobePath } = await import('./audiosync.mjs');
+    const side = u => { const p = spawnSync(ffprobePath(), ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-show_entries', 'format=duration:stream=codec_type', '-of', 'csv=p=0', '-timeout', '15000000', '-i', u], { encoding: 'utf8', timeout: 25000, windowsHide: true }); return ((p.stdout || '') + (p.stderr || '')).replace(/\s+/g, ' ').slice(0, 160); };
     log('sync src', String(src).slice(0, 140), '=>', side(src), '| dub =>', side(dub.probe));
     const [r, langs] = await Promise.all([measureOffset(src, dub.probe), probeLanguages(dub.probe)]);
     // a source whose audio is explicitly tagged as some other language (and not Turkish) is not a dub
@@ -171,9 +171,20 @@ async function alive(url) {
   if (hit && Date.now() - hit.t < PROBE_TTL) return hit.ok;
   let ok = false;
   try {
-    const r = await fetch(url, { headers: { 'User-Agent': UA, Range: 'bytes=0-2047' }, signal: AbortSignal.timeout(8000), redirect: 'follow' });
-    ok = r.status === 200 || r.status === 206;
-    try { await r.body?.cancel(); } catch {}
+    const { isSafeSyncSourceAsync } = await import('./audiosync.mjs');
+    let cur = String(url || '').trim();
+    for (let hop = 0; hop <= 5; hop++) {
+      if (!(await isSafeSyncSourceAsync(cur))) { ok = false; break; }
+      const r = await fetch(cur, { headers: { 'User-Agent': UA, Range: 'bytes=0-2047' }, signal: AbortSignal.timeout(8000), redirect: 'manual' });
+      if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
+        try { await r.body?.cancel(); } catch {}
+        cur = new URL(r.headers.get('location'), cur).href;
+        continue;
+      }
+      ok = r.status === 200 || r.status === 206;
+      try { await r.body?.cancel(); } catch {}
+      break;
+    }
   } catch {}
   probeCache.set(url, { t: Date.now(), ok });
   return ok;
@@ -328,7 +339,7 @@ export function createServer() {
       if (p === '/manifest.json') return send(200, manifestFor(loadSettings(), 'local.unified.turkce'));
       if (p === '/badges.json') return send(200, badgePack());
       const bm = p.match(/^\/badges\/([\w.-]+\.png)$/);
-      if (bm) {
+      if (bm && !bm[1].includes('..')) {
         const file = path.join(HERE, 'badges', bm[1]);
         if (!fs.existsSync(file)) return send(404, { error: 'not found' });
         res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' });
@@ -338,10 +349,11 @@ export function createServer() {
       if (m) { try { return send(200, { dubs: await dubsFor(m[1], decodeId(m[2])) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
       m = p.match(/^\/sync\/(movie|series)\/(.+)\.json$/);
       if (m) {
+        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { ok: false, error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
         const srcParam = url.searchParams.get('src');
-        const { isSafeSyncSource } = await import('./audiosync.mjs');
-        if (srcParam && !isSafeSyncSource(srcParam)) return send(403, { ok: false, error: 'forbidden source' });
-        return send(200, await measureDelay(m[1], decodeId(m[2]), Number(url.searchParams.get('i')), srcParam));
+        const { isSafeSyncSourceAsync } = await import('./audiosync.mjs');
+        if (srcParam && !(await isSafeSyncSourceAsync(srcParam))) return send(403, { ok: false, error: 'forbidden source' }, { 'content-type': 'application/json; charset=utf-8' });
+        return send(200, await measureDelay(m[1], decodeId(m[2]), Number(url.searchParams.get('i')), srcParam), { 'content-type': 'application/json; charset=utf-8' });
       }
       m = p.match(/^\/c\/([^/]+)\/manifest\.json$/);
       if (m) return send(200, manifestFor(decodeConfig(m[1]), 'local.unified.' + m[1].slice(0, 16)));

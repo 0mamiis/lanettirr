@@ -51,7 +51,7 @@ function sanitizeLogText(input) {
   // Unix / macOS user paths
   out = out.replace(/(^|[^A-Za-z0-9_])(\/home\/|\/Users\/)([^\/\s"'<>|:]+)/g, '$1$2<user>');
   // Local proxy base64 tokens
-  out = out.replace(/\/p\/[A-Za-z0-9_+=-]{16,}\//g, '/p/<redacted>/');
+  out = out.replace(/\/p\/[A-Za-z0-9_.+=-]{16,}\//g, '/p/<redacted>/');
   // Secret query params
   out = out.replace(/(\b(?:api_key|apikey|token|authorization|cookie|password|secret)=)([^&\s"'<>]+)/gi, '$1<redacted>');
   // Authorization header
@@ -89,6 +89,9 @@ function readTailUtf8(filePath, maxBytes) {
 }
 
 function getPlatformString() {
+  if (process.env.IS_ANDROID_APK === '1') {
+    return 'android-apk';
+  }
   if (process.env.TERMUX_VERSION) {
     return process.platform + '-termux';
   }
@@ -368,7 +371,7 @@ function createTelemetryManager(opts = {}) {
     if (ffmpegProbePromise) return ffmpegProbePromise;
     ffmpegProbePromise = new Promise((resolve) => {
       try {
-        execFile('ffmpeg', ['-version'], { timeout: 3000, windowsHide: true }, (err, stdout) => {
+        execFile(process.env.FFMPEG_PATH || 'ffmpeg', ['-version'], { timeout: 3000, windowsHide: true }, (err, stdout) => {
           ffmpegProbed = true;
           if (!err && stdout) {
             const firstLine = String(stdout).split(/\r?\n/)[0] || '';

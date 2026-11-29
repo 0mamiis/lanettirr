@@ -2,6 +2,7 @@
 import { execFileSync, execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,7 +10,7 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 const CACHE = path.join(dir, "cache");
 fs.mkdirSync(CACHE, { recursive: true });
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-const CURL_BIN = process.platform === "win32" ? "curl.exe" : "curl";
+const CURL_BIN = process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl");
 const DEV_NULL = process.platform === "win32" ? "NUL" : "/dev/null";
 
 export const REPOS = [
@@ -32,11 +33,23 @@ export const REPOS = [
 	{ id: "allinone", group: "foreign", url: "https://raw.githubusercontent.com/ktsevents/nuvio/HEAD/manifest.json" },
 ];
 
+function assertSafeHttpUrlSync(raw) {
+	let u; try { u = new URL(String(raw || "").trim()); } catch { throw new Error("invalid url"); }
+	if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("forbidden protocol");
+	const h = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase().replace(/^::ffff:/, "");
+	if (!h || h === "localhost" || h.endsWith(".localhost") || h === "metadata.google.internal" || h === "metadata") throw new Error("forbidden host");
+	const v = net.isIP(h);
+	if (v === 4) { const p = h.split(".").map(Number); if (p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224) throw new Error("forbidden ip"); }
+	else if (v === 6) { if (h === "::" || h === "::1" || /^(fe[89ab]|fc|fd|ff)/i.test(h)) throw new Error("forbidden ip"); }
+	return u.href;
+}
 export function curlText(url, { headers = {}, referer, maxTime = 30 } = {}) {
-	const args = ["-s", "-L", "-m", String(maxTime), "--compressed", "-A", UA];
-	if (referer) args.push("-e", referer);
-	for (const [k, v] of Object.entries(headers)) args.push("-H", k + ": " + v);
-	args.push(url);
+	const safeUrl = assertSafeHttpUrlSync(url);
+	const clean = (x) => String(x || "").replace(/[\r\n\0]+/g, "").trim();
+	const args = ["-s", "-L", "--max-redirs", "5", "-m", String(maxTime), "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-A", UA];
+	if (referer) args.push("-e", clean(referer));
+	for (const [k, v] of Object.entries(headers)) args.push("-H", clean(k) + ": " + clean(v));
+	args.push("--", safeUrl);
 	return execFileSync(CURL_BIN, args, { maxBuffer: 30 * 1024 * 1024, windowsHide: true }).toString("utf8");
 }
 const key = (s) => crypto.createHash("sha1").update(s).digest("hex").slice(0, 16);
@@ -64,11 +77,13 @@ const RES = (q) => { const m = String(q || "").match(/(\d{3,4})p|(4k|2160|1440|2
 export const resOf = RES;
 
 function curlHead(url, headers, referer, range) {
-	const args = ["-s", "-L", "-m", "25", "-A", UA, "-D", "-", "-o", DEV_NULL];
-	if (range) args.push("-r", range);
-	if (referer) args.push("-e", referer);
-	for (const [k, v] of Object.entries(headers || {})) args.push("-H", k + ": " + v);
-	args.push(url);
+	const safeUrl = assertSafeHttpUrlSync(url);
+	const clean = (x) => String(x || "").replace(/[\r\n\0]+/g, "").trim();
+	const args = ["-s", "-L", "--max-redirs", "5", "-m", "25", "--proto", "=http,https", "--proto-redir", "=http,https", "-A", UA, "-D", "-", "-o", DEV_NULL];
+	if (range) args.push("-r", clean(range));
+	if (referer) args.push("-e", clean(referer));
+	for (const [k, v] of Object.entries(headers || {})) args.push("-H", clean(k) + ": " + clean(v));
+	args.push("--", safeUrl);
 	const out = execFileSync(CURL_BIN, args, { maxBuffer: 5 * 1024 * 1024, windowsHide: true }).toString("utf8");
 	const blocks = out.split(/\r?\n\r?\n/).filter((b) => /^HTTP\//.test(b.trim()));
 	const last = blocks[blocks.length - 1] || "";

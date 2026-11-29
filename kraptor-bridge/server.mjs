@@ -367,7 +367,7 @@ function curlBufOnce(url, referer, origin) {
 	if (cleanOrg) args.push("-H", "Origin: " + cleanOrg);
 	args.push("--", url);
 	return new Promise((resolve, reject) => {
-		execFile(process.platform === "win32" ? "curl.exe" : "curl", args, { maxBuffer: CURL_MAX_BYTES, encoding: "buffer", windowsHide: true }, (e, out) => {
+		execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: CURL_MAX_BYTES, encoding: "buffer", windowsHide: true }, (e, out) => {
 			if (e) return reject(new Error("curl transport failed: " + (e.code || e.message)));
 			if (!out || !out.length) return reject(new Error("curl returned an empty response"));
 			const idx = out.lastIndexOf("\n__STATUS__");
@@ -571,6 +571,7 @@ const server = http.createServer(async (req, res) => {
 		log("REQ", req.method, path.startsWith("/px") ? "/px " + (new URL(req.url, "http://x").searchParams.get("u") || "").slice(0, 70) : path, (req.headers["user-agent"] || "").slice(0, 50), req.headers.range || "");
 		if (await nativeRepoResponse(path, req, res)) return;
 		if (path === "/tx/start") {
+			if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") { res.writeHead(403, { "content-type": "application/json; charset=utf-8" }); return res.end(JSON.stringify({ error: "cross-site request blocked" })); }
 			const u = new URL(req.url, "http://x").searchParams.get("u");
 			if (!u) { res.writeHead(400, h); return res.end("{}"); }
 			{ let host = "?"; try { host = new URL(u).hostname; } catch {}
@@ -588,7 +589,7 @@ const server = http.createServer(async (req, res) => {
 			const txProxyPath = parsedInput.pathname.replace(/^\//, "").replace(/^[0-9a-f]{16,}\//, "");
 			const localProxy = (parsedInput.origin === ORIGIN || parsedInput.origin === 'http://127.0.0.1:' + PORT) && (txProxyPath === 'px' || txProxyPath.startsWith('px/'));
 			if (!localProxy && !(await isSafeProxyTargetAsync(u))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
-			if (localProxy && await canPlayDirect(parsedInput.href, FFMPEG.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1'))) {
+			if (localProxy && await canPlayDirect(parsedInput.href, (process.env.FFPROBE_PATH || FFMPEG.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1')))) {
 				log('direct compatible VOD; transcoding bypassed');
 				res.writeHead(302, {location:parsedInput.href, 'access-control-allow-origin':'*', 'cache-control':'no-store'}); return res.end();
 			}
@@ -620,6 +621,7 @@ const server = http.createServer(async (req, res) => {
 		}
 
 		if (path === "/px/s.ts" && !process.env.NO_CLIENT_PX) {   // video parcasi: izleyen cihazin kendi internetinden cekilsin
+			if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") { res.writeHead(403, { "content-type": "application/json; charset=utf-8" }); return res.end(JSON.stringify({ error: "cross-site request blocked" })); }
 			const pxTarget = new URL(req.url, "http://x").searchParams.get("u");
 			if (!pxTarget || !/^https?:\/\//.test(pxTarget)) { res.writeHead(400, h); return res.end("{}"); }
 			if (!(await isSafeProxyTargetAsync(pxTarget))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
@@ -627,6 +629,7 @@ const server = http.createServer(async (req, res) => {
 			if (net.isIP(ip) && CLIENT_PX[ip] && await clientUp(ip)) { const qs = req.url.slice(req.url.indexOf("?") + 1); const nx = NEXT_SEG.get(qs); res.writeHead(302, { location: "http://" + ip + ":" + EGRESS_PORT + "/px/s.ts?" + qs + (nx && nx.length ? "&nx=" + encodeURIComponent(JSON.stringify(nx)) : ""), "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end(); }
 		}
 		if (path === "/px" || path.startsWith("/px/")) {
+			if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") { res.writeHead(403, { "content-type": "application/json; charset=utf-8" }); return res.end(JSON.stringify({ error: "cross-site request blocked" })); }
 			{ const t0 = Date.now(); const uq = (new URL(req.url, "http://x").searchParams.get("u") || "").slice(-45); res.on("close", () => log("PXRES", res.statusCode, res.writableFinished ? "ok" : "ABORTED", (Date.now() - t0) + "ms", res.getHeader("content-length") || (res.getHeader("transfer-encoding") || ""), uq)); }
 			const q = new URL(req.url, "http://x").searchParams;
 			const target = q.get("u");

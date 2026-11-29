@@ -1,0 +1,9 @@
+.build-cache/
+build/
+app/libs/
+app/src/main/jniLibs/
+app/src/main/assets/lanettirr-bundle.zip
+*.apk
+*.idsig
+*.jks
+

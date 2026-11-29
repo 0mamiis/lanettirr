@@ -5,6 +5,7 @@ REPO="${LANETTIRR_REPO:-0mamiis/lanettirr}"
 BRANCH="${LANETTIRR_BRANCH:-main}"
 INSTALL_DIR="${LANETTIRR_DIR:-$HOME/lanettirr}"
 DEPS_URL="${LANETTIRR_DEPS_URL:-https://github.com/${REPO}/releases/latest/download/cs-host-deps.zip}"
+DEPS_FALLBACK_URL="https://github.com/${REPO}/releases/download/v2.1.6/cs-host-deps.zip"
 EXPECTED_SHA256="260a9ee198fdda6a02853a6ada1866c01887c44f5a346981e6c9321120477d7e"
 SKIP_CS_HOST="${SKIP_CS_HOST:-0}"
 NO_START="${NO_START:-0}"
@@ -80,7 +81,11 @@ if [ "$SKIP_CS_HOST" -eq 0 ] && command -v java >/dev/null 2>&1; then
   if [ ! -f "$INSTALL_DIR/cs-host/lib/cs-app.jar" ] || [ ! -f "$INSTALL_DIR/cs-host/lib/android.jar" ]; then
     echo "[4/6] Downloading cs-host runtime dependencies..."
     ZIP_TMP="$BAK_DIR/cs-host-deps.zip"
-    curl -fL --retry 3 --retry-delay 2 -o "$ZIP_TMP" "$DEPS_URL"
+    if ! curl -fL --retry 3 --retry-delay 2 -o "$ZIP_TMP" "$DEPS_URL"; then
+      echo "[4/6] Primary download failed, trying fallback release..."
+      rm -f "$ZIP_TMP"
+      curl -fL --retry 3 --retry-delay 2 -o "$ZIP_TMP" "$DEPS_FALLBACK_URL"
+    fi
     if command -v sha256sum >/dev/null 2>&1; then
       ACTUAL_SHA="$(sha256sum "$ZIP_TMP" | awk '{print tolower($1)}')"
       if [ "$ACTUAL_SHA" != "$EXPECTED_SHA256" ]; then
