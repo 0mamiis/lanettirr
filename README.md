@@ -65,7 +65,7 @@
 
 No Termux, no terminal commands, and no manual dependencies required — Node.js, FFmpeg, and a native Android CloudStream host are all bundled inside the open-source APK (source in `android-app/`).
 
-> **Video Setup Guide (Android APK):** _Soon_
+> **Video Setup Guide (Android APK):** [Watch on YouTube](https://youtu.be/02zg2T9uFfA)
 
 1. Download and install [**Lanettirr-arm64-v8a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-arm64-v8a.apk) (64-bit phones & modern TV Boxes) or [**Lanettirr-armeabi-v7a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-armeabi-v7a.apk) (32-bit Mi Box S / Mi Stick / older TV Boxes).
 2. Open **Lanettirr** — all 5 services start automatically and the config panel opens right inside the app.
