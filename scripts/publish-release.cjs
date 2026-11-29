@@ -57,6 +57,15 @@ function main() {
   verifySidecar(apk32Path, apk32ShaPath);
   verifySidecar(depsZipPath, depsShaPath);
 
+  // Verify embedded assets/lanettirr-bundle.zip VERSION inside both APKs matches vRoot
+  for (const ap of [apkPath, apk32Path]) {
+    const bVer = execFileSync("python", ["-c", "import io,sys,zipfile; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(io.BytesIO(a.read('assets/lanettirr-bundle.zip'))); print(b.read('VERSION').decode().strip() + '|' + b.read('mega-bridge/VERSION').decode().strip())", ap], { encoding: "utf8" }).trim();
+    if (bVer !== vRoot + "|" + vRoot) {
+      throw new Error("Stale bundle inside " + path.basename(ap) + ": expected " + vRoot + ", got " + bVer);
+    }
+    console.log("[OK] " + path.basename(ap) + " embedded bundle VERSION=" + vRoot);
+  }
+
   const assets = [apkPath, apkShaPath, apk32Path, apk32ShaPath, depsZipPath, depsShaPath];
   if (!PUBLISH) {
     console.log("\n[DRY-RUN] Ready to publish GitHub Release " + tag + " with " + assets.length + " verified assets.");

@@ -511,7 +511,7 @@ function buildLanettirrBundleZip() {
     }
   };
 
-  const skipRuntime = /^(saved-config\.json|blacklist\.json|telemetry-state\.json|telemetry-meta\.json|speed\.json|provstat\.json|.*\.log|cache|tx|tl|\.runtime|\.git|out|lib|tools)$/i;
+  const skipRuntime = /^(saved-config\.json|blacklist\.json|custom-repos\.json|custom-m3u\.json|telemetry-state\.json|telemetry-meta\.json|speed\.json|provstat\.json|.*\.log|cache|tx|tl|\.runtime|\.git|out|lib|tools)$/i;
   for (const dir of ['mega-bridge', 'trhub', 'kraptor-bridge', 'egress', 'unified']) {
     copyTree(path.join(REPO_ROOT, dir), path.join(stage, dir), skipRuntime);
   }
@@ -545,6 +545,11 @@ function buildLanettirrBundleZip() {
 }
 
 (async () => {
+  if (process.argv.includes('--bundle-only')) {
+    buildLanettirrBundleZip();
+    console.log('\nBUNDLE_READY');
+    return;
+  }
   const force = process.argv.includes('--force');
   const rebuildCs = force || process.argv.includes('--cs');
   if (force || !fs.existsSync(path.join(JNI_DIR, 'libnode.so')) || !fs.existsSync(path.join(CACHE_DIR, 'cacert.pem'))) {

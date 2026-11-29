@@ -141,6 +141,8 @@ function main() {
   if (!fs.existsSync(path.join(ASSETS_DIR, 'lanettirr-bundle.zip'))) {
     throw new Error('Missing lanettirr-bundle.zip. Run: node android-app/scripts/fetch-binaries.cjs');
   }
+  // Always repack assets/lanettirr-bundle.zip from current repo so APK never ships stale JS/VERSION!
+  run(process.execPath, [path.join(ANDROID_APP_DIR, 'scripts', 'fetch-binaries.cjs'), '--bundle-only'], { label: 'repack lanettirr-bundle.zip' });
 
   // Clean ABI-specific work dir safely (preserves sibling ABI APKs in build/)
   fs.mkdirSync(BUILD_DIR, { recursive: true });
