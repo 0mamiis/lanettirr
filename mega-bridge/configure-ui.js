@@ -2280,8 +2280,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (dubOnlyVal) parts.push("dubonly=1");' +
     '  const trcOn = Boolean(trCatOnEl && trCatOnEl.checked);' +
     '  parts.push("trcat=" + (trcOn ? "1" : "0"));' +
+    '  const selTrCats = trCatInputs.length ? trCatInputs.filter(i => i.checked).map(i => i.dataset.trcat) : [];' +
     '  if (trcOn && trCatInputs.length) {' +
-    '    const selTrCats = trCatInputs.filter(i => i.checked).map(i => i.dataset.trcat);' +
     '    if (selTrCats.length && selTrCats.length < trCatInputs.length) parts.push("trcatl=" + selTrCats.join(","));' +
     '  }' +
     '  const activeRepoIds = new Set(dispLangs.flatMap(c => (REPOS_BY_LANG[c] || []).map(r => r.id)));' +
@@ -2298,7 +2298,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, trcat: trcOn, trcatl: selTrCats, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -2911,6 +2911,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (Array.isArray(s.mixl)) mixLangsSet = new Set(s.mixl);' +
     '      if (typeof s.mixsync === "boolean" && mixSyncOnEl) mixSyncOnEl.checked = s.mixsync;' +
     '      if (typeof s.ltv === "boolean" && liveTvOnEl) liveTvOnEl.checked = s.ltv;' +
+    '      if (typeof s.trcat === "boolean" && trCatOnEl) { trCatOnEl.checked = s.trcat; if (trCatChipsEl) trCatChipsEl.classList.toggle("hidden", !s.trcat); }' +
+    '      if (Array.isArray(s.trcatl) && s.trcatl.length && trCatInputs.length) { const ts = new Set(s.trcatl); trCatInputs.forEach(inp => { inp.checked = ts.has(inp.dataset.trcat); const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); }); }' +
     '      if (typeof s.dubonly === "boolean" && dubOnlyOnEl) dubOnlyOnEl.checked = s.dubonly;' +
     '      if (Array.isArray(s.off)) disabledRepos = new Set(s.off);' +
     '      if (Array.isArray(s.offp)) disabledProvs = new Set(s.offp);' +

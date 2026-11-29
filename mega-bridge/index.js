@@ -2528,14 +2528,24 @@ function limitForBucket(bucket, cfg) {
   return Number.isInteger(cfg?.qlimAll) ? cfg.qlimAll : 1;
 }
 function extractProviderName(s) {
+  const cleaned = cleanProviderNameText(s?.name);
+  if (cleaned) return cleaned.toLowerCase();
   const n = String(s?.name || "").replace(/[\u200B\u200C]/g, "");
   const parts = n.split("·").map(x => x.trim()).filter(Boolean);
   return (parts[parts.length - 1] || n).toLowerCase();
 }
-function streamAudioRank(name, preferSub) {
-  const n = String(name || "");
-  const isSub = /\bSub\b|Altyaz/i.test(n);
-  const isDub = /\bDub\b|Dublaj/i.test(n);
+function streamAudioRank(streamOrName, preferSub, hubLang) {
+  const isObj = streamOrName && typeof streamOrName === "object";
+  const s = isObj ? streamOrName : null;
+  const n = String(isObj ? ((s.name || "") + " " + (s.title || "")) : (streamOrName || ""));
+  const lc = String(hubLang || s?._hubLang || "").toLowerCase();
+  const base = lc.slice(0, 2);
+  const hasVerifiedAudio = Boolean(s && Array.isArray(s._audioLangs) && s._audioLangs.length > 0 && (
+    !base || s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base)
+  ));
+  const hasWrongVerifiedAudio = Boolean(base && s && Array.isArray(s._audioLangs) && s._audioLangs.length > 0 && !hasVerifiedAudio);
+  const isDub = hasVerifiedAudio || (!hasWrongVerifiedAudio && /\bDub\b|Dublaj|Dubbed/i.test(n));
+  const isSub = !isDub && (/\bSub\b|Altyaz|Subtitl|Subbed/i.test(n) || (hasWrongVerifiedAudio && Array.isArray(s._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)));
   if (preferSub) return isSub ? 0 : (isDub ? 2 : 1);
   return isDub ? 0 : (isSub ? 2 : 1);
 }
@@ -2583,7 +2593,7 @@ function compareStreamsForCfg(a, b, cfg) {
   const pB = extractProviderName(b);
   for (const rule of rules) {
     let diff = 0;
-    if (rule.k === "dub") diff = streamAudioRank(a.name, rule.d === "asc") - streamAudioRank(b.name, rule.d === "asc");
+    if (rule.k === "dub") diff = streamAudioRank(a, rule.d === "asc") - streamAudioRank(b, rule.d === "asc");
     else if (rule.k === "qual") {
       if (rule.d === "asc") {
         const qA = RES_RANK[rA] !== undefined ? (5 - RES_RANK[rA]) : 9;
@@ -2597,7 +2607,7 @@ function compareStreamsForCfg(a, b, cfg) {
   }
   return (rankA - rankB) || compareByMetric(a._kbps, b._kbps, true) || compareByMetric(a._latencyMs, b._latencyMs, false) || pA.localeCompare(pB);
 }
-function sortStreamsForCfg(list, cfg) {
+function sortStreamsForCfg(list, cfg, hubLang) {
   if (!Array.isArray(list) || list.length <= 1) return list;
   const rules = (cfg && Array.isArray(cfg.sortRules) && cfg.sortRules.length) ? cfg.sortRules : parseSortRules(cfg?.streamSort);
   const decorated = list.map(s => {
@@ -2607,8 +2617,8 @@ function sortStreamsForCfg(list, cfg) {
       s,
       rank,
       rankAsc: RES_RANK[r] !== undefined ? (5 - RES_RANK[r]) : 9,
-      dubDesc: streamAudioRank(s.name, false),
-      dubAsc: streamAudioRank(s.name, true),
+      dubDesc: streamAudioRank(s, false, hubLang),
+      dubAsc: streamAudioRank(s, true, hubLang),
       prov: extractProviderName(s),
       kbps: s._kbps,
       latencyMs: s._latencyMs,
@@ -2692,8 +2702,8 @@ function isSubOnlyForLang(s, langCode) {
     if (s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base)) return false;
     if (Array.isArray(s?._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)) return true;
   }
-  const nm = String(s?.name || "");
-  return /\bSub\b|Altyaz/i.test(nm) && !/\bDub\b|Dublaj/i.test(nm);
+  const nm = String(s?.name || "") + " " + String(s?.title || "");
+  return /\bSub\b|Altyaz|Subtitl|Subbed|VOSTFR/i.test(nm) && !/\bDub\b|Dublaj|Dubbed|Dual\s*Audio|Multi\s*Audio/i.test(nm);
 }
 
 function hasHubLangDub(s, langCode) {
@@ -2705,6 +2715,10 @@ function hasHubLangDub(s, langCode) {
   }
   const nm = String(s?.name || "") + " " + String(s?.title || "");
   if (/\bSub\b|Altyaz|Subtitl|Subbed|VOSTFR|Sub\s*Esp|Sub\s*Lat/i.test(nm)
+      && !/\bDub\b|Dublaj|Dubbed|Dual\s*Audio|Multi\s*Audio/i.test(nm)) {
+    return false;
+  }
+  if (Array.isArray(s?._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)
       && !/\bDub\b|Dublaj|Dubbed|Dual\s*Audio|Multi\s*Audio/i.test(nm)) {
     return false;
   }
@@ -2738,16 +2752,20 @@ function cleanProviderNameText(raw) {
   const resRe = /^(?:4320p|2160p|1440p|1080p|720p|576p|480p|360p|240p|8k|4k|2k|uhd|qhd|fhd|hd|sd)$/i;
   const metRe = /^(\d+(?:\.\d+)?\s*(?:mbps|kbps|ms|gb|mb|gib|mib|tb))$/i;
   const langTagRe = /^(?:[a-z]{2,3}\s+)?(?:turkish|english|german|spanish|french|italian|polish|portuguese|russian|arabic|hindi|japanese|korean|chinese|dutch|swedish|romanian|hungarian|czech|persian|greek|ukrainian|tr|en|de|es|fr|it|pl|pt|ru|ar|hi|ja|ko|zh)(?:\s+(?:dub|sub|dublaj|altyaz[ıi]))?$/i;
+  const metaEmojiSegRe = /^[🧩🔊🔈🔉🔇💬🗨📶🎞⏳⌛✅✔❌⏱]/u;
+  const metaJunkSegRe = /^(?:ttl\s*\d+[a-z]*|\d+[a-z]*\s*ttl|signed\s*ticket|(?:avc1|hev1|hvc1|vp09|av01|mp4a)[.\w]*|(?:[a-z]{2,3}(?:\.\[cc\])?(?:\/[a-z]{2,3}(?:\.\[cc\])?)+)|(?:(?:english|spanish|french|german|italian|turkish|hindi|portuguese|russian|arabic|japanese|korean|chinese|polish|dutch)(?:\s*\/\s*(?:english|spanish|french|german|italian|turkish|hindi|portuguese|russian|arabic|japanese|korean|chinese|polish|dutch))+))$/i;
   const kept = [];
   for (const seg of segs) {
-    if (resRe.test(seg) || metRe.test(seg) || langTagRe.test(seg)) continue;
+    if (metaEmojiSegRe.test(seg)) continue;
+    if (resRe.test(seg) || metRe.test(seg) || langTagRe.test(seg) || metaJunkSegRe.test(seg)) continue;
     let c = stripUnverifiedTechTags(seg);
     c = c.replace(/\s*\|\s*\|\s*.*$/, "").replace(/\s*\|\s*(?:english|turkish|german|spanish|french|italian|multi|dual)\b.*$/i, "").trim();
     c = c.replace(/\b\d+(?:\.\d+)?\s*(?:gb|mb|gib|mib|tb|mbps|kbps)\b/gi, " ").replace(/\s{2,}/g, " ").trim();
-    if (!c || resRe.test(c) || metRe.test(c) || langTagRe.test(c)) continue;
+    c = c.replace(/\s*\[[^\]]*\]\s*$/g, "").replace(/^[\p{Extended_Pictographic}\u2600-\u27BF\s]+|[\p{Extended_Pictographic}\u2600-\u27BF\s]+$/gu, "").trim();
+    if (!c || resRe.test(c) || metRe.test(c) || langTagRe.test(c) || metaJunkSegRe.test(c)) continue;
     kept.push(c);
   }
-  return kept.join(" · ").trim();
+  return (kept[0] || "").trim();
 }
 
 function cleanProviderForMix(s, fallback) {
@@ -3721,14 +3739,15 @@ function buildVerifiedStreamDisplay(s, fallbackLabel) {
   const bodySegs = segs.filter(x => !resRe.test(x) && !metRe.test(x));
   let langDub = "";
   let prov = "";
-  if (bodySegs.length >= 2) {
+  const isLangSegRe = /^(?:[a-z]{2,3}\s+)?(?:turkish|english|german|spanish|french|italian|polish|portuguese|russian|arabic|hindi|japanese|korean|chinese|dutch|swedish|norwegian|danish|finnish|romanian|hungarian|czech|persian|greek|ukrainian|indonesian|vietnamese|thai|malay|filipino|urdu|bengali|tamil|telugu|multi|dual|original)(?:\s+(?:dub|sub|dublaj|altyaz[ıi]))?$/i;
+  if (bodySegs.length >= 2 && isLangSegRe.test(bodySegs[0])) {
     // Remove always-on "Dub" word on normal streams so DUBBED badge appears ONLY on merged/hybrid streams
     langDub = bodySegs[0].replace(/\s+Dub$/i, "").trim();
-    prov = stripUnverifiedTechTags(bodySegs.slice(1).join(" · "));
-  } else if (bodySegs.length === 1) {
-    prov = stripUnverifiedTechTags(bodySegs[0]);
+    prov = cleanProviderNameText(bodySegs.slice(1).join(" · "));
+  } else if (bodySegs.length >= 1) {
+    prov = cleanProviderNameText(bodySegs.join(" · "));
   }
-  if (!prov) prov = stripUnverifiedTechTags(streamProviderName(s)) || fallbackLabel || "Stream";
+  if (!prov) prov = cleanProviderNameText(streamProviderName(s)) || stripUnverifiedTechTags(streamProviderName(s)) || fallbackLabel || "Stream";
   const { container, hdr, tech, flags } = formatMediaTagsParts(s?._mediaMeta, s?._audioLangs, s?._subLangs);
   const met = formatMetricsSuffix(s);
   const cleanHead = prov || fallbackLabel || "Stream";
@@ -4057,7 +4076,13 @@ async function probeHlsPlayableForMix(s) {
   }
 }
 async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, maxCandidates = 6, budgetMs = 4500) {
-  const ranked = filterLiveStreams(candidates).slice().sort((a, b) => compareVideoForMix(a, b, cfg));
+  // Rank by resolution/quality BEFORE alive status so unprobed 4K/2160p streams are never starved by fast 1080p/720p streams
+  const ranked = filterLiveStreams(candidates).slice().sort((a, b) => {
+    const rA = RES_RANK[a?._realRes || detectResolution(a?.name) || detectResolution(a?.title)] ?? 9;
+    const rB = RES_RANK[b?._realRes || detectResolution(b?.name) || detectResolution(b?.title)] ?? 9;
+    if ((cfg?.mixBy || "qual") === "qual" && rA !== rB) return rA - rB;
+    return compareVideoForMix(a, b, cfg);
+  });
   const seen = new Set();
   const topUnprobed = [];
   const topDirect = [];
@@ -4124,8 +4149,7 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
 }
 async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   const basePool = (list && Array.isArray(list.all) && list.all.length) ? list.all : (Array.isArray(list) ? list : []);
-  const sharedPool = hubCtx ? getCrossHubAudioStreams(hubCtx.mediaKey, hubCtx.slug) : [];
-  const pool = sharedPool.length ? [...basePool, ...sharedPool] : basePool;
+  const pool = basePool;
   const seenUrls = new Set();
   const filtered = [];
   for (const s of pool) {
@@ -4138,7 +4162,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     seenUrls.add(uKey);
     filtered.push({ ...s });
   }
-  sortStreamsForCfg(filtered, cfg);
+  sortStreamsForCfg(filtered, cfg, hubCtx?.slug);
   const byRes = new Map();
   for (const s of filtered) {
     const b = qualBucket(detectResolution(s.name) || detectResolution(s.title));
@@ -4164,8 +4188,8 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   }
   {
     let metricTimer;
-    const maxProbeCount = cfg?._mixFast ? 6 : 28;
-    const metricBudgetMs = cfg?._mixFast ? 2000 : 5500;
+    const maxProbeCount = cfg?._mixFast ? 10 : 28;
+    const metricBudgetMs = cfg?._mixFast ? 3500 : 5500;
     try {
       await Promise.race([
         runPool(toProbe.slice(0, maxProbeCount), IS_TERMUX ? 4 : IS_LOW_MEM ? 6 : 10, async (s) => {
@@ -4225,7 +4249,9 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     const r = s._realRes || detectResolution(s.name) || detectResolution(s.title);
     if (s._realRes && !ALLOWED_RES.has(s._realRes)) return false;
     if (hubCtx?.slug && Array.isArray(s._audioLangs) && s._audioLangs.length > 0) {
-      if (s._audioLangs.includes(hubCtx.slug)) {
+      const hubBase = baseLangOf(hubCtx.slug);
+      const hasHubAud = s._audioLangs.some(x => x === hubCtx.slug || baseLangOf(x) === hubBase);
+      if (hasHubAud) {
         if (/\bSub\b/i.test(String(s.name || ""))) {
           s.name = String(s.name).replace(/\bSub\b/i, "Dub");
           if (s.title) s.title = String(s.title).replace(/\bSub\b/i, "Dub");
@@ -4238,7 +4264,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
           }
         }
       } else {
-        const hasVerifiedHubSub = Array.isArray(s._subLangs) && s._subLangs.includes(hubCtx.slug);
+        const hasVerifiedHubSub = Array.isArray(s._subLangs) && s._subLangs.some(x => x === hubCtx.slug || baseLangOf(x) === hubBase);
         const isSub = /\bSub\b|Altyaz/i.test(String(s.name || ""));
         if (hasVerifiedHubSub) {
           if (/\bDub\b/i.test(String(s.name || ""))) {
@@ -4247,7 +4273,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
           }
         } else {
           if (!isSub) return false;
-          if (Array.isArray(s._subLangs) && s._subLangs.length > 0 && !s._subLangs.includes(hubCtx.slug)) return false;
+          if (Array.isArray(s._subLangs) && s._subLangs.length > 0 && !hasVerifiedHubSub) return false;
         }
       }
     }
@@ -4261,7 +4287,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     }
     return isQualAllowed(r, cfg);
   });
-  sortStreamsForCfg(verified, cfg);
+  sortStreamsForCfg(verified, cfg, hubCtx?.slug);
   const counts = Object.create(null);
   const capped = [];
   for (const s of verified) {
@@ -4300,7 +4326,23 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
         new Promise(r => { unprobedTimer = setTimeout(r, 4000); }),
       ]);
     } finally { clearTimeout(unprobedTimer); }
-    if (updated) sortStreamsForCfg(capped, cfg);
+    if (updated) {
+      sortStreamsForCfg(capped, cfg, hubCtx?.slug);
+      const reCounts = Object.create(null);
+      const reCapped = [];
+      for (const s of capped) {
+        const res = s._realRes || detectResolution(s.name) || detectResolution(s.title);
+        const bucket = qualBucket(res);
+        const lim = limitForBucket(bucket, cfg);
+        const cur = reCounts[bucket] || 0;
+        if (lim > 0 && cur >= lim) continue;
+        reCounts[bucket] = cur + 1;
+        reCapped.push(s);
+        if (cfg && cfg.hubLim > 0 && reCapped.length >= cfg.hubLim) break;
+      }
+      capped.length = 0;
+      capped.push(...reCapped);
+    }
   }
   const finalCapped = (cfg && cfg.dubOnly && !cfg._mixFast)
     ? capped.filter(s => {
@@ -4357,7 +4399,7 @@ function sortAndLimitMegaPicks(picks, cfg) {
   arr.sort((a, b) => {
     for (const rule of rules) {
       let diff = 0;
-      if (rule.k === "dub") diff = streamAudioRank(a.s?.name, rule.d === "asc") - streamAudioRank(b.s?.name, rule.d === "asc");
+      if (rule.k === "dub") diff = streamAudioRank(a.s, rule.d === "asc") - streamAudioRank(b.s, rule.d === "asc");
       else if (rule.k === "qual") {
         if (rule.d === "asc") {
           const qA = RES_RANK[a.res[0]] !== undefined ? (5 - RES_RANK[a.res[0]]) : 9;
@@ -4451,7 +4493,7 @@ function buildNuvioRepoManifest(cfg) {
         description: hubMeta.description,
         version: "2.0.0",
         author: "Lanettirr",
-        supportedTypes: ["movie", "series"],
+        supportedTypes: ["movie", "tv", "series"],
         resources: ["catalog"],
         catalogs: trCatalogs,
         filename: "p/trcat.js",
@@ -6522,6 +6564,7 @@ async function handleHttpRequest(req, res) {
     try {
       const p = await readJsonBody(req, 65536);
       const items = addBlacklistEntry({ mediaKey: p.mediaKey || "*", mediaLabel: p.mediaLabel || p.mediaKey || "*", provider: p.provider || "", url: p.url || "", reason: "manual" });
+      enrichedHubCache.clear();
       adminJson(res, 200, { ok: true, items });
     } catch (e) {
       adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
@@ -6531,14 +6574,18 @@ async function handleHttpRequest(req, res) {
   if (adminApiPath === "/api/blacklist/remove" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 65536);
-      adminJson(res, 200, { ok: true, items: removeBlacklistEntry(p.id) });
+      const items = removeBlacklistEntry(p.id);
+      enrichedHubCache.clear();
+      adminJson(res, 200, { ok: true, items });
     } catch (e) {
       adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
     }
     return;
   }
   if (adminApiPath === "/api/blacklist/clear" && req.method === "POST") {
-    adminJson(res, 200, { ok: true, items: clearBlacklist() });
+    const items = clearBlacklist();
+    enrichedHubCache.clear();
+    adminJson(res, 200, { ok: true, items });
     return;
   }
   if (adminApiPath === "/api/custom-repos" && req.method === "GET") {
@@ -6567,6 +6614,8 @@ async function handleHttpRequest(req, res) {
         saveCustomRepos(items);
       }
       syncCustomRepoToBackend(type, chk.url, true);
+      enrichedHubCache.clear();
+      streamCache.clear();
       adminJson(res, 200, { ok: true, items: loadCustomRepos() });
     } catch (e) {
       adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
@@ -6582,6 +6631,8 @@ async function handleHttpRequest(req, res) {
       if (hit) {
         saveCustomRepos(items.filter(x => x.id !== id));
         syncCustomRepoToBackend(hit.type, hit.url, false);
+        enrichedHubCache.clear();
+        streamCache.clear();
       }
       adminJson(res, 200, { ok: true, items: loadCustomRepos() });
     } catch (e) {
@@ -7242,7 +7293,7 @@ async function handleHttpRequest(req, res) {
           }
         }
         allCands = filterLiveStreams(allCands);
-        allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey, 6, manyLangs ? 2500 : 3200);
+        allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey, 8, manyLangs ? 3000 : 4200);
         const compatCands = allCands.filter(v => !v._muxIncompatible);
         if (compatCands.length) allCands = compatCands;
         const maxMixCards = Math.min(3, Math.max(1, Number.isInteger(effCfg.mixLim) ? effCfg.mixLim : 1));
@@ -7296,7 +7347,8 @@ async function handleHttpRequest(req, res) {
         if (shouldInjectHubMix) {
           await ensureProviders({ needEn: langsNeedEnRepos(orderedLangs) });
           const otherLangs = orderedLangs.filter(c => c !== slug);
-          const otherEntries = await runPool(otherLangs, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 4, async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, effCfg)]);
+          const otherMixCfg = effCfg.dubOnly ? { ...effCfg, dubOnly: false } : effCfg;
+          const otherEntries = await runPool(otherLangs, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 4, async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, otherMixCfg)]);
           picked = filterLiveStreams(picked);
           sortStreamsForCfg(picked, effCfg);
           let allCands = filterLiveStreams(curHub.allVerified);

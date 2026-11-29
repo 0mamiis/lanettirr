@@ -204,6 +204,7 @@ function createTrCatalogManager(opts = {}) {
 
   function findItemByCatalogId(catId, type, fallbackLangs) {
     const cid = String(catId || "").trim();
+    const normType = String(type || "").toLowerCase() === "tv" ? "series" : String(type || "").toLowerCase();
     const gm = cid.match(/^lanettirr_cat_([a-z]{2}(?:_[a-z]{2})?)_(.+)$/i);
     if (gm) {
       const loc = resolveLocale([gm[1].toLowerCase()]);
@@ -212,7 +213,7 @@ function createTrCatalogManager(opts = {}) {
         if (item.id && item.id === cid) return { item, type: item.type, loc };
         if (item.idBase) {
           if (cid === item.idBase + "_movie") return { item, type: "movie", loc };
-          if (cid === item.idBase + "_series") return { item, type: "series", loc };
+          if (cid === item.idBase + "_series" || cid === item.idBase + "_tv") return { item, type: "series", loc };
         }
       }
     }
@@ -233,7 +234,7 @@ function createTrCatalogManager(opts = {}) {
       const loc = resolveLocale(fallbackLangs);
       const items = buildItemsForLocale(loc);
       for (const item of items) {
-        if (item.id === cid) return { item, type: item.type, loc };
+        if (item.id === cid) return { item, type: item.type === "both" ? (normType === "series" ? "series" : "movie") : item.type, loc };
       }
     }
     return null;
