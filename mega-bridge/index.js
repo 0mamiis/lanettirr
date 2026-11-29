@@ -958,7 +958,7 @@ function normalizeText(value) {
     .trim();
 }
 
-const ANIME_ONLY_RE = /(?:anizium|anizm|anime|anikoto|anineko|openani|aniwatch|anilibria|anidub|aniworld|hianime|zoro|kaido|crunchy|turkanime|tranime|animecix|vidnestanime|patronasyaanimeleri|animewho|jkanime|voiranime|monoschinos|\ballwish\b|\banidb\b|\banizone\b|\bkurage\b|\btokyoinsider\b)/i;
+const ANIME_ONLY_RE = /(?:anizium|anizm|anime|anikoto|anineko|openani|aniwatch|anilibria|anidub|aniworld|hianime|zoro|kaido|crunchy|turkanime|tranime|animecix|vidnestanime|patronasyaanimeleri|animewho|jkanime|voiranime|monoschinos|toonworld|toonix|kartoons|topcartoons|cizgimax|deseneledublate|desenefaine|dozaanimata|rareanime|\ballwish\b|\banidb\b|\banizone\b|\bkurage\b|\btokyoinsider\b)/i;
 function isAnimeOnlyProvider(name) { return ANIME_ONLY_RE.test(String(name || "")); }
 
 const tmdbInflight = new Map();
@@ -1553,9 +1553,26 @@ async function sandboxFetch(input, init) {
     return fetch(input, nextInit);
   });
 }
-const FETCH_SHIM = Object.assign((...a) => sandboxFetch(...a), { default: (...a) => sandboxFetch(...a) });
+sandboxFetch.__nuvioRetry = true;
+const FETCH_SHIM = Object.assign((...a) => sandboxFetch(...a), { default: (...a) => sandboxFetch(...a), __nuvioRetry: true });
+
+function sanitizeProviderCode(code) {
+  let s = String(code || '');
+  if (!s) return s;
+  if (s.includes('__FETCH_RETRY_PRELUDE__')) {
+    s = s.replace(/\/\*[\s\S]*?__FETCH_RETRY_PRELUDE__[\s\S]*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped fetch retry prelude */');
+  }
+  if (s.includes('__CHAIN_RETRY_POSTLUDE__')) {
+    s = s.replace(/\/\*[\s\S]*?__CHAIN_RETRY_POSTLUDE__[\s\S]*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped chain retry postlude */');
+  }
+  if (s.includes('Date.now')) {
+    s = s.replace(/while\s*\(\s*Date\.now\(\)\s*-\s*[A-Za-z_$][\w$]*\s*<\s*[^)]+\)\s*\{\s*\}/g, '{}');
+  }
+  return s;
+}
 
 function loadProvider(code, id) {
+  code = sanitizeProviderCode(code);
   const fakeRequire = (mod) => {
     const map = {
       'cheerio-without-node-native': CHEERIO_WRAP,
@@ -4464,6 +4481,10 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disab
       let nextIdx = 0;
       const runWorker = async () => {
         while (!settled && !ac.signal.aborted) {
+          if (Date.now() >= scrapeDeadlineAt) {
+            try { ac.abort(new Error('aborted: timeout')); } catch {}
+            break;
+          }
           const idx = nextIdx++;
           if (idx >= activeProviders.length) break;
           const p = activeProviders[idx];
