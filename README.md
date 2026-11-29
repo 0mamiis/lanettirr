@@ -58,15 +58,23 @@
 
 ![Android Termux](https://img.shields.io/badge/Android_Termux-16a34a?style=for-the-badge&logo=android&logoColor=white)
 
-Install [Termux](https://f-droid.org/packages/com.termux/) and [Termux:Widget](https://f-droid.org/packages/com.termux.widget/) from F-Droid, then run:
+1. Install [Termux](https://f-droid.org/packages/com.termux/) and [Termux:Widget](https://f-droid.org/packages/com.termux.widget/) from F-Droid.
+2. Open **Termux** and update packages first (whenever output pauses to ask for confirmation, type `Y` and press **Enter**):
 
 ```bash
 apt update && apt full-upgrade
 ```
 
+3. Run the installer:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/termux-install.sh | bash
 ```
+
+4. When prompted at the end of installation, tap **Allow** on the battery optimization / background permission dialog.
+5. Open Android **Settings → Apps**, search for **Termux**, and enable **Display over other apps** (required for Termux:Widget shortcuts).
+6. Open your phone's **Widgets** menu, search for **Termux**, and place the **Termux:Widget** list widget on your home screen.
+7. Tap **Lanettirr-Start** to start the bridge, **Lanettirr-Config** to open the config panel, **Lanettirr-Stop** to stop it, or **Lanettirr-Update** whenever you want to update manually.
 
 ## Client Setup
 
