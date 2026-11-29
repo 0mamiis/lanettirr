@@ -110,7 +110,7 @@ public final class NodeProcessManager {
             long vc = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
             return vc + "_" + pi.lastUpdateTime + "_" + (pi.versionName == null ? "" : pi.versionName);
         } catch (Throwable t) {
-            return "v2.1.12";
+            return "v2.1.13";
         }
     }
 

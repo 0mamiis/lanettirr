@@ -689,10 +689,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '.modal-foot.is-split{grid-template-columns:1fr}' +
     '}' +
     '@media (max-width:359px){.lang-grid{grid-template-columns:1fr}}' +
-    'body{background-image:none;overflow-x:visible}' +
-    'html,body{font-family:"JetBrains Sans","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}' +
+    'html,body{font-family:"JetBrains Sans","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;max-width:100%}' +
+    'body{background-image:none}' +
     'h1,.pane-title,.side-name{letter-spacing:-.02em}' +
-    '.app{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}' +
+    '.app{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh;max-width:100%;overflow-x:clip}' +
     '.topnav{position:sticky;top:0;z-index:55;width:100%;background:var(--bg);background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--border)}' +
     '.topnav-in{max-width:1180px;width:100%;margin:0 auto;padding:12px 28px;display:flex;align-items:center;justify-content:space-between;gap:18px}' +
     '.topnav-brand{display:flex;align-items:center;gap:11px;flex-shrink:0}' +
@@ -945,7 +945,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.pane-title{font-size:24px;line-height:30px}' +
     '}' +
     '@media (max-width:640px){' +
-    '.shell{padding:10px 12px 44px}' +
+    '.topnav-in{padding:8px 12px;gap:8px}' +
+    '.topnav-brand{flex-wrap:wrap;min-width:0;width:100%;gap:7px}' +
+    '.topnav-brand .brand-logo{width:30px;height:30px;border-radius:10px}' +
+    '.side-name{font-size:15.5px}' +
+    '.topnav-brand .hdr-github,.topnav-brand .hdr-discord{width:28px;height:28px;border-radius:8px}' +
+    '.topnav-brand .hdr-github svg,.topnav-brand .hdr-discord svg{width:15px;height:15px}' +
+    '.apk-ctrls{gap:4px}' +
+    '.apk-pill{height:26px;padding:0 8px;font-size:11px;gap:4px}' +
+    '.shell{padding:10px 12px 44px;max-width:100%;overflow-x:clip}' +
+    '.layout,.col-main,.col-side,.pane,.panel,.panel-body{min-width:0;max-width:100%}' +
     '.hdr{gap:0;padding-bottom:0;margin-bottom:10px}' +
     '.pane-title{display:none}' +
     '.hdr-right{margin-inline-start:0;width:100%;flex-direction:row;align-items:center;flex-wrap:nowrap;gap:6px}' +
@@ -959,7 +968,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.hdr-ctrls{flex:1 1 auto;min-width:0;width:auto;flex-wrap:nowrap;align-items:center;gap:6px}' +
     '.ui-lang-wrap{flex:1 1 auto;min-width:0}' +
     '.ui-lang-sel{height:34px;font-size:12.5px}' +
-    '.hui-select--compact .hui-select__trigger{height:34px;min-height:34px;padding:0 10px;font-size:12px;border-radius:11px}' +
+    '.hui-select--compact .hui-select__trigger{min-width:0;max-width:100%;width:100%;height:34px;min-height:34px;padding:0 10px;font-size:12px;border-radius:11px}' +
     '.hdr-install{width:34px;height:34px;padding:0;justify-content:center;border-radius:11px;flex-shrink:0}' +
     '.hdr-install span{display:none}' +
     '.hdr-install svg{width:16px;height:16px}' +

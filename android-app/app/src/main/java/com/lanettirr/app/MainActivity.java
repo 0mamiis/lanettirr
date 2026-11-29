@@ -547,6 +547,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         webView.setVisibility(View.GONE);
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
+        webView.setHorizontalScrollBarEnabled(false);
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
