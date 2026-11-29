@@ -136,10 +136,6 @@
     "kind": "nuvio",
     "repos": [
       {
-        "name": "NiakVIO FR",
-        "url": "https://raw.githubusercontent.com/niakw/NiakVIO/main/manifest.json"
-      },
-      {
         "name": "Gowaru FR",
         "url": "https://raw.githubusercontent.com/Gowaru/gowaru-nuvio-providers/main/manifest.json"
       },
