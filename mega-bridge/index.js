@@ -203,17 +203,29 @@ function isLoopbackHostName(h) {
   const clean = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
   return clean === '127.0.0.1' || clean === 'localhost' || clean === '::1';
 }
+const ADMIN_CSRF_TOKEN = crypto.randomBytes(24).toString('hex');
+function hasValidAdminToken(req) {
+  const tok = String(req.headers['x-lanettirr-token'] || '').trim();
+  if (!tok || tok.length !== ADMIN_CSRF_TOKEN.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(tok, 'utf8'), Buffer.from(ADMIN_CSRF_TOKEN, 'utf8'));
+  } catch {
+    return false;
+  }
+}
 function isAllowedAdminHost(hostname) {
   const clean = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   if (!clean) return false;
   if (isLoopbackHostName(clean)) return true;
   if (net.isIP(clean) && isPrivateOrLoopbackIp(clean)) return true;
-  if (clean.endsWith('.trycloudflare.com')) return true;
+  if (clean.endsWith('.trycloudflare.com') || clean.endsWith('.ts.net') || clean.endsWith('.local') || clean.endsWith('.lan') || clean.endsWith('.home') || clean.endsWith('.home.arpa')) return true;
+  if (!clean.includes('.') && /^[a-z0-9-]+$/i.test(clean)) return true;
   const pub = String(process.env.LANETTIRR_PUBLIC_HOST || '').trim().toLowerCase();
   if (pub && clean === pub) return true;
   return false;
 }
 function isSameOriginAdminRequest(req) {
+  if (hasValidAdminToken(req)) return true;
   const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
   if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
   const rawHost = String(req.headers.host || ('127.0.0.1:' + PORT)).trim().toLowerCase();
@@ -227,9 +239,13 @@ function isSameOriginAdminRequest(req) {
   try { ou = new URL(rawOrigin); } catch { return false; }
   if (ou.protocol !== 'http:' && ou.protocol !== 'https:') return false;
   if (ou.host.toLowerCase() === rawHost) return true;
+  const reqProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const oHost = ou.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const hHost = hu.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const oPort = ou.port || (ou.protocol === 'https:' ? '443' : '80');
-  const hPort = hu.port || '80';
-  return isLoopbackHostName(ou.hostname) && isLoopbackHostName(hu.hostname) && oPort === hPort;
+  const hPort = hu.port || (reqProto === 'https' ? '443' : '80');
+  if (oHost === hHost && (oPort === hPort || !hu.port)) return true;
+  return isLoopbackHostName(oHost) && isLoopbackHostName(hHost) && oPort === hPort;
 }
 function canonicalizeStreamUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
@@ -326,13 +342,18 @@ function writeJsonAtomic(filePath, content) {
         lastErr = err;
         if (err && (err.code === "EPERM" || err.code === "EBUSY")) {
           if (attempt === 4) {
-            fs.copyFileSync(tmpPath, filePath);
+              try { fs.copyFileSync(tmpPath, filePath); } catch { fs.writeFileSync(filePath, content, "utf8"); }
             try { fs.unlinkSync(tmpPath); } catch {}
             renamed = true;
             break;
           }
           const waitUntil = Date.now() + 25 * (attempt + 1);
           while (Date.now() < waitUntil) {}
+          } else if (err && (err.code === "EXDEV" || err.code === "EACCES" || err.code === "EINVAL" || err.code === "ENOSYS")) {
+            fs.writeFileSync(filePath, content, "utf8");
+            try { fs.unlinkSync(tmpPath); } catch {}
+            renamed = true;
+            break;
         } else {
           throw err;
         }
@@ -5620,7 +5641,9 @@ let badgesJsonCache = null;
 const server = http.createServer(async (req, res) => {
  try {
   const url = req.url.split('?')[0];
-  const isAdminApiPath = url.startsWith('/api/') || url.startsWith('/saved/api/');
+  const adminApiM = url.match(/^(?:\/saved|\/c\/[^/]+)?(\/api\/.*)$/);
+  const adminApiPath = adminApiM ? adminApiM[1] : "";
+  const isAdminApiPath = Boolean(adminApiPath);
   if (req.method === 'OPTIONS') {
     if (isAdminApiPath) {
       if (!isSameOriginAdminRequest(req)) {
@@ -5628,7 +5651,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const oHdr = req.headers.origin ? { 'Access-Control-Allow-Origin': String(req.headers.origin), 'Vary': 'Origin' } : {};
-      res.writeHead(204, { ...oHdr, 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' });
+      res.writeHead(204, { ...oHdr, 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Lanettirr-Token' });
       res.end();
       return;
     }
@@ -5667,7 +5690,7 @@ const server = http.createServer(async (req, res) => {
     adminJson(res, 403, { ok: false, error: "Cross-origin request blocked" });
     return;
   }
-  if (url === "/api/save-config" && req.method === "POST") {
+  if (adminApiPath === "/api/save-config" && req.method === "POST") {
     try {
       const parsed = await readJsonBody(req, 65536);
       if (!parsed || typeof parsed !== "object" || typeof parsed.cfg !== "string") {
@@ -5683,21 +5706,21 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  if (url === "/api/saved-config") {
+  if (adminApiPath === "/api/saved-config") {
     adminJson(res, 200, { ok: true, cfg: loadSavedConfigStr() });
     return;
   }
-  if (url === "/api/repo-sources") {
+  if (adminApiPath === "/api/repo-sources") {
     const q = new URL(req.url, origin).searchParams;
     const sources = await getSourcesForRepo(q.get("lang"), q.get("repo"));
     adminJson(res, 200, { ok: true, sources });
     return;
   }
-  if (url === "/api/blacklist" && req.method === "GET") {
+  if (adminApiPath === "/api/blacklist" && req.method === "GET") {
     adminJson(res, 200, { ok: true, items: loadBlacklist() });
     return;
   }
-  if (url === "/api/blacklist/add" && req.method === "POST") {
+  if (adminApiPath === "/api/blacklist/add" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 65536);
       const items = addBlacklistEntry({ mediaKey: p.mediaKey || "*", mediaLabel: p.mediaLabel || p.mediaKey || "*", provider: p.provider || "", url: p.url || "", reason: "manual" });
@@ -5707,7 +5730,7 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  if (url === "/api/blacklist/remove" && req.method === "POST") {
+  if (adminApiPath === "/api/blacklist/remove" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 65536);
       adminJson(res, 200, { ok: true, items: removeBlacklistEntry(p.id) });
@@ -5716,11 +5739,11 @@ const server = http.createServer(async (req, res) => {
     }
     return;
   }
-  if (url === "/api/blacklist/clear" && req.method === "POST") {
+  if (adminApiPath === "/api/blacklist/clear" && req.method === "POST") {
     adminJson(res, 200, { ok: true, items: clearBlacklist() });
     return;
   }
-  if (url === "/api/update/check" && req.method === "GET") {
+  if (adminApiPath === "/api/update/check" && req.method === "GET") {
     let force = false;
     try {
       const f = new URL(req.url, origin).searchParams.get("force");
@@ -5730,11 +5753,11 @@ const server = http.createServer(async (req, res) => {
     adminJson(res, 200, Object.assign({}, info, { autoUpdate: loadAutoUpdatePref() }));
     return;
   }
-  if (url === "/api/update/status" && req.method === "GET") {
+  if (adminApiPath === "/api/update/status" && req.method === "GET") {
     adminJson(res, 200, Object.assign({ ok: true, canSelfUpdate: Boolean(resolveUpdaterScript()), autoUpdate: loadAutoUpdatePref() }, readUpdateStatus()));
     return;
   }
-  if (url === "/api/update/auto" && req.method === "POST") {
+  if (adminApiPath === "/api/update/auto" && req.method === "POST") {
     let enabled = true;
     try {
       const p = await readJsonBody(req, 4096);
@@ -5745,7 +5768,7 @@ const server = http.createServer(async (req, res) => {
     adminJson(res, 200, { ok: true, autoUpdate: saved });
     return;
   }
-  if (url === "/api/update/start" && req.method === "POST") {
+  if (adminApiPath === "/api/update/start" && req.method === "POST") {
     let targetVersion = "";
     try {
       const p = await readJsonBody(req, 8192);
@@ -5755,7 +5778,7 @@ const server = http.createServer(async (req, res) => {
     adminJson(res, r.status || 200, r);
     return;
   }
-  const telemetryApiPath = url.startsWith("/saved/api/") ? url.slice(6) : url;
+  const telemetryApiPath = adminApiPath;
   if (telemetryApiPath === "/api/telemetry/status" && req.method === "GET") {
     adminJson(res, 200, Object.assign({ ok: true }, telemetry.getUiState()));
     return;
@@ -5770,7 +5793,8 @@ const server = http.createServer(async (req, res) => {
       const uiState = telemetry.setConsent(p.consent);
       adminJson(res, 200, Object.assign({ ok: true }, uiState));
     } catch (e) {
-      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+      console.error("[TELEMETRY-CONSENT]", e && e.message ? e.message : e);
+      adminJson(res, e?.status || 500, { ok: false, error: e?.message || "Failed to save preference" });
     }
     return;
   }
@@ -5889,6 +5913,7 @@ const server = http.createServer(async (req, res) => {
       uiLang: qUiLang,
       appVersion: getLocalVersion(),
       telemetryState: telemetry.getUiState(),
+      adminToken: ADMIN_CSRF_TOKEN,
     });
     const etag = 'W/"' + crypto.createHash("sha1").update(html).digest("hex") + '"';
     const baseHdrs = {

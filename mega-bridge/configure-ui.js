@@ -95,6 +95,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   cfg = cfg || {};
   const hasUrlCfg = (opts && typeof opts.hasUrlCfg === 'boolean') ? opts.hasUrlCfg : Boolean(cfg && cfg.raw);
   const appVersion = (opts && opts.appVersion) ? String(opts.appVersion).trim().replace(/^v/i, '') : '1.2.0';
+  const adminToken = (opts && typeof opts.adminToken === 'string') ? opts.adminToken : '';
   const rawTel = (opts && opts.telemetryState && typeof opts.telemetryState === 'object') ? opts.telemetryState : {};
   const telemetryState = {
     consent: typeof rawTel.consent === 'boolean' ? rawTel.consent : null,
@@ -580,7 +581,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.tel-inline-msg.is-err{color:var(--danger)}' +
     '.tel-inline-msg:empty{display:none}' +
     '.modal-backdrop{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,10,18,.74)}' +
-    '.modal-card{width:100%;max-width:520px;max-height:calc(100vh - 32px);display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r-lg);box-shadow:0 24px 60px -16px rgba(0,0,0,.65);overflow:hidden}' +
+    '.modal-card{width:100%;max-width:520px;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r-lg);box-shadow:0 24px 60px -16px rgba(0,0,0,.65);overflow:hidden}' +
     '.modal-card.is-consent{max-width:480px}' +
     '.modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 18px;border-bottom:1px solid var(--border);background:var(--surface-2)}' +
     '.modal-title-row{display:inline-flex;align-items:center;gap:9px;min-width:0}' +
@@ -1300,7 +1301,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '</div>' +
     '</div>' +
     '<script>' +
-    'const ORIGIN = ' + safeScriptJson(origin) + ';' +
+    'const SERVER_ORIGIN = ' + safeScriptJson(origin) + ';' +
+    'const ORIGIN = (window.location && /^https?:$/.test(window.location.protocol) && window.location.origin && window.location.origin !== "null") ? window.location.origin : SERVER_ORIGIN;' +
+    'const ADMIN_TOKEN = ' + safeScriptJson(adminToken) + ';' +
+    'function apiFetch(path, opts) {' +
+    '  const o = Object.assign({ credentials: "same-origin" }, opts || {});' +
+    '  const h = Object.assign({}, o.headers || {});' +
+    '  if (ADMIN_TOKEN) h["X-Lanettirr-Token"] = ADMIN_TOKEN;' +
+    '  o.headers = h;' +
+    '  return fetch(path, o);' +
+    '}' +
     'const APP_VERSION = ' + safeScriptJson(appVersion) + ';' +
     'const INIT_TELEMETRY = ' + safeScriptJson(telemetryState) + ';' +
     'const HAS_URL_CFG = ' + safeScriptJson(hasUrlCfg) + ';' +
@@ -1617,7 +1627,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (!srcCache[dk]) {' +
     '        const loadingSp = document.createElement("span"); loadingSp.className = "count"; loadingSp.textContent = t("srcLoading"); dw.appendChild(loadingSp);' +
     '        if (!srcPending[dk]) {' +
-    '          srcPending[dk] = fetch(ORIGIN + "/api/repo-sources?lang=" + encodeURIComponent(code) + "&repo=" + encodeURIComponent(r.id))' +
+    '          srcPending[dk] = apiFetch("/api/repo-sources?lang=" + encodeURIComponent(code) + "&repo=" + encodeURIComponent(r.id))' +
     '            .then(res => res.ok ? res.json() : Promise.reject(new Error("HTTP " + res.status)))' +
     '            .then(j => { const arr = Array.isArray(j.sources) ? j.sources : []; srcCache[dk] = arr; arr.forEach(it => { if (!provLangMap[it.id]) provLangMap[it.id] = new Set(); provLangMap[it.id].add(code); }); return arr; })' +
     '            .catch(() => { srcCache[dk] = []; return []; })' +
@@ -1909,7 +1919,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (del.disabled) return;' +
     '      del.disabled = true;' +
     '      try {' +
-    '        const r = await fetch(ORIGIN + "/api/blacklist/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) });' +
+    '        const r = await apiFetch("/api/blacklist/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) });' +
     '        if (!r.ok) throw new Error("HTTP " + r.status);' +
     '        const j = await r.json();' +
     '        renderBlacklist(j.items);' +
@@ -1918,12 +1928,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    row.append(meta, del); blListEl.appendChild(row);' +
     '  });' +
     '}' +
-    'async function loadBlacklistUi() { try { const r = await fetch(ORIGIN + "/api/blacklist"); if (!r.ok) throw new Error("HTTP " + r.status); const j = await r.json(); renderBlacklist(j.items); } catch { lastBlItems = null; blListEl.innerHTML = ""; const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("blReadErr"); blListEl.appendChild(sp); } }' +
+    'async function loadBlacklistUi() { try { const r = await apiFetch("/api/blacklist"); if (!r.ok) throw new Error("HTTP " + r.status); const j = await r.json(); renderBlacklist(j.items); } catch { lastBlItems = null; blListEl.innerHTML = ""; const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("blReadErr"); blListEl.appendChild(sp); } }' +
     'document.getElementById("blRefreshBtn").addEventListener("click", loadBlacklistUi);' +
     'document.getElementById("blClearBtn").addEventListener("click", async () => {' +
     '  if (!confirm(t("blClearConfirm"))) return;' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/api/blacklist/clear", { method: "POST" });' +
+    '    const r = await apiFetch("/api/blacklist/clear", { method: "POST" });' +
     '    if (!r.ok) throw new Error("HTTP " + r.status);' +
     '    const j = await r.json();' +
     '    renderBlacklist(j.items);' +
@@ -1933,7 +1943,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const provider = blProvInp.value.trim(); const url = blUrlInp.value.trim(); const mediaKey = blMediaInp.value.trim() || "*";' +
     '  if (!provider && !url) return;' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/api/blacklist/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mediaKey, mediaLabel: mediaKey, provider, url }) });' +
+    '    const r = await apiFetch("/api/blacklist/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mediaKey, mediaLabel: mediaKey, provider, url }) });' +
     '    if (!r.ok) throw new Error("HTTP " + r.status);' +
     '    const j = await r.json();' +
     '    renderBlacklist(j.items);' +
@@ -1955,7 +1965,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}));' +
     'async function saveToServer(silent) {' +
     '  try {' +
-    '    const res = await fetch(ORIGIN + "/api/save-config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cfg: lastCfgStr }) });' +
+    '    const res = await apiFetch("/api/save-config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cfg: lastCfgStr }) });' +
     '    if (res.ok) { savedCfgSnapshot = lastCfgStr; const sb = document.getElementById("saveBtn"); if (sb) sb.classList.remove("is-dirty"); }' +
     '    if (res.ok && !silent) setStatus(t("stSaved"), 3500, false);' +
     '    else if (!res.ok && !silent) setStatus(t("stSaveErr"), 3500, true);' +
@@ -2337,7 +2347,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (updState.mode === "busy") return;' +
     '  updState.mode = "checking"; updState.error = ""; renderUpdateBar();' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/api/update/check" + (force ? "?force=1" : ""), { cache: "no-store" });' +
+    '    const r = await apiFetch("/api/update/check" + (force ? "?force=1" : ""), { cache: "no-store" });' +
     '    const j = await r.json();' +
     '    if (j.currentVersion) updState.currentVersion = j.currentVersion;' +
     '    if (j.latestVersion) updState.latestVersion = j.latestVersion;' +
@@ -2357,7 +2367,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  updState.mode = "busy"; updState.stage = "restart"; updState.percent = Math.max(updState.percent, 92);' +
     '  renderUpdateBar();' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/health?t=" + Date.now(), { cache: "no-store" });' +
+    '    const r = await fetch("/health?t=" + Date.now(), { cache: "no-store" });' +
     '    if (r.ok) { pollUpdateStatus(); return; }' +
     '  } catch {}' +
     '  if (window.location.port === "3001") {' +
@@ -2372,7 +2382,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}' +
     'async function pollUpdateStatus(silent) {' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/api/update/status?t=" + Date.now(), { cache: "no-store" });' +
+    '    const r = await apiFetch("/api/update/status?t=" + Date.now(), { cache: "no-store" });' +
     '    if (!r.ok) throw new Error("HTTP " + r.status);' +
     '    const j = await r.json();' +
     '    if (j.currentVersion) updState.currentVersion = j.currentVersion;' +
@@ -2404,7 +2414,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  updState.targetVersion = updState.latestVersion || updState.currentVersion;' +
     '  renderUpdateBar();' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/api/update/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targetVersion: updState.latestVersion || "" }) });' +
+    '    const r = await apiFetch("/api/update/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ targetVersion: updState.latestVersion || "" }) });' +
     '    const j = await r.json();' +
     '    if (r.ok || r.status === 409) { schedulePoll(700, pollUpdateStatus); }' +
     '    else { updState.mode = "err"; updState.error = (j && j.error) || ("HTTP " + r.status); renderUpdateBar(); }' +
@@ -2413,7 +2423,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (updCheckBtn) updCheckBtn.addEventListener("click", () => checkForUpdateUi(true));' +
     'if (updNowBtn) updNowBtn.addEventListener("click", startUpdateUi);' +
     'if (updReloadBtn) updReloadBtn.addEventListener("click", () => window.location.reload());' +
-    'if (updAutoToggle) updAutoToggle.addEventListener("change", async () => { const next = updAutoToggle.checked; updAutoToggle.disabled = true; try { const r = await fetch(ORIGIN + "/api/update/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) }); const j = await r.json(); if (r.ok && typeof j.autoUpdate === "boolean") { updState.autoUpdate = j.autoUpdate; updAutoToggle.checked = j.autoUpdate; if (j.autoUpdate) schedulePoll(1500, () => pollUpdateStatus(true)); } else { updAutoToggle.checked = !next; } } catch { updAutoToggle.checked = !next; } finally { updAutoToggle.disabled = false; } });' +
+    'if (updAutoToggle) updAutoToggle.addEventListener("change", async () => { const next = updAutoToggle.checked; updAutoToggle.disabled = true; try { const r = await apiFetch("/api/update/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) }); const j = await r.json(); if (r.ok && typeof j.autoUpdate === "boolean") { updState.autoUpdate = j.autoUpdate; updAutoToggle.checked = j.autoUpdate; if (j.autoUpdate) schedulePoll(1500, () => pollUpdateStatus(true)); } else { updAutoToggle.checked = !next; } } catch { updAutoToggle.checked = !next; } finally { updAutoToggle.disabled = false; } });' +
     'const themeBtn = document.getElementById("themeBtn");' +
     'function applyTheme(pref) {' +
     '  themePref = (pref === "dark" || pref === "light") ? pref : "auto";' +
@@ -2539,19 +2549,30 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (fromModal && telemetryConsentMsg) { telemetryConsentMsg.className = "modal-msg hidden"; telemetryConsentMsg.textContent = ""; }' +
     '  if (!fromModal && telemetryInlineMsg) { telemetryInlineMsg.className = "tel-inline-msg"; telemetryInlineMsg.textContent = t("telSaving"); }' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/api/telemetry/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ consent: Boolean(val) }) });' +
-    '    const j = await r.json().catch(() => ({}));' +
-    '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));' +
+    '    let r, j;' +
+    '    for (let attempt = 0; attempt < 2; attempt++) {' +
+    '      try {' +
+    '        r = await apiFetch("/api/telemetry/consent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ consent: Boolean(val) }) });' +
+    '        j = await r.json().catch(() => ({}));' +
+    '        if (r.ok && j && j.ok) break;' +
+    '        if (attempt === 0 && r.status >= 500) { await new Promise(res => setTimeout(res, 600)); continue; }' +
+    '        throw new Error((j && j.error) || ("HTTP " + r.status));' +
+    '      } catch (e) {' +
+    '        if (attempt === 0 && (!r || r.status >= 500)) { await new Promise(res => setTimeout(res, 600)); continue; }' +
+    '        throw e;' +
+    '      }' +
+    '    }' +
     '    telemetryState.consent = Boolean(j.consent);' +
     '    if (j.consentAt !== undefined) telemetryState.consentAt = j.consentAt;' +
     '    if (j.lastTelemetryAt !== undefined) telemetryState.lastTelemetryAt = j.lastTelemetryAt;' +
     '    if (j.intervalHours !== undefined) telemetryState.intervalHours = j.intervalHours;' +
     '    syncTelemetryUi();' +
     '    if (!fromModal && telemetryInlineMsg) { telemetryInlineMsg.className = "tel-inline-msg"; telemetryInlineMsg.textContent = t(telemetryState.consent ? "telSavedOn" : "telSavedOff"); }' +
-    '  } catch {' +
+    '  } catch (err) {' +
     '    syncTelemetryUi();' +
-    '    if (fromModal && telemetryConsentMsg) { telemetryConsentMsg.className = "modal-msg is-err"; telemetryConsentMsg.textContent = t("telSaveErr"); }' +
-    '    else if (telemetryInlineMsg) { telemetryInlineMsg.className = "tel-inline-msg is-err"; telemetryInlineMsg.textContent = t("telSaveErr"); }' +
+    '    const detail = (err && err.message && err.message !== "Failed to fetch") ? (" (" + String(err.message).slice(0, 80) + ")") : "";' +
+    '    if (fromModal && telemetryConsentMsg) { telemetryConsentMsg.className = "modal-msg is-err"; telemetryConsentMsg.textContent = t("telSaveErr") + detail; }' +
+    '    else if (telemetryInlineMsg) { telemetryInlineMsg.className = "tel-inline-msg is-err"; telemetryInlineMsg.textContent = t("telSaveErr") + detail; }' +
     '  } finally {' +
     '    telemetryBusy = false;' +
     '    if (telemetryAcceptBtn) telemetryAcceptBtn.disabled = false;' +
@@ -2600,7 +2621,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  try {' +
     '    const desc = bugDescInp ? String(bugDescInp.value || "").trim().slice(0, 2000) : "";' +
     '    const acceptLogs = Boolean(bugAcceptLogs && bugAcceptLogs.checked);' +
-    '    const r = await fetch(ORIGIN + "/api/bug-report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: bugReason, description: desc, acceptLogs }) });' +
+    '    const r = await apiFetch("/api/bug-report", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: bugReason, description: desc, acceptLogs }) });' +
     '    const j = await r.json().catch(() => ({}));' +
     '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));' +
     '    if (bugDescInp) bugDescInp.value = "";' +
@@ -2661,7 +2682,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  try {' +
     '    const title = suggestTitleInp ? String(suggestTitleInp.value || "").trim().slice(0, 120) : "";' +
     '    const acceptLogs = Boolean(suggestAcceptLogs && suggestAcceptLogs.checked);' +
-    '    const r = await fetch(ORIGIN + "/api/suggestion", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: suggestCategory, title, description: desc, acceptLogs }) });' +
+    '    const r = await apiFetch("/api/suggestion", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category: suggestCategory, title, description: desc, acceptLogs }) });' +
     '    const j = await r.json().catch(() => ({}));' +
     '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));' +
     '    if (suggestTitleInp) suggestTitleInp.value = "";' +
@@ -2689,7 +2710,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'loadBlacklistUi();' +
     '(async () => {' +
     '  try {' +
-    '    const r = await fetch(ORIGIN + "/api/update/status?t=" + Date.now(), { cache: "no-store" });' +
+    '    const r = await apiFetch("/api/update/status?t=" + Date.now(), { cache: "no-store" });' +
     '    if (r.ok) { const j = await r.json(); if (j && j.running) { updState.mode = "busy"; updState.stage = j.stage || "starting"; updState.percent = Number(j.percent) || 5; renderUpdateBar(); schedulePoll(800, pollUpdateStatus); return; } }' +
     '  } catch {}' +
     '  checkForUpdateUi(false);' +

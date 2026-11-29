@@ -10,12 +10,34 @@ if [ -f "$PID_FILE" ]; then
       kill "$pid" >/dev/null 2>&1 || true
     fi
   done < "$PID_FILE"
-  rm -f "$PID_FILE"
 fi
 
-for pat in "$ROOT/mega-bridge/index.js" "$ROOT/trhub/hub.mjs" "$ROOT/kraptor-bridge/server.mjs" "$ROOT/egress/egress.mjs" "mega-bridge/index.js" "trhub/hub.mjs" "kraptor-bridge/server.mjs" "egress/egress.mjs" "cs-host/out.*Host" "run-host.sh"; do
+for pat in "$ROOT/mega-bridge/index.js" "$ROOT/index.js" "$ROOT/trhub/hub.mjs" "$ROOT/kraptor-bridge/server.mjs" "$ROOT/egress/egress.mjs" "mega-bridge/index.js" "trhub/hub.mjs" "kraptor-bridge/server.mjs" "egress/egress.mjs" "cs-host/out.*Host" "run-host.sh"; do
   pkill -f "$pat" >/dev/null 2>&1 || true
 done
+
+for _ in 1 2 3 4 5 6; do
+  still=0
+  if [ -f "$PID_FILE" ]; then
+    while read -r name pid; do
+      if [ -n "${pid:-}" ] && kill -0 "$pid" >/dev/null 2>&1; then still=1; break; fi
+    done < "$PID_FILE"
+  fi
+  if [ "$still" -eq 0 ] && command -v pgrep >/dev/null 2>&1; then
+    if pgrep -f "mega-bridge/index.js" >/dev/null 2>&1; then still=1; fi
+  fi
+  [ "$still" -eq 0 ] && break
+  sleep 0.5
+done
+if [ -f "$PID_FILE" ]; then
+  while read -r name pid; do
+    if [ -n "${pid:-}" ] && kill -0 "$pid" >/dev/null 2>&1; then
+      kill -9 "$pid" >/dev/null 2>&1 || true
+    fi
+  done < "$PID_FILE"
+  rm -f "$PID_FILE"
+fi
+pkill -9 -f "mega-bridge/index.js" >/dev/null 2>&1 || true
 
 if command -v termux-wake-unlock >/dev/null 2>&1; then
   termux-wake-unlock >/dev/null 2>&1 || true

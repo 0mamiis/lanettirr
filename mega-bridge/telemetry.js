@@ -106,6 +106,8 @@ function createTelemetryManager(opts = {}) {
   const ingestOverride = opts.ingestUrl;
 
   let cachedInstallId = null;
+  let memConsent = null;
+  let memConsentAt = null;
   let ffmpegProbed = false;
   let ffmpegVersionCache = null;
   let ffmpegProbePromise = null;
@@ -153,7 +155,9 @@ function createTelemetryManager(opts = {}) {
       cachedInstallId = prefs.installId.trim();
       return cachedInstallId;
     }
-    const id = crypto.randomUUID();
+    const id = typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : crypto.randomBytes(16).toString('hex');
     cachedInstallId = id;
     try {
       writeSavedPrefs({ installId: id });
@@ -163,8 +167,14 @@ function createTelemetryManager(opts = {}) {
 
   function getPersistedState() {
     const prefs = readPrefsSafe();
-    const consent = typeof prefs.telemetryConsent === 'boolean' ? prefs.telemetryConsent : null;
-    const consentAt = Number.isFinite(prefs.telemetryConsentAt) ? prefs.telemetryConsentAt : null;
+    const diskConsent = typeof prefs.telemetryConsent === 'boolean' ? prefs.telemetryConsent : null;
+    const diskConsentAt = Number.isFinite(prefs.telemetryConsentAt) ? prefs.telemetryConsentAt : null;
+    if (diskConsent !== null) {
+      memConsent = diskConsent;
+      if (diskConsentAt !== null) memConsentAt = diskConsentAt;
+    }
+    const consent = diskConsent !== null ? diskConsent : memConsent;
+    const consentAt = diskConsentAt !== null ? diskConsentAt : memConsentAt;
     const lastTelemetryAt = Number.isFinite(prefs.lastTelemetryAt) ? prefs.lastTelemetryAt : null;
     return { consent, consentAt, lastTelemetryAt };
   }
@@ -435,11 +445,19 @@ function createTelemetryManager(opts = {}) {
     const installId = ensureInstallId();
     const prev = getPersistedState();
     const now = Date.now();
-    writeSavedPrefs({
-      installId,
-      telemetryConsent: consent,
-      telemetryConsentAt: now,
-    });
+    memConsent = consent;
+    memConsentAt = now;
+    let persisted = true;
+    try {
+      writeSavedPrefs({
+        installId,
+        telemetryConsent: consent,
+        telemetryConsentAt: now,
+      });
+    } catch (err) {
+      persisted = false;
+      console.error('[TELEMETRY] Failed to persist consent to disk:', err && err.message ? err.message : err);
+    }
     if (consentTimer) {
       clearTimeout(consentTimer);
       consentTimer = null;
@@ -451,7 +469,7 @@ function createTelemetryManager(opts = {}) {
       }, CONSENT_INITIAL_DELAY_MS);
       if (typeof consentTimer.unref === 'function') consentTimer.unref();
     }
-    return getUiState();
+    return Object.assign(getUiState(), { persisted });
   }
 
   async function submitBugReport({ reason, description, acceptLogs } = {}) {
