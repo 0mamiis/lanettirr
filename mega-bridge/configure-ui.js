@@ -660,23 +660,36 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'body{background-image:none;overflow-x:visible}' +
     'html,body{font-family:"JetBrains Sans","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}' +
     'h1,.pane-title,.side-name{letter-spacing:-.02em}' +
-    '.app{display:grid;grid-template-columns:264px minmax(0,1fr);min-height:100vh;min-height:100dvh}' +
-    '.side{position:sticky;top:0;align-self:start;height:100vh;height:100dvh;display:flex;flex-direction:column;gap:22px;padding:24px 14px;border-inline-end:1px solid var(--border);background:var(--bg);overflow-y:auto}' +
-    '.side-brand{display:flex;align-items:center;gap:12px;padding:0 10px}' +
-    '.side-brand .brand-logo{width:36px;height:36px;border-radius:12px;border-color:var(--border)}' +
+    '.app{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh}' +
+    '.topnav{position:sticky;top:0;z-index:55;width:100%;background:var(--bg);background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--border)}' +
+    '.topnav-in{max-width:1180px;width:100%;margin:0 auto;padding:12px 28px;display:flex;align-items:center;justify-content:space-between;gap:18px}' +
+    '.topnav-brand{display:flex;align-items:center;gap:11px;flex-shrink:0}' +
+    '.topnav-home{display:inline-flex;align-items:center;gap:11px;text-decoration:none;color:inherit;border-radius:12px;transition:opacity .15s ease}' +
+    '.topnav-home:hover{opacity:.82}' +
+    '.topnav-home:focus-visible{outline:2px solid var(--border-sel);outline-offset:3px}' +
+    '.topnav-brand .brand-logo{width:36px;height:36px;border-radius:12px;border-color:var(--border)}' +
     '.side-name{font-size:18px;font-weight:700;color:var(--fg)}' +
-    '.side-nav{display:flex;flex-direction:column;gap:4px}' +
-    '.nav-item{display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:10px;color:var(--fg-muted);text-decoration:none;font-size:14px;font-weight:500;line-height:1.2;transition:background .15s cubic-bezier(.2,0,0,1),color .15s cubic-bezier(.2,0,0,1)}' +
-    '.nav-ico{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:8px;flex-shrink:0;transition:background .15s}' +
-    '.nav-ico svg{width:20px;height:20px;display:block}' +
+    '.topnav-brand .hdr-discord{margin-inline-start:2px;width:32px;height:32px;border-radius:10px;background:rgba(88,101,242,.12);filter:none}' +
+    '.topnav-brand .hdr-discord:hover{background:rgba(88,101,242,.22);transform:translateY(-1px);filter:none}' +
+    '.topnav-brand .hdr-discord svg{width:18px;height:18px}' +
+    '.topnav-social{display:inline-flex;align-items:center;gap:6px;margin-inline-start:2px}' +
+    '.topnav-brand .hdr-github{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--sel-chip);color:var(--fg);text-decoration:none;flex-shrink:0;transition:transform .14s ease,background .14s ease,color .14s ease}' +
+    '.topnav-brand .hdr-github:hover{background:var(--border-strong);transform:translateY(-1px)}' +
+    '.topnav-brand .hdr-github:active{transform:scale(.98)}' +
+    '.topnav-brand .hdr-github svg{width:18px;height:18px;display:block}' +
+    '.topnav-social .hdr-discord{margin-inline-start:0}' +
+    '.topnav-nav{display:inline-flex;align-items:center;gap:4px;padding:4px;border-radius:16px;background:var(--surface);border:1px solid var(--border);box-shadow:0 4px 18px -12px rgba(0,0,0,.22);max-width:100%;overflow-x:auto;scrollbar-width:none}' +
+    '.topnav-nav::-webkit-scrollbar{display:none}' +
+    '.nav-item{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 14px;border-radius:12px;color:var(--fg-muted);text-decoration:none;font-size:13.5px;font-weight:500;line-height:1;white-space:nowrap;flex-shrink:0;transition:background .16s cubic-bezier(.2,0,0,1),color .16s cubic-bezier(.2,0,0,1),box-shadow .16s cubic-bezier(.2,0,0,1)}' +
+    '.nav-ico{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;flex-shrink:0;transition:color .16s}' +
+    '.nav-ico svg{width:18px;height:18px;display:block}' +
     '.nav-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
     '.nav-item:hover{background:var(--hover-bg);color:var(--fg)}' +
-    '.nav-item.is-active{background:var(--sel-bg);color:var(--fg);font-weight:600}' +
-    '.nav-item.is-active .nav-ico{background:var(--sel-chip)}' +
+    '.nav-item.is-active{background:var(--primary);color:var(--primary-fg);font-weight:600;box-shadow:0 4px 12px -6px rgba(0,0,0,.35)}' +
+    '.nav-item.is-active .nav-ico{background:transparent;color:var(--primary-fg)}' +
     '.nav-item:focus-visible{outline:2px solid var(--border-sel);outline-offset:1px}' +
-    '.nav-inst{margin-top:auto}' +
-    '.shell{max-width:1140px;width:100%;margin:0 auto;padding:28px 32px 64px}' +
-    '.hdr{justify-content:flex-end;border-bottom:0;padding-bottom:0;margin-bottom:20px}' +
+    '.shell{max-width:1180px;width:100%;margin:0 auto;padding:22px 28px 64px}' +
+    '.hdr{justify-content:space-between;align-items:center;border-bottom:0;padding-bottom:0;margin-bottom:18px}' +
     '.hdr .brand{display:none}' +
     '.hdr-right{margin-inline-start:auto}' +
     '.hdr-install{display:none;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:999px;background:var(--primary);color:var(--primary-fg);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}' +
@@ -700,13 +713,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.hdr-discord{margin-inline-start:0}' +
     '.layout{grid-template-columns:minmax(0,1fr);gap:20px}' +
     '.col-main{gap:0}' +
-    '.col-side{display:none;position:sticky;top:24px;align-self:start}' +
+    '.col-side{display:none;position:sticky;top:84px;align-self:start}' +
     '.app[data-pane="kurulum"] .col-side{display:flex}' +
     '.app[data-pane="kurulum"] .col-main{display:none}' +
     '.pane{display:none;flex-direction:column;gap:16px;min-width:0}' +
     '.pane.is-active{display:flex;animation:pane-in .22s cubic-bezier(.2,0,0,1)}' +
     '@keyframes pane-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}' +
-    '.pane-title{margin:2px 4px 4px;font-size:28px;line-height:34px;font-weight:600;color:var(--fg)}' +
+    '.pane-title{margin:0;font-size:28px;line-height:34px;font-weight:600;color:var(--fg)}' +
     '.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);box-shadow:none}' +
     '.panel-head{background:transparent;padding:16px 20px;border-bottom:1px solid var(--border)}' +
     '.panel-title-wrap{gap:12px}' +
@@ -772,23 +785,30 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.inst-card .seg button{color:var(--fg-muted);font-weight:600}' +
     '.inst-card .seg button:hover{color:var(--fg)}' +
     '.inst-card .seg button.is-active{background:var(--surface-3);color:var(--fg)}' +
-    '.inst-block{background:var(--surface-2);border:1px solid var(--border);border-radius:16px}' +
+    '.inst-block{background:var(--surface-2);border:1px solid var(--border);border-radius:16px;min-width:0;overflow:hidden}' +
     '.inst-card .preview-lbl{color:var(--fg-muted)}' +
-    '.inst-card .p-chip{background:var(--surface);border:1px solid var(--border-strong);color:var(--fg);border-radius:999px}' +
+    '.inst-card .preview-chips{min-width:0;max-width:100%;max-height:112px;overflow-y:auto;padding-right:2px}' +
+    '.inst-card .p-chip{background:var(--surface);border:1px solid var(--border-strong);color:var(--fg);border-radius:10px;max-width:100%;overflow-wrap:anywhere;word-break:break-word;white-space:normal;line-height:1.35}' +
+    '.inst-card .p-chip.is-head{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
     '.inst-url{background:var(--code-bg);border:1px solid var(--border);color:var(--code-fg);border-radius:14px}' +
     '.inst-card .status{color:var(--ok)}' +
     '.don-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r-card);padding:18px;gap:12px;box-shadow:none}' +
-    '.don-ico{filter:grayscale(1) brightness(1.2)}' +
     '.don-title{color:var(--fg);font-size:16px;font-weight:600}' +
     '.don-desc{color:var(--fg-muted)}' +
     '.don-status{background:var(--sel-chip);border-color:var(--border);color:var(--fg);border-radius:999px}' +
-    '.don-card .don-row,.don-card .don-row.is-xlayer,.don-card .don-row.is-tron{background:var(--surface-2);border:1px solid var(--border);border-radius:16px}' +
-    '.don-card .don-net-lbl,.don-card .don-net-ico{color:var(--fg)}' +
-    '.don-card .don-copy,.don-card .don-row.is-xlayer .don-copy,.don-card .don-row.is-tron .don-copy{background:var(--surface-3);color:var(--fg);border-radius:999px}' +
-    '.don-card .don-row.is-xlayer .don-copy:hover,.don-card .don-row.is-tron .don-copy:hover{background:var(--border-strong)}' +
-    '.don-card .don-copy.is-done{background:var(--ok)!important;color:#0d0d0d}' +
-    '.don-card .don-row.is-xlayer .don-addr,.don-card .don-row.is-tron .don-addr{background:var(--code-bg);border:1px solid var(--border);color:var(--code-fg);border-radius:12px}' +
-    '.pane .don-card{margin-top:0}' +
+    '.don-card .don-row{border-radius:16px}' +
+    '.don-card .don-row.is-xlayer{background:#3f3f46;border:1px solid #52525b;color:#fafafa}' +
+    '.don-card .don-row.is-tron{background:#b91c1c;border:1px solid #dc2626;color:#ffffff}' +
+    '.don-card .don-row.is-xlayer .don-net-lbl,.don-card .don-row.is-xlayer .don-net-ico,.don-card .don-row.is-tron .don-net-lbl,.don-card .don-row.is-tron .don-net-ico{color:#ffffff}' +
+    '.don-card .don-copy{border-radius:999px;color:#ffffff}' +
+    '.don-card .don-row.is-xlayer .don-copy{background:#52525b;border:1px solid rgba(255,255,255,.16)}' +
+    '.don-card .don-row.is-xlayer .don-copy:hover{background:#71717a}' +
+    '.don-card .don-row.is-tron .don-copy{background:#dc2626;border:1px solid rgba(255,255,255,.22)}' +
+    '.don-card .don-row.is-tron .don-copy:hover{background:#ef4444}' +
+    '.don-card .don-copy.is-done{background:#16a34a!important;color:#ffffff!important;border-color:#22c55e!important}' +
+    '.don-card .don-row.is-xlayer .don-addr{background:#18181b;border:1px solid #52525b;color:#f4f4f5;border-radius:12px}' +
+    '.don-card .don-row.is-tron .don-addr{background:#450a0a;border:1px solid #dc2626;color:#fee2e2;border-radius:12px}' +
+    '.col-side .don-card{margin-top:0}' +
     '.modal-backdrop{background:rgba(0,0,0,.56)}' +
     '.modal-card{border-radius:24px;border-color:var(--border)}' +
     '.modal-head,.modal-foot{background:transparent}' +
@@ -805,18 +825,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.col-side{position:static}' +
     '}' +
     '@media (max-width:899px){' +
-    '.app{display:block}' +
-    '.side{position:fixed;inset:auto 0 0 0;height:auto;z-index:60;flex-direction:row;gap:0;padding:6px 6px calc(6px + env(safe-area-inset-bottom));border-inline-end:0;border-top:1px solid var(--border);background:var(--surface);overflow:visible}' +
-    '.side-brand{display:none}' +
-    '.side-nav{flex-direction:row;width:100%;gap:2px}' +
-    '.nav-inst{margin-top:0}' +
-    '.nav-item{flex:1 1 0;min-width:0;flex-direction:column;gap:2px;padding:4px 2px;font-size:10.5px;text-align:center;border-radius:14px}' +
-    '.nav-label{max-width:100%}' +
-    '.nav-ico{width:46px;height:28px;border-radius:999px}' +
-    '.nav-item.is-active{background:transparent}' +
-    '.hdr .brand{display:flex}' +
-    '.shell{padding:16px 14px calc(92px + env(safe-area-inset-bottom))}' +
-    '.hdr{justify-content:space-between}' +
+    '.topnav-in{flex-direction:column;align-items:stretch;gap:10px;padding:10px 14px}' +
+    '.topnav-nav{width:100%;justify-content:space-between;padding:4px}' +
+    '.nav-item{flex:1 1 auto;justify-content:center;height:36px;padding:0 11px;font-size:12.5px;gap:6px;border-radius:11px}' +
+    '.nav-ico,.nav-ico svg{width:16px;height:16px}' +
+    '.shell{padding:14px 14px 48px}' +
+    '.hdr{justify-content:space-between;margin-bottom:14px}' +
     '.pane-title{font-size:24px;line-height:30px}' +
     '}' +
     '@media (max-width:640px){' +
@@ -829,8 +843,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.inst-card,.don-card{border-radius:20px;padding:16px}' +
     '}' +
     '@media (max-width:420px){' +
-    '.nav-item{font-size:9.5px}' +
-    '.nav-ico{width:40px}' +
+    '.nav-item{padding:0 9px;font-size:11.5px;gap:5px}' +
+    '.nav-ico,.nav-ico svg{width:15px;height:15px}' +
     '}' +
     '@media (prefers-reduced-motion:reduce){' +
     'html{scroll-behavior:auto}' +
@@ -838,9 +852,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.nav-item,.nav-ico{transition:none}' +
     '}' +
     '</style></head><body><div class="app">' +
-    '<aside class="side">' +
-    '<div class="side-brand"><img class="brand-logo" src="/brand-icon.jpg" alt="" width="36" height="36" /><span class="side-name">Lanettirr</span></div>' +
-    '<nav class="side-nav" id="secNav" data-i18n-aria="navMenu" aria-label="' + esc(tr('navMenu')) + '">' +
+    '<div class="topnav">' +
+    '<div class="topnav-in">' +
+    '<div class="topnav-brand"><a class="topnav-home" href="#genel"><img class="brand-logo" src="/brand-icon.jpg" alt="Lanettirr" width="36" height="36" /><span class="side-name">Lanettirr</span></a><span class="topnav-social"><a class="hdr-github" href="https://github.com/0mamiis/lanettirr" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg></a><a class="hdr-discord" href="https://discord.gg/FSAVeeGHe" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg></a></span></div>' +
+    '<nav class="topnav-nav" id="secNav" data-i18n-aria="navMenu" aria-label="' + esc(tr('navMenu')) + '">' +
     '<a class="nav-item is-active" href="#genel" data-pane="genel" aria-current="page"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg></span><span class="nav-label" data-i18n="navGeneral">' + esc(tr('navGeneral')) + '</span></a>' +
     '<a class="nav-item" href="#kaynaklar" data-pane="kaynaklar"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg></span><span class="nav-label" data-i18n="navSources">' + esc(tr('navSources')) + '</span></a>' +
     '<a class="nav-item" href="#siralama" data-pane="siralama"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></span><span class="nav-label" data-i18n="navSort">' + esc(tr('navSort')) + '</span></a>' +
@@ -848,7 +863,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '<a class="nav-item" href="#destek" data-pane="destek"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></span><span class="nav-label" data-i18n="navHelp">' + esc(tr('navHelp')) + '</span></a>' +
     '<a class="nav-item nav-inst" href="#kurulum" data-pane="kurulum"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/></svg></span><span class="nav-label" data-i18n="navInstall">' + esc(tr('navInstall')) + '</span></a>' +
     '</nav>' +
-    '</aside>' +
+    '</div>' +
+    '</div>' +
     '<main class="shell">' +
     '<header class="hdr">' +
       '<div class="brand">' +
@@ -860,6 +876,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '</a>' +
         '</div>' +
       '</div>' +
+      '<h2 class="pane-title" id="activePaneTitle" data-i18n="navGeneral">' + esc(tr('navGeneral')) + '</h2>' +
       '<div class="hdr-right">' +
         '<div class="upd-bar" id="updBar">' +
           '<div class="upd-top">' +
@@ -887,7 +904,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '<div class="layout">' +
       '<div class="col-main">' +
         '<div class="pane is-active" id="pane-genel" data-pane="genel">' +
-          '<h2 class="pane-title" data-i18n="navGeneral">' + esc(tr('navGeneral')) + '</h2>' +
         '<section class="panel" id="sec-langs">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -929,7 +945,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '</section>' +
         '</div>' +
         '<div class="pane" id="pane-kaynaklar" data-pane="kaynaklar">' +
-          '<h2 class="pane-title" data-i18n="navSources">' + esc(tr('navSources')) + '</h2>' +
         '<section class="panel" id="reposPanel">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -946,7 +961,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '</section>' +
         '</div>' +
         '<div class="pane" id="pane-siralama" data-pane="siralama">' +
-          '<h2 class="pane-title" data-i18n="navSort">' + esc(tr('navSort')) + '</h2>' +
         '<section class="panel" id="sec-limits">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -1117,7 +1131,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '</section>' +
         '</div>' +
         '<div class="pane" id="pane-gelismis" data-pane="gelismis">' +
-          '<h2 class="pane-title" data-i18n="navAdvanced">' + esc(tr('navAdvanced')) + '</h2>' +
         '<section class="panel" id="sec-mix">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -1240,7 +1253,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '</section>' +
         '</div>' +
         '<div class="pane" id="pane-destek" data-pane="destek">' +
-          '<h2 class="pane-title" data-i18n="navHelp">' + esc(tr('navHelp')) + '</h2>' +
         '<section class="panel" id="sec-support">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -1289,36 +1301,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</div>' +
           '</div>' +
         '</section>' +
-        '<section class="don-card">' +
-          '<header class="don-banner">' +
-            '<svg class="don-ico" aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M12 21.2C11.7 21.2 11.4 21.1 11.2 20.9C6.1 16.4 2.8 13.4 2.8 9.2C2.8 6.1 5.2 3.8 8.2 3.8C9.9 3.8 11.3 4.6 12 5.9C12.7 4.6 14.1 3.8 15.8 3.8C18.8 3.8 21.2 6.1 21.2 9.2C21.2 13.4 17.9 16.4 12.8 20.9C12.6 21.1 12.3 21.2 12 21.2Z" fill="#ff3b5c" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.4 8.8C6.6 7.4 7.5 6.5 8.8 6.3" stroke="#ffd6de" stroke-width="1.5" stroke-linecap="round"/><path d="M19.6 1.6L20.3 3.4L22.1 4.1L20.3 4.8L19.6 6.6L18.9 4.8L17.1 4.1L18.9 3.4Z" fill="#fde047"/></svg>' +
-            '<h3 class="don-title" data-i18n="secDonate">' + esc(tr('secDonate')) + '</h3>' +
-            '<span class="don-status" id="donStatus"></span>' +
-            '<p class="don-desc" data-i18n="donateDesc">' + esc(tr('donateDesc')) + '</p>' +
-          '</header>' +
-          '<article class="don-row is-xlayer">' +
-            '<span class="don-net-lbl">' +
-              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/></svg>' +
-              '<span>USDT · X Layer</span>' +
-            '</span>' +
-            '<button type="button" class="don-copy" data-don-addr="XKOde2f6fbcdace36d5ceebdf545e992d3036269259">' +
-              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
-              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
-            '</button>' +
-            '<code class="don-addr">XKOde2f6fbcdace36d5ceebdf545e992d3036269259</code>' +
-          '</article>' +
-          '<article class="don-row is-tron">' +
-            '<span class="don-net-lbl">' +
-              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 3.5L17.5 5.8L21.5 9.2L10.8 21.5Z"/><path d="M2.5 3.5L12.2 10.6L17.5 5.8"/><path d="M12.2 10.6L21.5 9.2"/><path d="M12.2 10.6L10.8 21.5"/></svg>' +
-              '<span>USDT · Tron TRC20</span>' +
-            '</span>' +
-            '<button type="button" class="don-copy" data-don-addr="TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA">' +
-              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
-              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
-            '</button>' +
-            '<code class="don-addr">TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA</code>' +
-          '</article>' +
-        '</section>' +
         '</div>' +
       '</div>' +
       '<aside class="col-side">' +
@@ -1357,6 +1339,36 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</a>' +
           '</footer>' +
           '<span class="status" id="status"></span>' +
+        '</section>' +
+        '<section class="don-card">' +
+          '<header class="don-banner">' +
+            '<svg class="don-ico" aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none"><path d="M12 21.2C11.7 21.2 11.4 21.1 11.2 20.9C6.1 16.4 2.8 13.4 2.8 9.2C2.8 6.1 5.2 3.8 8.2 3.8C9.9 3.8 11.3 4.6 12 5.9C12.7 4.6 14.1 3.8 15.8 3.8C18.8 3.8 21.2 6.1 21.2 9.2C21.2 13.4 17.9 16.4 12.8 20.9C12.6 21.1 12.3 21.2 12 21.2Z" fill="#ff3b5c" stroke="#fff" stroke-width="1.3" stroke-linejoin="round"/><path d="M6.4 8.8C6.6 7.4 7.5 6.5 8.8 6.3" stroke="#ffd6de" stroke-width="1.5" stroke-linecap="round"/><path d="M19.6 1.6L20.3 3.4L22.1 4.1L20.3 4.8L19.6 6.6L18.9 4.8L17.1 4.1L18.9 3.4Z" fill="#fde047"/></svg>' +
+            '<h3 class="don-title" data-i18n="secDonate">' + esc(tr('secDonate')) + '</h3>' +
+            '<span class="don-status" id="donStatus"></span>' +
+            '<p class="don-desc" data-i18n="donateDesc">' + esc(tr('donateDesc')) + '</p>' +
+          '</header>' +
+          '<article class="don-row is-xlayer">' +
+            '<span class="don-net-lbl">' +
+              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/></svg>' +
+              '<span>USDT · X Layer</span>' +
+            '</span>' +
+            '<button type="button" class="don-copy" data-don-addr="XKOde2f6fbcdace36d5ceebdf545e992d3036269259">' +
+              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
+              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
+            '</button>' +
+            '<code class="don-addr">XKOde2f6fbcdace36d5ceebdf545e992d3036269259</code>' +
+          '</article>' +
+          '<article class="don-row is-tron">' +
+            '<span class="don-net-lbl">' +
+              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 3.5L17.5 5.8L21.5 9.2L10.8 21.5Z"/><path d="M2.5 3.5L12.2 10.6L17.5 5.8"/><path d="M12.2 10.6L21.5 9.2"/><path d="M12.2 10.6L10.8 21.5"/></svg>' +
+              '<span>USDT · Tron TRC20</span>' +
+            '</span>' +
+            '<button type="button" class="don-copy" data-don-addr="TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA">' +
+              '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
+              '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
+            '</button>' +
+            '<code class="don-addr">TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA</code>' +
+          '</article>' +
         '</section>' +
       '</aside>' +
     '</div>' +
@@ -1930,10 +1942,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    }' +
     '  } else if (installMode === "cs3") {' +
     '    previewHint.textContent = t("previewCs3");' +
-    '    const c = document.createElement("span"); c.className = "p-chip"; c.textContent = "CloudStream 3 (" + dispLangs.map(x => x.toUpperCase()).join("+") + ")"; previewChips.appendChild(c);' +
+    '    const h = document.createElement("span"); h.className = "p-chip is-head"; h.textContent = "CloudStream 3"; previewChips.appendChild(h);' +
+    '    dispLangs.forEach(code => { const c = document.createElement("span"); c.className = "p-chip"; c.textContent = code.toUpperCase(); previewChips.appendChild(c); });' +
     '  } else {' +
     '    previewHint.textContent = t("previewAio");' +
-    '    const c = document.createElement("span"); c.className = "p-chip"; c.textContent = "Stremio (" + dispLangs.map(x => x.toUpperCase()).join("+") + ")"; previewChips.appendChild(c);' +
+    '    const h = document.createElement("span"); h.className = "p-chip is-head"; h.textContent = "Stremio"; previewChips.appendChild(h);' +
+    '    dispLangs.forEach(code => { const c = document.createElement("span"); c.className = "p-chip"; c.textContent = code.toUpperCase(); previewChips.appendChild(c); });' +
     '  }' +
     '}' +
     'function syncOutputUrl(persistLocal) {' +
@@ -2640,6 +2654,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const app = document.querySelector(".app");' +
     'const links = [...document.querySelectorAll("#secNav [data-pane]")];' +
     'const panes = [...document.querySelectorAll(".pane[data-pane]")];' +
+    'const titleEl = document.getElementById("activePaneTitle");' +
+    'const TITLE_KEYS = { genel: "navGeneral", kaynaklar: "navSources", siralama: "navSort", gelismis: "navAdvanced", destek: "navHelp", kurulum: "navInstall" };' +
     'if (!app || !links.length || !panes.length) return;' +
     'const KEY = "lanettirr.pane";' +
     'const mq = window.matchMedia ? window.matchMedia("(min-width: 1240px)") : { matches: false };' +
@@ -2655,6 +2671,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'panes.forEach(p => p.classList.toggle("is-active", p.dataset.pane === mainId));' +
     'const navId = (id === "kurulum" && mq.matches) ? lastMain : id;' +
     'links.forEach(a => { const on = a.dataset.pane === navId; a.classList.toggle("is-active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });' +
+    'if (titleEl) { const tk = TITLE_KEYS[navId] || "navGeneral"; titleEl.setAttribute("data-i18n", tk); titleEl.textContent = t(tk); }' +
     'app.setAttribute("data-pane", id);' +
     'try { localStorage.setItem(KEY, id); } catch {}' +
     'if (userNav) window.scrollTo({ top: 0, behavior: "auto" });' +

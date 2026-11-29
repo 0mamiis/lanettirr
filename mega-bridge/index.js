@@ -1560,10 +1560,10 @@ function sanitizeProviderCode(code) {
   let s = String(code || '');
   if (!s) return s;
   if (s.includes('__FETCH_RETRY_PRELUDE__')) {
-    s = s.replace(/\/\*[\s\S]*?__FETCH_RETRY_PRELUDE__[\s\S]*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped fetch retry prelude */');
+    s = s.replace(/\/\*(?:(?!\*\/)[\s\S])*?__FETCH_RETRY_PRELUDE__(?:(?!\*\/)[\s\S])*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped fetch retry prelude */');
   }
   if (s.includes('__CHAIN_RETRY_POSTLUDE__')) {
-    s = s.replace(/\/\*[\s\S]*?__CHAIN_RETRY_POSTLUDE__[\s\S]*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped chain retry postlude */');
+    s = s.replace(/\/\*(?:(?!\*\/)[\s\S])*?__CHAIN_RETRY_POSTLUDE__(?:(?!\*\/)[\s\S])*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped chain retry postlude */');
   }
   if (s.includes('Date.now')) {
     s = s.replace(/while\s*\(\s*Date\.now\(\)\s*-\s*[A-Za-z_$][\w$]*\s*<\s*[^)]+\)\s*\{\s*\}/g, '{}');
@@ -2477,7 +2477,7 @@ function collectAudioLangCodes(s, fallbackLang) {
 }
 
 function cleanProviderNameText(raw) {
-  let t = String(raw || "").replace(/[\u200B\u200C]/g, "").trim();
+  let t = String(raw || "").replace(/[\u200B-\u200F\u2060\uFE00-\uFE0F\uFEFF]/g, "").replace(/\p{Variation_Selector}/gu, "").replace(/\[\s*\]/g, " ").trim();
   t = t.replace(/\[([^\][\u00b7\u2022,|]+?)\s*[\u00b7\u2022,|][^\]]*\]/g, " $1 ");
   t = t.replace(/\[[^\]]*(?:[\u00b7\u2022,|]|(?:eng|tur|ger|deu|spa|fre|fra|ita|pol|por|rus|ara|hin|jpn|kor|multi|dual|sub|dub|4k|2160p|1080p|720p))[^\]]*\]/gi, " ");
   const segs = t.split(/\s*[\u00b7\u2022]\s*/).map(x => x.trim()).filter(Boolean);
@@ -3798,7 +3798,7 @@ async function probeHlsPlayableForMix(s) {
     return { ok: false, dead: false };
   }
 }
-async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, maxCandidates = 6) {
+async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, maxCandidates = 6, budgetMs = 4500) {
   const ranked = filterLiveStreams(candidates).slice().sort((a, b) => compareVideoForMix(a, b, cfg));
   const seen = new Set();
   const topUnprobed = [];
@@ -3856,7 +3856,7 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
             }
           } catch {}
         }),
-        new Promise(resolve => { timer = setTimeout(resolve, 4500); }),
+        new Promise(resolve => { timer = setTimeout(resolve, Math.max(1500, budgetMs || 4500)); }),
       ]);
     } finally { clearTimeout(timer); }
   }
@@ -3906,8 +3906,8 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   }
   {
     let metricTimer;
-    const maxProbeCount = cfg?._mixFast ? 8 : 28;
-    const metricBudgetMs = cfg?._mixFast ? 2500 : 5500;
+    const maxProbeCount = cfg?._mixFast ? 6 : 28;
+    const metricBudgetMs = cfg?._mixFast ? 2000 : 5500;
     try {
       await Promise.race([
         runPool(toProbe.slice(0, maxProbeCount), IS_TERMUX ? 4 : IS_LOW_MEM ? 6 : 10, async (s) => {
@@ -4009,7 +4009,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     if (cfg && cfg.hubLim > 0 && capped.length >= cfg.hubLim) break;
   }
   const unprobed = capped.filter(s => !Number.isFinite(s._latencyMs) || s._latencyMs <= 0);
-  if (unprobed.length) {
+  if (!cfg?._mixFast && unprobed.length) {
     let updated = false;
     let unprobedTimer;
     try {
@@ -4426,7 +4426,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disab
   const rawTimeoutMs = Math.max(fastMode ? 7000 : 10000, Math.min(90000, (parseInt(timeoutSec, 10) || 45) * 1000));
   const isOnlyTrHub = activeProviders.length === 1 && activeProviders[0].meta?.id === "trhub";
   const trFloorMs = (IS_TERMUX || rawTimeoutMs <= 18000) ? Math.max(rawTimeoutMs, 18000) : Math.max(rawTimeoutMs, 26000);
-  const baseTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 2500, 11000), 13000) : trFloorMs) : rawTimeoutMs;
+  const baseTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 1500, 9000), 10500) : trFloorMs) : rawTimeoutMs;
   console.log(`🔍  ${mediaType} | ${tmdbId} | S${season??'-'}E${episode??'-'} | [${langs.join(",")}] | ${activeProviders.length} providers | to=${Math.round(baseTimeoutMs/1000)}s`);
 
   activeProviders.sort((a, b) => providerPriorityScore(a) - providerPriorityScore(b));
@@ -6660,23 +6660,34 @@ const server = http.createServer(async (req, res) => {
           syncDynamicCs3(orderedLangs, effCfg.disabledRepos, { async: true }).catch(() => {});
         }
         const manyLangs = orderedLangs.length > 6;
-        const mixLangCfg = manyLangs ? { ...effCfg, timeoutSec: Math.min(effCfg.timeoutSec || 15, 9), _mixFast: true } : effCfg;
+        const mixLangTimeout = manyLangs
+          ? Math.min(effCfg.timeoutSec || 15, 7)
+          : Math.min(effCfg.timeoutSec || 15, IS_TERMUX ? 9 : 10);
+        const mixLangCfg = { ...effCfg, timeoutSec: mixLangTimeout, _mixFast: true };
         const mixCollectBudgetMs = manyLangs
-          ? Math.max(14000, Math.min(18000, (effCfg.timeoutSec || 15) * 1000 + 2000))
-          : Math.max(18000, Math.min(28000, (effCfg.timeoutSec || 15) * 1000 + 8000));
+          ? Math.max(11500, Math.min(13000, (effCfg.timeoutSec || 15) * 1000 - 2000))
+          : Math.max(12500, Math.min(15000, (effCfg.timeoutSec || 15) * 1000));
         const mixDeadline = Date.now() + mixCollectBudgetMs;
         const mixAc = new AbortController();
         const hubMap = new Map();
         const primaryQueue = [];
         const variantQueue = [];
         const seenBaseQueue = new Set();
+        if (manyLangs) {
+          for (const pri of ["en", "tr"]) {
+            if (orderedLangs.includes(pri) && !seenBaseQueue.has(pri)) {
+              seenBaseQueue.add(pri);
+              primaryQueue.push(pri);
+            }
+          }
+        }
         for (const lc of orderedLangs) {
           const base = lc.slice(0, 2);
           if (!seenBaseQueue.has(base)) { seenBaseQueue.add(base); primaryQueue.push(lc); }
           else variantQueue.push(lc);
         }
         const prioritizedLangs = [...primaryQueue, ...variantQueue];
-        const rawMixConc = orderedLangs.length > 12 ? 16 : orderedLangs.length > 6 ? 12 : Math.max(1, orderedLangs.length);
+        const rawMixConc = manyLangs ? 6 : Math.max(1, orderedLangs.length);
         const mixConcurrency = IS_TERMUX ? Math.min(2, rawMixConc) : IS_LOW_MEM ? Math.min(4, rawMixConc) : rawMixConc;
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
           if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
@@ -6704,7 +6715,7 @@ const server = http.createServer(async (req, res) => {
           }
         }
         allCands = filterLiveStreams(allCands);
-        allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey);
+        allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey, 6, manyLangs ? 2500 : 3200);
         const compatCands = allCands.filter(v => !v._muxIncompatible);
         if (compatCands.length) allCands = compatCands;
         const maxMixCards = Math.min(3, Math.max(1, Number.isInteger(effCfg.mixLim) ? effCfg.mixLim : 1));
