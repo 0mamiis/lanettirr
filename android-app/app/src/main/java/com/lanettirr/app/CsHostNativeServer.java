@@ -62,7 +62,7 @@ import kotlinx.coroutines.BuildersKt;
  * Loads .cs3 classes.dex directly via InMemoryDexClassLoader without dex2jar or OpenJDK.
  */
 public final class CsHostNativeServer {
-    private static final int PORT = 7200;
+    private final int port;
     private static final long SYNC_MS = 30L * 60_000L;
     private static final long FAILED_KEY_TTL_MS = 86_400_000L;
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -106,9 +106,14 @@ public final class CsHostNativeServer {
     }
 
     public CsHostNativeServer(Context context, File appRootDir) {
+        this(context, appRootDir, 7200);
+    }
+
+    public CsHostNativeServer(Context context, File appRootDir, int port) {
         this.appContext = context.getApplicationContext();
         this.cacheDir = new File(appRootDir, "cs-cache");
         this.reposFile = new File(new File(appRootDir, "cs-host"), "repos.txt");
+        this.port = port;
     }
 
     private static ExecutorService boundedPool(int maxThreads, final String name, final boolean daemon) {
@@ -136,12 +141,12 @@ public final class CsHostNativeServer {
             t.setDaemon(true);
             return t;
         });
-        serverSocket = new ServerSocket(PORT, 32, InetAddress.getByName("127.0.0.1"));
+        serverSocket = new ServerSocket(port, 32, InetAddress.getByName("127.0.0.1"));
         running = true;
         acceptThread = new Thread(this::acceptLoop, "cs-accept");
         acceptThread.setDaemon(true);
         acceptThread.start();
-        log("native ART cs-host listening on 127.0.0.1:" + PORT);
+        log("native ART cs-host listening on 127.0.0.1:" + port);
         workerPool.submit(this::sync);
         scheduler.scheduleWithFixedDelay(() -> {
             if (!running) return;
@@ -344,10 +349,12 @@ public final class CsHostNativeServer {
             Object prov = findProvider(q.containsKey("p") ? q.get("p") : "");
             if (prov == null) { writeReply(out, 404, "{\"error\":\"unknown provider\"}"); return; }
             Entry en = entryOf(prov);
+            final long left = deadlineLeft(q);
+            if (left < 300) { writeReply(out, 200, "{\"error\":\"expired\"}"); return; }
             try {
-                if ("/search".equals(path)) writeReply(out, 200, json(timed(en, 25000, () -> search(prov, q.get("q")))));
-                else if ("/load".equals(path)) writeReply(out, 200, json(timed(en, 30000, () -> load(prov, q.get("url")))));
-                else if ("/links".equals(path)) writeReply(out, 200, json(links(en, prov, q.get("data"))));
+                if ("/search".equals(path)) writeReply(out, 200, json(timed(en, Math.min(25000L, left), left < 25000L, () -> search(prov, q.get("q")))));
+                else if ("/load".equals(path)) writeReply(out, 200, json(timed(en, Math.min(30000L, left), left < 30000L, () -> load(prov, q.get("url")))));
+                else if ("/links".equals(path)) writeReply(out, 200, json(links(en, prov, q.get("data"), Math.min(45000L, left))));
                 else writeReply(out, 404, "{\"error\":\"not found\"}");
             } catch (RuntimeException re) {
                 log("ERR " + path + " " + q.get("p") + ": " + describe(re));
@@ -870,6 +877,11 @@ public final class CsHostNativeServer {
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     private Map<String, Object> links(Entry e, Object prov, String data) throws Exception {
+        return links(e, prov, data, 45000L);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private Map<String, Object> links(Entry e, Object prov, String data, long waitMs) throws Exception {
         List<Object> links = Collections.synchronizedList(new ArrayList<>());
         List<Object> subs = Collections.synchronizedList(new ArrayList<>());
         Method m = null;
@@ -880,7 +892,7 @@ public final class CsHostNativeServer {
         kotlin.jvm.functions.Function1 onSub = s -> { subs.add(s); return kotlin.Unit.INSTANCE; };
         kotlin.jvm.functions.Function1 onLink = l -> { links.add(l); return kotlin.Unit.INSTANCE; };
         Future<Object> f = workerPool.submit(() -> blocking(c -> invoke(mm, prov, data, false, onSub, onLink, c)));
-        try { f.get(45, TimeUnit.SECONDS); }
+        try { f.get(Math.max(1L, Math.min(45000L, waitMs)), TimeUnit.MILLISECONDS); }
         catch (TimeoutException te) { f.cancel(true); }
         catch (ExecutionException ee) {
             if (links.isEmpty()) {
@@ -897,19 +909,37 @@ public final class CsHostNativeServer {
     }
 
     private Object timed(Entry e, long ms, Callable<Object> c) throws Exception {
+        return timed(e, ms, false, c);
+    }
+
+    // cut=true: sure istemcinin son tarihi (dl) yuzunden kisaldi; zaman asimi saglayici hatasi sayilmaz
+    private Object timed(Entry e, long ms, boolean cut, Callable<Object> c) throws Exception {
         Future<Object> f = workerPool.submit(c);
         try {
-            Object r = f.get(ms, TimeUnit.MILLISECONDS);
+            Object r = f.get(Math.max(1L, ms), TimeUnit.MILLISECONDS);
             if (e != null) e.ok.incrementAndGet();
             return r;
         } catch (TimeoutException t) {
             f.cancel(true);
-            if (e != null) e.fail.incrementAndGet();
+            if (e != null && !cut) e.fail.incrementAndGet();
             throw new RuntimeException("timeout");
         } catch (ExecutionException x) {
             if (e != null) e.fail.incrementAndGet();
             Throwable c2 = x.getCause();
             throw new RuntimeException(c2 == null ? x : c2);
+        }
+    }
+
+    // Istemcinin gonderdigi son tarih (epoch ms). Istemci vazgectiyse is kuyrukta beklese bile baslamaz,
+    // calisan is de son tarihte iptal edilir; onceki taramadan kalan isler yeni taramanin slotlarini tutmaz.
+    private static long deadlineLeft(Map<String, String> q) {
+        String raw = q.get("dl");
+        if (raw == null || raw.isEmpty()) return Long.MAX_VALUE;
+        try {
+            long dl = Long.parseLong(raw.trim());
+            return dl > 0 ? dl - System.currentTimeMillis() : Long.MAX_VALUE;
+        } catch (NumberFormatException nfe) {
+            return Long.MAX_VALUE;
         }
     }
 

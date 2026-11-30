@@ -1,6 +1,9 @@
 // BigBullApp (CloudStream .cs3) providers served through the local JVM host (cs-host, port 7200).
 const HOST = process.env.BB_HOST || 'http://127.0.0.1:7200';
 const BB_CONC = Math.max(1, Math.min(12, Number(process.env.BB_CONC) || 10));
+// Kuyruk doluyken, henuz hic kaynak getirmemis saglayicinin bir slotu tutabilecegi en uzun sure.
+// Kaynak getiren CS3 saglayicilari 1-4 sn'de biter; hic yanit vermeyen siteler ise 20+ sn slot tutup kuyrugu durduruyordu.
+const BB_UNPROVEN_CAP_MS = Math.max(2000, Number(process.env.BB_UNPROVEN_CAP_MS || 7000));
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').replace(/[^a-z0-9]+/g, ' ').trim();
 const MOVIE_TYPES = new Set(['Movie', 'AnimeMovie', 'Cartoon', 'AsianDrama', 'Documentary']);
 const SERIES_TYPES = new Set(['TvSeries', 'Anime', 'OVA', 'Cartoon', 'AsianDrama', 'Documentary']);
@@ -17,7 +20,10 @@ function buildSignal(ms, opts) {
 }
 
 async function call(path, ms, opts) {
-  const r = await fetch(HOST + path, { signal: buildSignal(ms, opts) });
+  const signal = buildSignal(ms, opts);
+  // cs-host son tarihi bilsin: istemci vazgecince is kuyrukta beklese bile baslamaz, calisan is de iptal edilir
+  const dl = opts && opts.deadlineAt && path.includes('?') ? '&dl=' + Math.floor(opts.deadlineAt) : '';
+  const r = await fetch(HOST + path + dl, { signal });
   const j = await r.json();
   if (j && j.error) throw new Error(String(j.error).slice(0, 160));
   return j;
@@ -149,7 +155,14 @@ export async function get(ctx) {
   const want = type === 'movie' ? MOVIE_TYPES : SERIES_TYPES;
   const all = await providers((deadlineAt || signal) ? { deadlineAt, signal } : undefined);
   const list = all.filter((p) => p.status !== 0 && (p.tvTypes || []).some((t) => want.has(t)) && (!ctx.only || ctx.only.includes(p.name)));
+  // Kaynak getirenler once: siralama yoksa liste sirasi korunur (sort kararlidir)
+  if (typeof ctx.rank === 'function') {
+    const score = new Map(list.map((p) => [p.name, Number(ctx.rank(p.name)) || 0]));
+    list.sort((a, b) => score.get(b.name) - score.get(a.name));
+  }
+  const isUnproven = typeof ctx.unproven === 'function' ? ctx.unproven : () => false;
   const stats = [];
+  let streamCount = 0;
   let next = 0;
   const worker = async () => {
     while (next < list.length) {
@@ -157,22 +170,35 @@ export async function get(ctx) {
       const p = list[next++];
       const t0 = Date.now();
       let raceTimer = null;
+      let capped = false;
+      const provAc = new AbortController();
+      const provSignal = signal ? AbortSignal.any([signal, provAc.signal]) : provAc.signal;
+      let stat = null;
       try {
-        const remMs = deadlineAt ? Math.min(90000, deadlineAt - Date.now()) : 90000;
+        let remMs = deadlineAt ? Math.min(90000, deadlineAt - Date.now()) : 90000;
+        if (next < list.length && isUnproven(p.name) && remMs > BB_UNPROVEN_CAP_MS) { remMs = BB_UNPROVEN_CAP_MS; capped = true; }
         if (!(remMs > 0)) throw new Error('timeout');
-        const runP = runProvider(p, ctx);
+        const runP = runProvider(p, { ...ctx, signal: provSignal, deadlineAt: Date.now() + remMs });
         runP.catch(() => {});
         const r = await Promise.race([runP, new Promise((_, rej) => { raceTimer = setTimeout(() => rej(new Error('timeout')), remMs); })]);
-        stats.push({ ...r, ms: Date.now() - t0 });
+        stat = { ...r, ms: Date.now() - t0 };
+        streamCount += r.n || 0;
       } catch (e) {
-        stats.push({ provider: p.name, error: String(e.message).slice(0, 100), ms: Date.now() - t0 });
+        const msg = String(e?.message || e);
+        // Taramanin genel suresi bittigi icin kesilen saglayici "bos" sayilmaz (cut).
+        // Slot sinirina takilan ise bos bir kosu sayilir; boylece sonraki taramalarda sona alinir.
+        const cut = /timeout|abort|expired/i.test(msg) && !capped && (!!signal?.aborted || (deadlineAt && deadlineAt - Date.now() < 2000));
+        stat = { provider: p.name, error: msg.slice(0, 100), ms: Date.now() - t0, cut };
       } finally {
         if (raceTimer) clearTimeout(raceTimer);
+        try { provAc.abort(); } catch {}   // yarisi kaybeden istek arka planda slot tutmasin
       }
+      stats.push(stat);
+      if (typeof ctx.onStat === 'function') { try { ctx.onStat(stat); } catch {} }
     }
   };
   await Promise.all(Array.from({ length: Math.min(BB_CONC, Math.max(1, list.length)) }, worker));
-  if (log) log('bigbull:', list.length, 'providers,', ctx.out.length, 'streams');
+  if (log) log('bigbull:', list.length, 'providers,', stats.length, 'tried,', streamCount, 'streams');
   return stats;
 }
 

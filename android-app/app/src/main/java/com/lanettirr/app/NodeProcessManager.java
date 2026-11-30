@@ -14,6 +14,7 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -71,6 +72,18 @@ public final class NodeProcessManager {
     private volatile String lastError = null;
     private volatile Runnable stateCallback = null;
 
+    // Nuvio'nun baglandigi port sabittir. Diger portlar yalnizca cihaz icinde kullanilir; doluysa bos bir porta kaydirilir
+    // (or. Google TV'lerde dahili AirPlay alicisi 7000'i dinler ve eskiden uygulama hic acilmiyordu).
+    public static final int MEGA_PORT = 17410;
+    private static volatile int bbPort = 7200;
+    private static volatile int hubPort = 7100;
+    private static volatile int bridgePort = 7000;
+    private static volatile int egressPort = 7301;
+    public static int getBbPort() { return bbPort; }
+    public static int getHubPort() { return hubPort; }
+    public static int getBridgePort() { return bridgePort; }
+    public static int getEgressPort() { return egressPort; }
+
     public NodeProcessManager(Context context) {
         this.appContext = context.getApplicationContext();
         this.appRootDir = new File(appContext.getFilesDir(), "app");
@@ -95,6 +108,53 @@ public final class NodeProcessManager {
             } catch (IOException ignored) {}
         }
         return -1;
+    }
+
+    // Port bos mu: ne yerel dinleyici var ne de 127.0.0.1 uzerinde bind engelleniyor (0.0.0.0'da dinleyen uygulamalar dahil)
+    private static boolean isPortFree(int port) {
+        try (Socket s = new Socket()) {
+            s.connect(new InetSocketAddress("127.0.0.1", port), 200);
+            return false;
+        } catch (IOException ignored) {}
+        try (ServerSocket ss = new ServerSocket()) {
+            ss.setReuseAddress(true);
+            ss.bind(new InetSocketAddress("127.0.0.1", port));
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static int pickPort(int preferred, Set<Integer> taken) {
+        if (!taken.contains(preferred) && isPortFree(preferred)) return preferred;
+        for (int p = 17420; p < 17500; p++) {
+            if (!taken.contains(p) && isPortFree(p)) return p;
+        }
+        return preferred;
+    }
+
+    // Ic portlari secer; varsayilan port doluysa 17420-17499 araligindan bos olanini kullanir.
+    // Donus: degisen portlarin ozeti (bos ise hepsi varsayilan).
+    public synchronized String resolveInternalPorts() {
+        Set<Integer> taken = new HashSet<>();
+        taken.add(MEGA_PORT);
+        StringBuilder moved = new StringBuilder();
+        int[] defaults = {7200, 7100, 7000, 7301};
+        String[] names = {"cs-host", "trhub", "kraptor-bridge", "egress"};
+        int[] chosen = new int[defaults.length];
+        for (int i = 0; i < defaults.length; i++) {
+            chosen[i] = pickPort(defaults[i], taken);
+            taken.add(chosen[i]);
+            if (chosen[i] != defaults[i]) {
+                if (moved.length() > 0) moved.append(", ");
+                moved.append(names[i]).append(" :").append(defaults[i]).append(" -> :").append(chosen[i]);
+            }
+        }
+        bbPort = chosen[0];
+        hubPort = chosen[1];
+        bridgePort = chosen[2];
+        egressPort = chosen[3];
+        return moved.toString();
     }
 
     private void notifyState() {
@@ -213,20 +273,20 @@ public final class NodeProcessManager {
         final boolean is32 = is32BitDevice();
         if (stopping) return;
         Process pEgress = spawnNodeService("egress", new File(appRootDir, "egress"), "egress.mjs", is32 ? "--max-old-space-size=64" : "--max-old-space-size=96");
-        egressReady = waitTcp(pEgress, 7301, 10000);
-        LogBuffer.add("egress", egressReady ? "Ready on :7301" : "Failed/timed out on :7301");
+        egressReady = waitTcp(pEgress, egressPort, 10000);
+        LogBuffer.add("egress", (egressReady ? "Ready on :" : "Failed/timed out on :") + egressPort);
         notifyState();
 
         if (stopping) return;
         Process pKraptor = spawnNodeService("kraptor-bridge", new File(appRootDir, "kraptor-bridge"), "server.mjs", is32 ? "--max-old-space-size=96" : "--max-old-space-size=128");
-        kraptorReady = waitTcp(pKraptor, 7000, 14000);
-        LogBuffer.add("kraptor-bridge", kraptorReady ? "Ready on :7000" : "Failed/timed out on :7000");
+        kraptorReady = waitTcp(pKraptor, bridgePort, 14000);
+        LogBuffer.add("kraptor-bridge", (kraptorReady ? "Ready on :" : "Failed/timed out on :") + bridgePort);
         notifyState();
 
         if (stopping) return;
         Process pTrhub = spawnNodeService("trhub", new File(appRootDir, "trhub"), "hub.mjs", is32 ? "--max-old-space-size=128" : "--max-old-space-size=192");
-        trhubReady = waitHttp(pTrhub, "http://127.0.0.1:7100/en-repo/manifest.json", 20000) || waitTcp(pTrhub, 7100, 2000);
-        LogBuffer.add("trhub", trhubReady ? "Ready on :7100" : "Failed/timed out on :7100");
+        trhubReady = waitHttp(pTrhub, "http://127.0.0.1:" + hubPort + "/en-repo/manifest.json", 20000) || waitTcp(pTrhub, hubPort, 2000);
+        LogBuffer.add("trhub", (trhubReady ? "Ready on :" : "Failed/timed out on :") + hubPort);
         notifyState();
 
         if (stopping) return;
@@ -319,9 +379,9 @@ public final class NodeProcessManager {
 
     private boolean waitForService(String name) {
         Process proc = processes.get(name);
-        if ("egress".equals(name)) return waitTcp(proc, 7301, 10000);
-        if ("kraptor-bridge".equals(name)) return waitTcp(proc, 7000, 14000);
-        if ("trhub".equals(name)) return waitHttp(proc, "http://127.0.0.1:7100/en-repo/manifest.json", 18000);
+        if ("egress".equals(name)) return waitTcp(proc, egressPort, 10000);
+        if ("kraptor-bridge".equals(name)) return waitTcp(proc, bridgePort, 14000);
+        if ("trhub".equals(name)) return waitHttp(proc, "http://127.0.0.1:" + hubPort + "/en-repo/manifest.json", 18000);
         if ("mega-bridge".equals(name)) return waitHttp(proc, "http://127.0.0.1:17410/health", 20000);
         return false;
     }
@@ -378,17 +438,17 @@ public final class NodeProcessManager {
         env.put("TRHUB_PREFETCH", "0");
         env.put("TRHUB_SPEED_PROBE", "0");
 
-        env.put("BB_PORT", "7200");
-        env.put("BB_HOST", "http://127.0.0.1:7200");
-        env.put("EGRESS_PORT", "7301");
+        env.put("BB_PORT", String.valueOf(bbPort));
+        env.put("BB_HOST", "http://127.0.0.1:" + bbPort);
+        env.put("EGRESS_PORT", String.valueOf(egressPort));
         env.put("EGRESS_HOST", "127.0.0.1");
-        env.put("BRIDGE_PORT", "7000");
+        env.put("BRIDGE_PORT", String.valueOf(bridgePort));
         env.put("BRIDGE_HOST", "127.0.0.1");
-        env.put("BRIDGE_ORIGIN", "http://127.0.0.1:7000");
-        env.put("HUB_PORT", "7100");
+        env.put("BRIDGE_ORIGIN", "http://127.0.0.1:" + bridgePort);
+        env.put("HUB_PORT", String.valueOf(hubPort));
         env.put("HUB_HOST", "127.0.0.1");
-        env.put("HUB_URL", "http://127.0.0.1:7100");
-        env.put("UNIFIED_PORT", "7100");
+        env.put("HUB_URL", "http://127.0.0.1:" + hubPort);
+        env.put("UNIFIED_PORT", String.valueOf(hubPort));
         env.put("PORT", "17410");
         env.put("HOST", "127.0.0.1");
         env.put("NODE_OPTIONS", nodeOpts);

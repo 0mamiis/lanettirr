@@ -179,21 +179,26 @@ public final class LanettirrService extends Service {
         try {
             nodeManager.ensureExtracted(() -> publishState(nodeManager.isExtracting() ? "EXTRACTING" : "STARTING", null));
 
-            int busyPort = nodeManager.findBusyPort(17410, 7200, 7100, 7000, 7301);
+            // Yalnizca Nuvio'nun baglandigi 17410 sabit; dolu ise Lanettirr buyuk ihtimalle baska bir yerde zaten calisiyor.
+            int busyPort = nodeManager.findBusyPort(NodeProcessManager.MEGA_PORT);
             if (busyPort > 0) {
-                String msg = "Port :" + busyPort + " başka bir uygulama (ör. Termux) tarafından kullanılıyor. Termux'ta 'lanettirr-stop' yapıp tekrar Başlat'a basın.";
+                String msg = "Port :" + busyPort + " kullanımda. Lanettirr başka bir yerde zaten çalışıyor olabilir (Termux sürümü ya da eski bir oturum). "
+                    + "Termux kullanıyorsanız 'lanettirr-stop' yazın; kullanmıyorsanız uygulamayı Durdur ile kapatıp tekrar Başlat'a basın, düzelmezse cihazı yeniden başlatın.";
                 LogBuffer.add("service", "PORT_CONFLICT: " + msg);
                 started = false;
                 releaseLocks();
                 publishState("ERROR", msg);
                 return;
             }
+            // Ic portlardan biri baska bir uygulamada ise (or. Google TV'de AirPlay alicisi :7000) bos bir porta gec
+            String moved = nodeManager.resolveInternalPorts();
+            if (!moved.isEmpty()) LogBuffer.add("service", "Dolu port atlandi, yeni portlar: " + moved);
 
             publishState("STARTING", null);
-            csHost = new CsHostNativeServer(this, nodeManager.getAppRootDir());
+            csHost = new CsHostNativeServer(this, nodeManager.getAppRootDir(), NodeProcessManager.getBbPort());
             try {
                 csHost.start();
-                LogBuffer.add("cs-host", "Native ART CS host started on :7200");
+                LogBuffer.add("cs-host", "Native ART CS host started on :" + NodeProcessManager.getBbPort());
             } catch (Throwable e) {
                 LogBuffer.add("cs-host", "WARN: CS host failed: " + e.getMessage());
             }

@@ -555,13 +555,17 @@ public class Host {
   }
   @SuppressWarnings({"rawtypes", "unchecked"})
   static Map<String, Object> links(Entry e, Object prov, String data) throws Exception {
+    return links(e, prov, data, 45000);
+  }
+  @SuppressWarnings({"rawtypes", "unchecked"})
+  static Map<String, Object> links(Entry e, Object prov, String data, long waitMs) throws Exception {
     List<Object> links = Collections.synchronizedList(new ArrayList<>()), subs = Collections.synchronizedList(new ArrayList<>());
     Method m = null; for (Method x : prov.getClass().getMethods()) if (x.getName().equals("loadLinks") && x.getParameterCount() == 5) m = x;
     final Method mm = m;
     kotlin.jvm.functions.Function1 onSub = s -> { subs.add(s); return kotlin.Unit.INSTANCE; };
     kotlin.jvm.functions.Function1 onLink = l -> { links.add(l); return kotlin.Unit.INSTANCE; };
     Future<Object> f = POOL.submit(() -> blocking(c -> invoke(mm, prov, data, false, onSub, onLink, c)));
-    try { f.get(45, TimeUnit.SECONDS); }
+    try { f.get(Math.max(1L, Math.min(45000L, waitMs)), TimeUnit.MILLISECONDS); }
     catch (TimeoutException te) { f.cancel(true); }
     catch (ExecutionException ee) { if (links.isEmpty()) { if (e != null) e.fail.incrementAndGet(); Throwable c2 = ee.getCause(); throw new RuntimeException(c2 == null ? ee : c2); } }
     if (e != null) e.ok.incrementAndGet();
@@ -622,10 +626,22 @@ public class Host {
     try (OutputStream os = ex.getResponseBody()) { os.write(b); }
   }
   static Object timed(Entry e, long ms, Callable<Object> c) throws Exception {
+    return timed(e, ms, false, c);
+  }
+  // cut=true: sure istemcinin son tarihi (dl) yuzunden kisaldi; zaman asimi saglayici hatasi sayilmaz
+  static Object timed(Entry e, long ms, boolean cut, Callable<Object> c) throws Exception {
     Future<Object> f = POOL.submit(c);
-    try { Object r = f.get(ms, TimeUnit.MILLISECONDS); if (e != null) e.ok.incrementAndGet(); return r; }
-    catch (TimeoutException t) { f.cancel(true); if (e != null) e.fail.incrementAndGet(); throw new RuntimeException("timeout"); }
+    try { Object r = f.get(Math.max(1L, ms), TimeUnit.MILLISECONDS); if (e != null) e.ok.incrementAndGet(); return r; }
+    catch (TimeoutException t) { f.cancel(true); if (e != null && !cut) e.fail.incrementAndGet(); throw new RuntimeException("timeout"); }
     catch (ExecutionException x) { if (e != null) e.fail.incrementAndGet(); Throwable c2 = x.getCause(); throw new RuntimeException(c2 == null ? x : c2); }
+  }
+  // Istemcinin gonderdigi son tarih (epoch ms). Istemci vazgectiyse is kuyrukta beklese bile baslamaz,
+  // calisan is de son tarihte iptal edilir; boylece onceki taramadan kalan isler yeni taramanin slotlarini tutmaz.
+  static long deadlineLeft(Map<String, String> q) {
+    String raw = q.get("dl");
+    if (raw == null || raw.isEmpty()) return Long.MAX_VALUE;
+    try { long dl = Long.parseLong(raw.trim()); return dl > 0 ? dl - System.currentTimeMillis() : Long.MAX_VALUE; }
+    catch (NumberFormatException nfe) { return Long.MAX_VALUE; }
   }
 
   static boolean isSafePublicRepoUrl(String raw) {
@@ -721,10 +737,12 @@ public class Host {
       }
       Object prov = findProvider(q.getOrDefault("p", "")); if (prov == null) { reply(ex, 404, "{\"error\":\"unknown provider\"}"); return; }
       Entry en = entryOf(prov);
+      final long left = deadlineLeft(q);
+      if (left < 300) { reply(ex, 200, "{\"error\":\"expired\"}"); return; }
       try {
-        if (path.equals("/search")) reply(ex, 200, json(timed(en, 25000, () -> search(prov, q.get("q")))));
-        else if (path.equals("/load")) reply(ex, 200, json(timed(en, 30000, () -> load(prov, q.get("url")))));
-        else if (path.equals("/links")) reply(ex, 200, json(links(en, prov, q.get("data"))));
+        if (path.equals("/search")) reply(ex, 200, json(timed(en, Math.min(25000L, left), left < 25000L, () -> search(prov, q.get("q")))));
+        else if (path.equals("/load")) reply(ex, 200, json(timed(en, Math.min(30000L, left), left < 30000L, () -> load(prov, q.get("url")))));
+        else if (path.equals("/links")) reply(ex, 200, json(links(en, prov, q.get("data"), Math.min(45000L, left))));
         else reply(ex, 404, "{\"error\":\"not found\"}");
       } catch (RuntimeException re) { log("ERR " + path + " " + q.getOrDefault("p", "") + ": " + describe(re)); reply(ex, 200, "{\"error\":" + json(describe(re)) + "}"); }
     } catch (Throwable t) { reply(ex, 500, "{\"error\":" + json(String.valueOf(t)) + "}"); }

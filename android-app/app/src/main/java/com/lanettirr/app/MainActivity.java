@@ -135,6 +135,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private static final class ServiceRowViews {
         final View dot;
         final TextView badge;
+        TextView port;
         ServiceRowViews(View dot, TextView badge) {
             this.dot = dot;
             this.badge = badge;
@@ -830,7 +831,15 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowLp.bottomMargin = dp(8);
         parent.addView(row, rowLp);
-        return new ServiceRowViews(dot, badge);
+        ServiceRowViews views = new ServiceRowViews(dot, badge);
+        views.port = port;
+        return views;
+    }
+
+    private void setRowPort(ServiceRowViews r, int portNum) {
+        if (r == null || r.port == null) return;
+        String want = " :" + portNum;
+        if (!want.contentEquals(r.port.getText())) r.port.setText(want);
     }
 
     private void setRowBadge(ServiceRowViews r, boolean ready, boolean active) {
@@ -904,6 +913,10 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         setRowBadge(rowKraptor, s.kraptorReady, active);
         setRowBadge(rowTrhub, s.trhubReady, active);
         setRowBadge(rowMega, s.megaReady, active);
+        setRowPort(rowCs, NodeProcessManager.getBbPort());
+        setRowPort(rowEgress, NodeProcessManager.getEgressPort());
+        setRowPort(rowKraptor, NodeProcessManager.getBridgePort());
+        setRowPort(rowTrhub, NodeProcessManager.getHubPort());
 
         if ("EXTRACTING".equals(s.phase)) {
             bootSubtitle.setText("İlk kurulum dosyaları açılıyor (birkaç saniye)...");

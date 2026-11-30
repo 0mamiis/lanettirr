@@ -170,7 +170,15 @@ async function csStreams(type, m, season, episode, st, sink, runOpts = null) {
   if (!only.length) return;
   const tmp = [];
   tmp.push = (...a) => { for (const s of a) sink.push({ provider: providerOf(s), kind: 'cs3', s }); return a.length; };   // gelenler hemen listeye girer
-  await bb.get({ type, titles: [...new Set([m.tr, m.name].filter(Boolean))], year: m.year, season, episode, out: tmp, pxUrl: pxExtra, log, only, deadlineAt: runOpts?.deadlineAt, signal: runOpts?.signal });
+  // Kaynak getiren CS3 saglayicilari once calisir; henuz kaynak getirmemis olanlar kuyruk doluyken kisa sureyle sinirlanir.
+  const csKey = (n) => 'cs3:' + n;
+  await bb.get({
+    type, titles: [...new Set([m.tr, m.name].filter(Boolean))], year: m.year, season, episode, out: tmp, pxUrl: pxExtra, log, only,
+    deadlineAt: runOpts?.deadlineAt, signal: runOpts?.signal,
+    rank: (n) => provScore(csKey(n)),
+    unproven: (n) => provUnproven(csKey(n)),
+    onStat: (s) => { if (s && s.provider && !s.cut) provHit(csKey(s.provider), s.n || 0, s.ms || 0); },
+  });
 }
 const providerOf = (s) => { const parts = String(s.name || '').split(' · '); return parts[parts.length - 1]; };
 
@@ -189,6 +197,10 @@ const provSkip = (n) => { const x = provStat.get(n); if (!x) return false; if (x
 const provScore = (n) => { const x = provStat.get(n) || {}; return (x.hits || 0) / Math.max(1, x.runs || 0) * 100 - Math.min(30, (x.ms || 0) / 1000); };
 const provHit = (n, cnt, ms) => { const x = provStat.get(n) || { fail: 0, until: 0 }; x.runs = Math.min(50, (x.runs || 0) + 1); if (cnt > 0) x.hits = Math.min(50, (x.hits || 0) + 1); else x.last0 = Date.now(); x.ms = Math.round(((x.ms || ms) * 3 + ms) / 4); provStat.set(n, x); provSave(); };
 const provMark = (n, ok) => { const x = provStat.get(n) || { fail: 0, until: 0 }; if (ok) { x.fail = 0; x.until = 0; } else if (++x.fail >= 3 && !x.hits) { x.until = Date.now() + 2 * 3600e3; log('saglayici 2 saat atlaniyor', n); } provStat.set(n, x); provSave(); };
+// Henuz hic kaynak getirmemis saglayici. Kuyruk doluyken bunlarin yanit vermeyen sitelerde 20 sn slot tutmasi
+// sirada bekleyen saglayicilarin hic baslamamasina yol aciyordu; kaynak getirenler (hits>0) sinirlanmaz.
+const provUnproven = (n) => { const x = provStat.get(n); return !(x && x.hits); };
+const UNPROVEN_CAP_MS = Math.max(2000, Number(process.env.UNPROVEN_CAP_MS || 8000));
 async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, runOpts = null) {
   const signal = runOpts?.signal;
   const deadlineAt = runOpts?.deadlineAt;
@@ -199,19 +211,23 @@ async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, ru
   const args = type === 'series' ? { tmdbId: String(m.tmdbId), mediaType: 'tv', season, episode } : { tmdbId: String(m.tmdbId), mediaType: 'movie' };
   list.sort((a, b) => provScore(b.name) - provScore(a.name));   // kaynak getirenler once calisir
   const baseTo = Number(process.env.SCRAPER_TIMEOUT || 20000);
+  let ranN = 0, skippedN = 0;
   await Promise.all(list.map(async (sc) => {
     if (signal?.aborted) { if (onDone) onDone(sc.name); return; }
-    const t0 = Date.now(); let cnt = 0; let truncated = false;
+    let t0 = Date.now(); let cnt = 0; let truncated = false;
     try {
       let skipped = false;
       const out = await limitRun(async () => {
         const remMs = deadlineAt ? (deadlineAt - Date.now()) : baseTo;
-        if (signal?.aborted || remMs < 1200) { skipped = true; return null; }
+        if (signal?.aborted || remMs < 1200) { skipped = true; skippedN++; return null; }
         const code = cachedText(sc.codeUrl);
         const remAfter = deadlineAt ? (deadlineAt - Date.now()) : baseTo;
-        if (signal?.aborted || remAfter < 1200) { skipped = true; return null; }
-        const effTo = Math.min(baseTo, remAfter);
+        if (signal?.aborted || remAfter < 1200) { skipped = true; skippedN++; return null; }
+        let effTo = Math.min(baseTo, remAfter);
         truncated = Boolean(deadlineAt && effTo < baseTo);
+        if (nuQ.length > 0 && provUnproven(sc.name) && effTo > UNPROVEN_CAP_MS) { effTo = UNPROVEN_CAP_MS; truncated = true; }
+        t0 = Date.now();   // sure olcumu kuyrukta bekleme suresini icermesin
+        ranN++;
         return runScraper({ code, filename: sc.filename, scraperId: sc.id, args, timeoutMs: effTo, signal });
       });
       if (skipped || !out || signal?.aborted) return;
@@ -231,6 +247,7 @@ async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, ru
     }
     finally { if (onDone) onDone(sc.name); }
   }));
+  if (!signal?.aborted) log('nuvio:', list.length, 'scrapers,', ranN, 'ran,', skippedN, 'skipped (deadline)');
 }
 
 // ---------- aggregation ----------
@@ -436,14 +453,16 @@ async function collect(type, id, st, kinds = 'all', maxWait = LIST_WAIT, hardWai
   const pending = slots.filter((s) => !s.cached && s.run);
   if (pending.length) {
     const t0 = Date.now();
-    const MIN_SRC = Number(process.env.MIN_SRC || 10);
-    const allWereInflight = pending.every((s) => s.wasInflight);
+    // Cagiran sert sure verdiyse (kopru her zaman verir) o kadar beklenir; vermediyse eskisi gibi LIST_WAIT kadar.
+    // Tarama her iki durumda da arka planda kendi suresiyle tamamlanip onbellege yazilir.
+    const waitLimit = Number.isFinite(Number(hardWait)) && Number(hardWait) > 0 ? hard : soft;
+    // Tum saglayicilar bitene ya da sert sure dolana kadar bekle. Eskiden "yumusak sure + 10 kaynak" ya da
+    // "devam eden taramaya katildim + 3 sn" kosulunda erken donuluyordu; tarama arka planda surse de
+    // ilk yanit (ve kopru onbellegi) yarim listeyle kaliyordu. Yalnizca on-yukleme (maxWait<=3000) erken doner.
     while (pending.some((s) => !s.run.fin)) {
       const el = Date.now() - t0;
-      const totalCount = slots.reduce((n, s) => n + (s.cached ? s.cached.length : s.run.sink.length), 0);
-      if (el >= hard) break;
-      if (allWereInflight && el >= Math.min(soft, 3000) && totalCount > 0) break;
-      if (el >= soft && (totalCount >= MIN_SRC || soft <= 3000)) break;
+      if (el >= waitLimit) break;
+      if (soft <= 3000 && el >= soft) break;
       await new Promise((r) => setTimeout(r, 250));
     }
   }

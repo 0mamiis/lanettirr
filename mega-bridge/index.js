@@ -65,8 +65,12 @@ const MAX_SCRAPER_HTTP_CONC = Math.max(2, Math.min(96, parseInt(process.env.MEGA
 const MAX_PROV_CONC = Math.max(2, Math.min(64, parseInt(process.env.MEGA_PROV_CONC || String(DEFAULT_PROV_CONC), 10) || DEFAULT_PROV_CONC));
 const ENABLE_SUPERSEDE = process.env.MEGA_SUPERSEDE === '0' ? false : (process.env.MEGA_SUPERSEDE === '1' || IS_LOW_MEM);
 const DEFAULT_TIMEOUT_SEC = 25;
-const NUVIO_HARD_CEILING_MS = 42000;
-const NUVIO_MAX_SCRAPE_SEC = 26;
+// Nuvio istemcisi ~60 sn bekler (47.5 sn'lik yanit gorundu, 63 sn'lik dustu). Uctan uca 50 sn tavan ~10 sn pay birakir;
+// tarama payi 34 sn, kalan sure zenginlestirme/probe icindir. Ayarlanan sure bunun altindaysa aynen kullanilir.
+const NUVIO_HARD_CEILING_MS = 50000;
+const NUVIO_MAX_SCRAPE_SEC = 34;
+// Kuyruk doluyken, gecmiste hic kaynak getirmemis bir saglayicinin bir slotu tutabilecegi en uzun sure
+const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || "7000", 10) || 7000);
 let activeScraperHttp = 0;
 const scraperHttpQueue = [];
 
@@ -1944,8 +1948,6 @@ function buildTrHubProvider() {
         const startAt = Date.now();
         const signal = reqOpts?.signal || null;
         const trTimeout = Number.isFinite(reqOpts?.timeoutMs) && reqOpts.timeoutMs > 0 ? Math.max(10000, reqOpts.timeoutMs) : 34000;
-        const rawMs = Number.isFinite(reqOpts?.rawTimeoutMs) && reqOpts.rawTimeoutMs > 0 ? reqOpts.rawTimeoutMs : trTimeout;
-        const isOnlyTr = !!reqOpts?.isOnlyTrHub;
         const kind = mediaType === 'tv' || mediaType === 'series' ? 'tv' : 'movie';
         let imdb = /^tt\d+$/i.test(String(tmdbId || ''))
           ? String(tmdbId)
@@ -1966,13 +1968,10 @@ function buildTrHubProvider() {
         const remMs = Math.max(4000, trTimeout - (Date.now() - startAt));
         const reqTimeout = Math.max(5000, remMs - 500);
         const maxWaitCap = Math.max(4000, remMs - 2200);
-        const rawSoft = isOnlyTr
-          ? Math.max(4000, Math.min(rawMs, maxWaitCap, trTimeout <= 18500 ? 10500 : 13000))
-          : Math.max(4000, Math.min(maxWaitCap, 10500));
-        const hardWait = trTimeout <= 18500
-          ? Math.max(rawSoft, Math.min(reqTimeout - 1200, maxWaitCap, 14500, rawSoft + 3500))
-          : Math.max(rawSoft, Math.min(reqTimeout - 1500, maxWaitCap, 21000, rawSoft + 8000));
-        const softWait = Math.min(rawSoft, hardWait);
+        // TR Hub tum CS3 + Nuvio saglayicilarini taramak icin ayarlanan surenin tamamini kullanir.
+        // Eskiden 10.5-13 sn'lik "yumusak" sure ve 21 sn tavan vardi; 25 sn ayarda bile tarama yarida kesiliyordu.
+        const hardWait = Math.max(4000, Math.min(reqTimeout - 1500, maxWaitCap));
+        const softWait = hardWait;
         const txt = await httpGet(`${HUB_URL}/g/tr/stream/${stType}/${encodeURIComponent(stId)}.json?wait=${Math.round(softWait)}&hard=${Math.round(hardWait)}`, {}, reqTimeout, 0, { signal });
         const j = safeJson(txt);
         return ((j && j.streams) || []).map((s) => {
@@ -2362,7 +2361,11 @@ function cs3PickEpisode(episodes, season, episode) {
 async function csHostCallJson(pathWithQuery, timeoutMs, extSignal) {
   const sig = combineSignals(timeoutMs, extSignal);
   try {
-    const r = await fetch(CS_HOST_URL + pathWithQuery, { signal: sig.signal });
+    // cs-host son tarihi bilsin: tarama bittikten sonra kuyrukta kalan isler baslamaz
+    const store = scrapeCtx.getStore();
+    const dlAt = Math.min(Date.now() + timeoutMs, Number.isFinite(store?.deadlineAt) ? store.deadlineAt : Infinity);
+    const dl = pathWithQuery.includes("?") ? "&dl=" + Math.floor(dlAt) : "";
+    const r = await fetch(CS_HOST_URL + pathWithQuery + dl, { signal: sig.signal });
     const j = await r.json();
     if (j && j.error) throw new Error(String(j.error).slice(0, 140));
     return j;
@@ -4352,25 +4355,65 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     return isQualAllowed(r, cfg);
   });
   sortStreamsForCfg(verified, cfg, hubCtx?.slug);
-  const counts = Object.create(null);
-  const capped = [];
-  for (const s of verified) {
-    if (cfg && cfg.dubOnly && !cfg._mixFast) {
-      const targetLang = hubCtx?.slug || s._hubLang || "";
-      if (targetLang) {
-        if (!hasHubLangDub(s, targetLang)) continue;
-      } else if (Array.isArray(cfg.langs) && cfg.langs.length) {
-        if (!cfg.langs.some(lc => hasHubLangDub(s, lc))) continue;
+  const capFrom = (src) => {
+    const counts = Object.create(null);
+    const outList = [];
+    for (const s of src) {
+      if (s._isDead) continue;
+      if (cfg && cfg.dubOnly && !cfg._mixFast) {
+        const targetLang = hubCtx?.slug || s._hubLang || "";
+        if (targetLang) {
+          if (!hasHubLangDub(s, targetLang)) continue;
+        } else if (Array.isArray(cfg.langs) && cfg.langs.length) {
+          if (!cfg.langs.some(lc => hasHubLangDub(s, lc))) continue;
+        }
       }
+      const res = s._realRes || detectResolution(s.name) || detectResolution(s.title);
+      if (!isQualAllowed(res, cfg)) continue;
+      const bucket = qualBucket(res);
+      const lim = limitForBucket(bucket, cfg);
+      const cur = counts[bucket] || 0;
+      if (lim > 0 && cur >= lim) continue;
+      counts[bucket] = cur + 1;
+      outList.push(s);
+      if (cfg && cfg.hubLim > 0 && outList.length >= cfg.hubLim) break;
     }
-    const res = s._realRes || detectResolution(s.name) || detectResolution(s.title);
-    const bucket = qualBucket(res);
-    const lim = limitForBucket(bucket, cfg);
-    const cur = counts[bucket] || 0;
-    if (lim > 0 && cur >= lim) continue;
-    counts[bucket] = cur + 1;
-    capped.push(s);
-    if (cfg && cfg.hubLim > 0 && capped.length >= cfg.hubLim) break;
+    return outList;
+  };
+  const capped = capFrom(verified);
+  // Ekrana cikacak 1440p ve ustu kartlar olculmediyse ffprobe ile dogrula. Saglayici etiketi yanlis olabiliyor
+  // (or. HDHub 1080p dosyaya "2160p" yaziyor); ffprobe her kovada yalnizca ilk birkac adayi oldugu icin
+  // olculmeyen bir kaynak 2160p kartini kapabiliyordu. Sonuc URL bazinda onbellekte, tekrar istekte hizli doner.
+  if (!cfg?._mixFast) {
+    const hardEnd = Number.isFinite(hubCtx?.deadlineAt) ? hubCtx.deadlineAt : (Date.now() + 3500);
+    for (let round = 0; round < 2; round++) {
+      const claimHigh = capped.filter(s => !s._realRes && !s._isDead && ["4320p", "2160p", "1440p"].includes(detectResolution(s.name) || detectResolution(s.title)));
+      const budgetMs = Math.min(3500, hardEnd - Date.now());
+      if (!claimHigh.length || budgetMs < 1200) break;
+      let changed = false;
+      let hiTimer;
+      try {
+        await Promise.race([
+          runPool(claimHigh, Math.max(2, MAX_FFPROBE_CONCURRENCY), async (s) => {
+            try {
+              const claimed = detectResolution(s.name) || detectResolution(s.title);
+              const info = await probeStreamVideoInfo(s);
+              if (info.res) { applyVerifiedResolution(s, info.res); if (info.res !== claimed) changed = true; }
+              if (info.kbps && info.kbps > 0) s._kbps = info.kbps;
+              if (info.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, info.mediaMeta);
+              if (Array.isArray(info.audioLangs) && info.audioLangs.length) s._audioLangs = info.audioLangs;
+              if (Array.isArray(info.subLangs) && info.subLangs.length) s._subLangs = info.subLangs;
+            } catch {}
+          }),
+          new Promise(r => { hiTimer = setTimeout(r, budgetMs); }),
+        ]);
+      } finally { clearTimeout(hiTimer); }
+      if (!changed) break;
+      sortStreamsForCfg(verified, cfg, hubCtx?.slug);
+      const re = capFrom(verified);
+      capped.length = 0;
+      capped.push(...re);
+    }
   }
   const unprobed = capped.filter(s => !Number.isFinite(s._latencyMs) || s._latencyMs <= 0);
   const remForUnprobed = enrichDeadlineAt - Date.now();
@@ -4860,6 +4903,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   };
 
   let results;
+  let startedN = 0;
   try {
     results = await new Promise((resolveAll) => {
       const out = new Array(activeProviders.length).fill(null).map(() => ({ status: 'rejected', reason: new Error('timeout') }));
@@ -4913,11 +4957,32 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
           const cbId = String(p.meta?.id || p.meta?.name || '').toLowerCase();
           const provId = (p.meta?.id === 'trhub' && /^tt\d+$/i.test(String(tmdbId || ''))) ? tmdbId : effectiveTmdbId;
           const t0 = Date.now();
+          // Hic kaynak getirmemis saglayici, kuyrukta bekleyen varken slotu en fazla EMPTY_PROV_CAP_MS tutar
+          const perf = providerPerf.get(cbId);
+          const knownEmpty = cbId !== 'trhub' && !!(perf && perf.runs >= 2 && !perf.hits);
+          let provAc = null, capTimer = null;
+          let provSignal = ac.signal, provDeadlineAt = scrapeDeadlineAt;
+          if (knownEmpty && nextIdx < activeProviders.length && scrapeDeadlineAt - Date.now() > EMPTY_PROV_CAP_MS) {
+            provAc = new AbortController();
+            provSignal = AbortSignal.any([ac.signal, provAc.signal]);
+            provDeadlineAt = Date.now() + EMPTY_PROV_CAP_MS;
+          }
+          startedN++;
           try {
-            const val = await scrapeCtx.run(
-              { signal: ac.signal, deadlineAt: scrapeDeadlineAt },
-              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: ac.signal })
+            const callP = scrapeCtx.run(
+              { signal: provSignal, deadlineAt: provDeadlineAt },
+              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: provSignal })
             );
+            let val;
+            if (provAc) {
+              Promise.resolve(callP).catch(() => {});
+              val = await Promise.race([
+                callP,
+                new Promise((_, rej) => { capTimer = setTimeout(() => { const e = new Error('aborted: empty_cap'); try { provAc.abort(e); } catch {} rej(e); }, EMPTY_PROV_CAP_MS); }),
+              ]);
+            } else {
+              val = await callP;
+            }
             const arr = Array.isArray(val) ? val : [];
             if (!ac.signal.aborted) {
               recordProviderSuccess(cbId);
@@ -4930,6 +4995,8 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
               recordProviderPerf(cbId, 0, Date.now() - t0);
             }
             if (!settled) out[idx] = { status: 'rejected', reason: err };
+          } finally {
+            if (capTimer) clearTimeout(capTimer);
           }
         }
       };
@@ -5040,10 +5107,25 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
       }
       const cleanName = cleanDisplayLabel(rawName, resolution, langTag);
       const displayTitle = cleanDisplayLabel(rawTitle || rawName, resolution, langTag);
+      // Saglayici adinda kalan ve tespit edilen cozunurlukle celisen etiketleri temizle (or. URL 1080p iken "2160p HDHUB").
+      // Aksi halde sonraki asamalar adi yeniden okuyup en yuksek etiketi (2160p) secerek karti yanlis kovaya koyuyordu.
+      const stripConflictingRes = (txt) => {
+        if (!resolution) return txt;
+        return String(txt || "")
+          .replace(/\b(?:4320p|2160p|1440p|1080p|720p|576p|480p|360p|240p|8k|4k|uhd|ultra\s*hd|2k|qhd)\b|\b(?:7680|3840|2560|1920|1280|854|640|426)[x\u00d7](?:4320|2160|1440|1080|720|480|360|240)\b/gi,
+            (m) => (detectResolution(m) === resolution ? m : " "))
+          .replace(/\(\s*\)|\[\s*\]/g, " ")
+          .replace(/(?:\s*[\u00b7\u2022|]\s*){2,}/g, " \u00b7 ")
+          .replace(/^\s*[\u00b7\u2022|\-]\s*|\s*[\u00b7\u2022|\-]\s*$/g, "")
+          .replace(/\s{2,}/g, " ")
+          .trim();
+      };
+      const cleanNameFixed = stripConflictingRes(cleanName) || cleanName;
+      const displayTitleFixed = stripConflictingRes(displayTitle) || displayTitle;
       const stream = {
-        name  : resolution ? `${resolution} · ${langTag}${cleanName}` : `${langTag}${cleanName}`,
-        title : `${langTag}${displayTitle}`,
-        description: `${langTag}${resolution ? resolution + ' · ' : ''}${displayTitle}`,
+        name  : resolution ? `${resolution} · ${langTag}${cleanNameFixed}` : `${langTag}${cleanNameFixed}`,
+        title : `${langTag}${displayTitleFixed}`,
+        description: `${langTag}${resolution ? resolution + ' · ' : ''}${displayTitleFixed}`,
         url   : s.url,
       };
       if (s.headers && Object.keys(s.headers).length) {
@@ -5057,7 +5139,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   }
 
   // Stage-2 probing (probeOneStreamMetric / probeAll) resolves HLS resolution in a single fetch.
-  console.log(`  → ${streams.length} stream(s)\n`);
+  console.log(`  → ${streams.length} stream(s) | providers started ${startedN}/${activeProviders.length}\n`);
   const rankResolution = (name) => {
     const r = detectResolution(name);
     return RES_RANK[r] ?? 9;
