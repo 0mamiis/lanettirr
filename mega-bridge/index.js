@@ -3784,7 +3784,7 @@ function probeStreamVideoInfo(s) {
     const rawHeaders = s?.behaviorHints?.proxyHeaders?.request || {};
     const hasUa = Object.keys(rawHeaders).some(k => k.toLowerCase() === "user-agent");
     const headers = hasUa ? { ...rawHeaders } : { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", ...rawHeaders };
-    const isHls = isLikelyHlsUrl(u);
+    const isHls = !!s?._needsProxy || isLikelyHlsUrl(u);
     const needsLocalHttp = process.env.FFMPEG_HTTP_PROXY === "1" && /^https:\/\//i.test(u);
     const target = (isHls || needsLocalHttp) ? proxyUrl("http://127.0.0.1:" + PORT, u, headers, isHls ? "s.m3u8" : "s.mp4") : u;
     const args = ["-v", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-rw_timeout", "4500000", ...(isHls ? ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"] : []), "-analyzeduration", "2500000", "-probesize", "2500000"];
@@ -3872,48 +3872,52 @@ async function probeOneStreamMetric(s, isTv) {
     let muxIncompatible = false;
     const isHls = isLikelyHlsUrl(u);
     const t0 = Date.now();
+    const parseHlsPlaylist = async (rawTxt, baseUrl) => {
+      const txt = String(rawTxt || "").replace(/^\uFEFF/, "");
+      if (!/^#EXTM3U/i.test(txt.trim())) {
+        isDead = true;
+        latencyMs = null;
+        kbps = null;
+        return;
+      }
+      res = masterPlaylistRes(txt);
+      audioLangs = masterPlaylistAudioLangs(txt);
+      subLangs = masterPlaylistSubLangs(txt);
+      mediaMeta = parseHlsMediaMeta(txt, baseUrl);
+      if (/#EXT-X-MAP:/i.test(txt) && /#EXT-X-BYTERANGE:/i.test(txt)) muxIncompatible = true;
+      needsProxy = true;
+      const bw = declaredBitrate(txt);
+      if (bw) kbps = Math.round(bw / 1000);
+      else if (!kbps) {
+        const segs = segmentsOf(txt, 1);
+        if (segs.length) {
+          const segUrl = new URL(segs[0].url, baseUrl).href;
+          try {
+            const n = await headSize(segUrl, headers, 1500);
+            if (n && segs[0].dur > 0) kbps = Math.round((n * 8 / 1000) / segs[0].dur);
+          } catch {}
+        }
+      }
+    };
     try {
       if (isHls) {
         const { res: r, finalUrl: probedFinalUrl } = await safeFetch(u, { headers, signal: AbortSignal.timeout(3200) });
         if (r.ok) {
           latencyMs = Math.max(1, Date.now() - t0);
           const baseUrl = probedFinalUrl || u;
-          const txt = (await r.text()).replace(/^\uFEFF/, "");
-          if (!/^#EXTM3U/i.test(txt.trim())) {
-            isDead = true;
-            latencyMs = null;
-            kbps = null;
-          } else {
-            res = masterPlaylistRes(txt);
-            audioLangs = masterPlaylistAudioLangs(txt);
-            subLangs = masterPlaylistSubLangs(txt);
-            mediaMeta = parseHlsMediaMeta(txt, baseUrl);
-            if (/#EXT-X-MAP:/i.test(txt) && /#EXT-X-BYTERANGE:/i.test(txt)) muxIncompatible = true;
-            needsProxy = true;
-            const bw = declaredBitrate(txt);
-            if (bw) kbps = Math.round(bw / 1000);
-            else if (!kbps) {
-              const segs = segmentsOf(txt, 1);
-              if (segs.length) {
-                const segUrl = new URL(segs[0].url, baseUrl).href;
-                try {
-                  const n = await headSize(segUrl, headers, 1500);
-                  if (n && segs[0].dur > 0) kbps = Math.round((n * 8 / 1000) / segs[0].dur);
-                } catch {}
-              }
-            }
-          }
+          const txt = (await readResponseBuf(r, 2 * 1024 * 1024)).toString("utf8");
+          await parseHlsPlaylist(txt, baseUrl);
         } else {
           if (r.status === 404 || r.status === 410 || r.status === 451) isDead = true;
           try { await r.body?.cancel(); } catch {}
         }
       } else {
-        let { res: r } = await safeFetch(u, { headers: { ...headers, Range: "bytes=0-511" }, signal: AbortSignal.timeout(3200) });
+        let { res: r, finalUrl: probedFinalUrl } = await safeFetch(u, { headers: { ...headers, Range: "bytes=0-511" }, signal: AbortSignal.timeout(3200) });
         let ok = r.ok || r.status === 206;
         if (!ok && (r.status === 400 || r.status === 403 || r.status === 405 || r.status === 416 || r.status === 501)) {
           try { await r.body?.cancel(); } catch {}
           const t1 = Date.now();
-          ({ res: r } = await safeFetch(u, { headers, signal: AbortSignal.timeout(3200) }));
+          ({ res: r, finalUrl: probedFinalUrl } = await safeFetch(u, { headers, signal: AbortSignal.timeout(3200) }));
           ok = r.ok || r.status === 206;
           if (ok) latencyMs = Math.max(1, Date.now() - t1);
         }
@@ -3925,11 +3929,30 @@ async function probeOneStreamMetric(s, isTv) {
         if (ok && latencyMs === null) latencyMs = Math.max(1, Date.now() - t0);
         const ct = ok ? String(r.headers.get("content-type") || "").toLowerCase() : "";
         let headBuf = null;
+        let fullHlsTxt = null;
         if (ok && r.body) {
           try {
             const rd = r.body.getReader();
             const ch = await rd.read();
-            if (ch && ch.value && ch.value.length) headBuf = Buffer.from(ch.value.subarray(0, 512));
+            if (ch && ch.value && ch.value.length) {
+              headBuf = Buffer.from(ch.value.subarray(0, 512));
+              const peekStr = headBuf.toString("utf8").replace(/^\uFEFF/, "").trimStart();
+              if (r.status !== 206 && (peekStr.startsWith("#EXTM3U") || /mpegurl/i.test(ct))) {
+                const maxHlsBytes = 2 * 1024 * 1024;
+                const chunks = [Buffer.from(ch.value.subarray(0, Math.min(ch.value.byteLength, maxHlsBytes)))];
+                let total = chunks[0].byteLength;
+                while (!ch.done && total < maxHlsBytes) {
+                  const nxt = await rd.read();
+                  if (nxt.done) break;
+                  if (nxt.value && nxt.value.length) {
+                    const take = Math.min(nxt.value.byteLength, maxHlsBytes - total);
+                    chunks.push(Buffer.from(nxt.value.subarray(0, take)));
+                    total += take;
+                  }
+                }
+                fullHlsTxt = Buffer.concat(chunks, total).toString("utf8");
+              }
+            }
             try { await rd.cancel(); } catch {}
           } catch {}
         }
@@ -3942,16 +3965,36 @@ async function probeOneStreamMetric(s, isTv) {
           kbps = null;
         } else if (ok && (headStr.startsWith("#EXTM3U") || /mpegurl/i.test(ct))) {
           needsProxy = true;
-        }
-        let n = ok ? sizeFromHeaders(r) : null;
-        const ctCont = ok ? containerFromUrlOrType(r.url || u, r.headers.get("content-type")) : null;
-        if (ctCont) mediaMeta = { container: ctCont };
-        if (ok && !n) {
-          try { n = await headSize(r.url || u, headers, 1500); } catch {}
-        }
-        if (ok && !kbps && n && n > 5000000) {
-          const k = Math.round((n * 8 / 1000) / (isTv ? 2700 : 6600));
-          if (k >= 150 && k <= 120000) kbps = k;
+          const baseUrl = probedFinalUrl || r.url || u;
+          if (!fullHlsTxt) {
+            const cr = String(r.headers.get("content-range") || "");
+            const crm = /bytes\s+0-(\d+)\/(\d+)/i.exec(cr);
+            if (crm && parseInt(crm[1], 10) + 1 >= parseInt(crm[2], 10) && headStr.startsWith("#EXTM3U")) {
+              fullHlsTxt = headStr;
+            } else {
+              try {
+                const { res: rFull, finalUrl: uFull } = await safeFetch(baseUrl, { headers, signal: AbortSignal.timeout(2600) });
+                if (rFull.ok) {
+                  const txtFull = (await readResponseBuf(rFull, 2 * 1024 * 1024)).toString("utf8");
+                  await parseHlsPlaylist(txtFull, uFull || baseUrl);
+                } else {
+                  try { await rFull.body?.cancel(); } catch {}
+                }
+              } catch {}
+            }
+          }
+          if (fullHlsTxt) await parseHlsPlaylist(fullHlsTxt, baseUrl);
+        } else if (ok) {
+          let n = sizeFromHeaders(r);
+          const ctCont = containerFromUrlOrType(r.url || u, r.headers.get("content-type"));
+          if (ctCont) mediaMeta = { container: ctCont };
+          if (!n) {
+            try { n = await headSize(r.url || u, headers, 1500); } catch {}
+          }
+          if (!kbps && n && n > 5000000) {
+            const k = Math.round((n * 8 / 1000) / (isTv ? 2700 : 6600));
+            if (k >= 150 && k <= 120000) kbps = k;
+          }
         }
       }
     } catch {}
@@ -4038,6 +4081,20 @@ async function probeHlsPlayableForMix(s) {
     if (!/^#EXTM3U/i.test(txt.trim())) return { ok: false, dead: true };
     const mRes = masterPlaylistRes(txt);
     if (mRes) applyVerifiedResolution(s, mRes);
+    if (!s._kbps) {
+      const bw = declaredBitrate(txt);
+      if (bw) s._kbps = Math.round(bw / 1000);
+    }
+    const hMeta = parseHlsMediaMeta(txt, baseUrl);
+    if (hMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, hMeta);
+    if (!s._audioLangs?.length) {
+      const al = masterPlaylistAudioLangs(txt);
+      if (al.length) s._audioLangs = al;
+    }
+    if (!s._subLangs?.length) {
+      const sl = masterPlaylistSubLangs(txt);
+      if (sl.length) s._subLangs = sl;
+    }
     if (/#EXT-X-STREAM-INF:/i.test(txt)) {
       const lines = txt.split(/\r?\n/).map(x => x.trim());
       const vars = [];
