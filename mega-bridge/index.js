@@ -2070,6 +2070,7 @@ function isQualAllowed(res, cfg) {
   if (res === "576p") return allowed.has("480p") || allowed.has("720p");
   return allowed.has(res);
 }
+const DEFAULT_CFG_STR = "langs=tr,en&quals=2160p,1440p,1080p,720p&qlm=all&qlim=1&hublim=0&ssort=qual:desc,dub:desc,bitrate:desc,speed:asc&hsort=catalog&to=15&hseq=1&fb=1&fbto=15&mix=1&mixm=mixhub&mixlim=1&mixby=qual&mixaud=audio&mixsc=all&trcat=1";
 function parseConfig(raw) {
   const defMap = { "2160p": 1, "1440p": 1, "1080p": 1, "720p": 1, "480p": 1 };
   const def = {
@@ -2108,7 +2109,8 @@ function parseConfig(raw) {
     disabledProvs: [],
     raw: "",
   };
-  if (!raw) return def;
+  const isDefaultCfg = !raw;
+  if (isDefaultCfg) raw = DEFAULT_CFG_STR;
   let dec = raw; try { dec = decodeURIComponent(raw); } catch {}
   const p = new URLSearchParams(dec);
   const normLangCode = (s) => { const c = String(s || "").trim().toLowerCase().replace(/-/g, "_"); return (c === "en_us" || c === "en_uk" || c === "en_gb") ? "en" : c; };
@@ -2176,7 +2178,7 @@ function parseConfig(raw) {
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, trCat: trCatEnabled, trCatList, dubOnly, disabledRepos, disabledProvs, raw: dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, trCat: trCatEnabled, trCatList, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 const langManifestCache = new Map();
@@ -4069,6 +4071,22 @@ async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
   capMap(directRangeHealthCache, 300);
   return v;
 }
+function looksLikeMediaSegment(buf) {
+  if (!buf || buf.length < 16) return true;
+  const boxes = ["ftyp", "styp", "moof", "moov", "sidx", "mdat", "free", "skip", "emsg", "wide"];
+  if (boxes.includes(buf.subarray(4, 8).toString("latin1"))) return true;
+  const h4 = buf.subarray(0, 4).toString("latin1");
+  if (h4.startsWith("ID3") || h4 === "OggS" || h4 === "fLaC") return true;
+  if (buf[0] === 0xFF && (buf[1] & 0xF0) === 0xF0) return true;
+  if (buf[0] === 0x1A && buf[1] === 0x45 && buf[2] === 0xDF && buf[3] === 0xA3) return true;
+  const lim = Math.min(1024, buf.length - 188 * 5);
+  for (let o = 0; o < lim; o++) {
+    let c = 0;
+    for (let k = 0; k < 6; k++) if (buf[o + k * 188] === 0x47) c++;
+    if (c >= 5) return true;
+  }
+  return false;
+}
 async function probeHlsPlayableForMix(s) {
   const u = String(s?.url || "");
   if (!u || !isAllowedProxyUrl(u)) return { ok: false, dead: true };
@@ -4134,8 +4152,26 @@ async function probeHlsPlayableForMix(s) {
     }
     const ok3 = r3.ok || r3.status === 206;
     const ct3 = String(r3.headers.get("content-type") || "").toLowerCase();
+    let segHead = null;
+    if (ok3 && !/#EXT-X-KEY:\s*METHOD=(?!NONE)/i.test(txt)) {
+      try {
+        const rd = r3.body?.getReader();
+        if (rd) {
+          const parts = [];
+          let got = 0;
+          while (got < 4096) {
+            const { done, value } = await rd.read();
+            if (done) break;
+            parts.push(Buffer.from(value));
+            got += value.length;
+          }
+          segHead = Buffer.concat(parts);
+        }
+      } catch {}
+    }
     try { await r3.body?.cancel(); } catch {}
     if (!ok3 || ct3.includes("text/html")) return { ok: false, dead: true };
+    if (segHead && segHead.length >= 512 && !looksLikeMediaSegment(segHead)) return { ok: false, dead: true };
     return { ok: true };
   } catch {
     return { ok: false, dead: false };

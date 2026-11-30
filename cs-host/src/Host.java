@@ -508,7 +508,7 @@ public class Host {
 
   static String get(String url) throws Exception { return new String(getBytes(url), StandardCharsets.UTF_8); }
   static byte[] getBytes(String url) throws Exception {
-    String cur = url;
+    String cur = url.trim().replace(" ", "%20");
     for (int hop = 0; hop <= 5; hop++) {
       if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden URL: " + cur);
       HttpResponse<byte[]> r = HTTP.send(HttpRequest.newBuilder(URI.create(cur)).header("User-Agent", "bb-host").timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofByteArray());
@@ -516,7 +516,7 @@ public class Host {
       if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
         String loc = r.headers().firstValue("location").orElse("");
         if (loc.isBlank()) throw new IOException("empty redirect from " + cur);
-        cur = URI.create(cur).resolve(loc).toString();
+        cur = URI.create(cur).resolve(loc.trim().replace(" ", "%20")).toString();
         continue;
       }
       if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
@@ -646,7 +646,7 @@ public class Host {
 
   static boolean isSafePublicRepoUrl(String raw) {
     try {
-      URI u = URI.create(raw);
+      URI u = URI.create(raw.trim().replace(" ", "%20"));
       String sch = u.getScheme();
       if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) return false;
       String host = u.getHost();

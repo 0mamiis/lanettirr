@@ -738,7 +738,7 @@ public final class CsHostNativeServer {
     // ---- HTTP download with strict SSRF guard ----
     private static boolean isSafePublicRepoUrl(String raw) {
         try {
-            URI u = URI.create(raw);
+            URI u = URI.create(raw.trim().replace(" ", "%20"));
             String sch = u.getScheme();
             if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) return false;
             String host = u.getHost();
@@ -773,7 +773,7 @@ public final class CsHostNativeServer {
     }
 
     private static byte[] httpGetBytes(String url) throws Exception {
-        String cur = url;
+        String cur = url.trim().replace(" ", "%20");
         for (int hop = 0; hop <= 5; hop++) {
             if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden URL: " + cur);
             HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
@@ -786,7 +786,7 @@ public final class CsHostNativeServer {
                 if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) throw new IOException("empty redirect");
-                    cur = URI.create(cur).resolve(loc).toString();
+                    cur = URI.create(cur).resolve(loc.trim().replace(" ", "%20")).toString();
                     continue;
                 }
                 if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
