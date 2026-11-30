@@ -186,7 +186,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const hubSeqOn = cfg.hubSeq ? 'checked' : '';
   const failoverOn = cfg.failover ? 'checked' : '';
   const failoverSec = Number.isInteger(cfg.failoverSec) ? cfg.failoverSec : 15;
-  const timeoutSec = Number.isInteger(cfg.timeoutSec) ? cfg.timeoutSec : 45;
+  const timeoutSec = Number.isInteger(cfg.timeoutSec) ? cfg.timeoutSec : 25;
   const mixOn = cfg.mixOn ? 'checked' : '';
   const mixMode = cfg.mixMode === 'mixhub' ? 'mixhub' : 'hub';
   const mixOnlyOn = cfg.mixOnly ? 'checked' : '';
@@ -1276,10 +1276,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '<div class="lim-ctrls">' +
                     '<div class="quick-chips" data-qgroup="timeoutSec">' +
                       '<button type="button" class="qchip" data-val="15">15s</button>' +
+                      '<button type="button" class="qchip" data-val="25">25s</button>' +
                       '<button type="button" class="qchip" data-val="30">30s</button>' +
                       '<button type="button" class="qchip" data-val="45">45s</button>' +
                       '<button type="button" class="qchip" data-val="60">60s</button>' +
-                      '<button type="button" class="qchip" data-val="90">90s</button>' +
                     '</div>' +
                     '<div class="stepper">' +
                       '<button type="button" class="step-btn" data-step="-5" data-target="timeoutInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +

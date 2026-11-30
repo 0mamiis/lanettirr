@@ -110,7 +110,7 @@ public final class NodeProcessManager {
             long vc = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
             return vc + "_" + pi.lastUpdateTime + "_" + (pi.versionName == null ? "" : pi.versionName);
         } catch (Throwable t) {
-            return "v2.1.17";
+            return "v2.1.18";
         }
     }
 
@@ -368,9 +368,9 @@ public final class NodeProcessManager {
         env.put("BB_HTTP_THREADS", is32 ? "4" : "6");
         env.put("BB_DYN_MAX_PER_LANG", is32 ? "6" : "10");
         env.put("BB_DYN_MAX_TOTAL", is32 ? "20" : "32");
-        env.put("MEGA_PROV_CONC", "12");
-        env.put("MEGA_HTTP_CONC", "14");
-        env.put("MEGA_FFPROBE_CONC", "1");
+        env.put("MEGA_PROV_CONC", is32 ? "12" : "16");
+        env.put("MEGA_HTTP_CONC", is32 ? "14" : "20");
+        env.put("MEGA_FFPROBE_CONC", is32 ? "1" : "2");
         env.put("EGRESS_CACHE_MB", "20");
         env.put("EGRESS_PREFETCH", "0");
         env.put("KRAPTOR_MEDIA_CACHE_MB", "16");

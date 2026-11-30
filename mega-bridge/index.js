@@ -64,6 +64,9 @@ const DEFAULT_PROV_CONC = IS_TERMUX ? 12 : IS_LOW_MEM ? 16 : 36;
 const MAX_SCRAPER_HTTP_CONC = Math.max(2, Math.min(96, parseInt(process.env.MEGA_HTTP_CONC || String(DEFAULT_HTTP_CONC), 10) || DEFAULT_HTTP_CONC));
 const MAX_PROV_CONC = Math.max(2, Math.min(64, parseInt(process.env.MEGA_PROV_CONC || String(DEFAULT_PROV_CONC), 10) || DEFAULT_PROV_CONC));
 const ENABLE_SUPERSEDE = process.env.MEGA_SUPERSEDE === '0' ? false : (process.env.MEGA_SUPERSEDE === '1' || IS_LOW_MEM);
+const DEFAULT_TIMEOUT_SEC = 25;
+const NUVIO_HARD_CEILING_MS = 42000;
+const NUVIO_MAX_SCRAPE_SEC = 26;
 let activeScraperHttp = 0;
 const scraperHttpQueue = [];
 
@@ -747,6 +750,7 @@ const telemetry = createTelemetryManager({
       mixSync: Boolean(c.mixSync),
       failover: Boolean(c.failover),
       hubSeq: Boolean(c.hubSeq),
+      timeoutSec: Number.isInteger(c.timeoutSec) ? c.timeoutSec : DEFAULT_TIMEOUT_SEC,
       autoUpdate: Boolean(loadAutoUpdatePref()),
       lanAccess: Boolean(loadLanAccessPref()),
       isTermux: IS_TERMUX,
@@ -1963,13 +1967,11 @@ function buildTrHubProvider() {
         const reqTimeout = Math.max(5000, remMs - 500);
         const maxWaitCap = Math.max(4000, remMs - 2200);
         const rawSoft = isOnlyTr
-          ? (trTimeout <= 18500
-            ? Math.max(4000, Math.min(rawMs, maxWaitCap, 10500))
-            : Math.min(Math.max(rawMs, 13000), Math.max(6000, remMs - 6000)))
+          ? Math.max(4000, Math.min(rawMs, maxWaitCap, trTimeout <= 18500 ? 10500 : 13000))
           : Math.max(4000, Math.min(maxWaitCap, 10500));
         const hardWait = trTimeout <= 18500
-          ? Math.max(4000, Math.min(reqTimeout - 1200, maxWaitCap, 14500, rawSoft + 3500))
-          : Math.max(4000, Math.min(reqTimeout - 3000, maxWaitCap, Math.max(rawSoft, rawSoft + 7000)));
+          ? Math.max(rawSoft, Math.min(reqTimeout - 1200, maxWaitCap, 14500, rawSoft + 3500))
+          : Math.max(rawSoft, Math.min(reqTimeout - 1500, maxWaitCap, 21000, rawSoft + 8000));
         const softWait = Math.min(rawSoft, hardWait);
         const txt = await httpGet(`${HUB_URL}/g/tr/stream/${stType}/${encodeURIComponent(stId)}.json?wait=${Math.round(softWait)}&hard=${Math.round(hardWait)}`, {}, reqTimeout, 0, { signal });
         const j = safeJson(txt);
@@ -2089,7 +2091,7 @@ function parseConfig(raw) {
     hubSeq: false,
     failover: false,
     failoverSec: 15,
-    timeoutSec: 45,
+    timeoutSec: DEFAULT_TIMEOUT_SEC,
     mixOn: false,
     mixMode: "hub",
     mixOnly: false,
@@ -2153,7 +2155,7 @@ function parseConfig(raw) {
   const hubSeq = p.get("hseq") === "1" || p.get("hseq") === "true";
   const failover = p.get("fb") === "1" || p.get("fb") === "true";
   const failoverSec = clampInt(p.get("fbto"), 5, 45, 15);
-  const timeoutSec = clampInt(p.get("to"), 10, 90, 45);
+  const timeoutSec = clampInt(p.get("to"), 10, 90, DEFAULT_TIMEOUT_SEC);
   const mixOn = p.get("mix") === "1" || p.get("mix") === "true";
   const mixMode = p.get("mixm") === "mixhub" ? "mixhub" : "hub";
   const mixOnly = p.get("mixonly") === "1" || p.get("mixonly") === "true";
@@ -2444,7 +2446,11 @@ async function getProvidersForLangs(langs, disabledRepos = []) {
   };
   for (const p of (providers || [])) {
     if (p.meta?.id === "trhub") { if (want.has("tr")) addP(p); }
-    else if (want.has("en") && scraperMatchesLang(p.meta, "en")) addP(p);
+    else if (want.has("en") && scraperMatchesLang(p.meta, "en")) {
+      const pLs = scraperLangs(p.meta);
+      const isWioTr = pLs[0] === "tr" && /wiosinema/i.test(String(p.meta?.name || ""));
+      if (!isWioTr) addP(p);
+    }
     else if (want.has("fa") && /persian/i.test(String(p.meta?.name || ""))) addP(p);
     else if (want.has("th") && /kisskh/i.test(String(p.meta?.name || ""))) addP(p);
     else {
@@ -3055,11 +3061,11 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
   };
 }
 
-async function getEnrichedHubStreams(stType, sid, slug, effCfg) {
+async function getEnrichedHubStreams(stType, sid, slug, effCfg, runOpts = null) {
   const mediaKey = stType + "|" + sid;
   const cacheKey = [
     mediaKey, slug,
-    effCfg.timeoutSec || 45,
+    effCfg.timeoutSec || DEFAULT_TIMEOUT_SEC,
     effCfg._mixFast ? "fast" : "full",
     (effCfg.quals || []).join(","),
     effCfg.qlimMode, effCfg.qlimAll,
@@ -3076,7 +3082,7 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg) {
     if (hit2 && Date.now() - hit2.t < 90000) return hit2.v;
     const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { fast: !!effCfg._mixFast });
     if (list && list._aborted) return { picked: [], allVerified: [] };
-    const picked = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug, mediaKey });
+    const picked = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug, mediaKey, deadlineAt: runOpts?.enrichDeadlineAt || null });
     const allVerified = Array.isArray(picked._allVerified) ? picked._allVerified : picked;
     for (const s of picked) if (s && !s._hubLang) s._hubLang = slug;
     for (const s of allVerified) if (s && !s._hubLang) s._hubLang = slug;
@@ -4186,13 +4192,18 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
       }
     }
   }
+  const defaultEnrichTotalMs = cfg?._mixFast ? 3500 : (IS_TERMUX ? 6500 : 8000);
+  const enrichDeadlineAt = Number.isFinite(hubCtx?.deadlineAt)
+    ? Math.min(Date.now() + defaultEnrichTotalMs, Math.max(Date.now() + 2200, hubCtx.deadlineAt))
+    : (Date.now() + defaultEnrichTotalMs);
   {
     let metricTimer;
-    const maxProbeCount = cfg?._mixFast ? 10 : 28;
-    const metricBudgetMs = cfg?._mixFast ? 3500 : 5500;
+    const maxProbeCount = cfg?._mixFast ? 10 : (IS_TERMUX ? 16 : IS_LOW_MEM ? 20 : 26);
+    const baseMetricMs = cfg?._mixFast ? 3000 : (IS_TERMUX ? 3400 : 4200);
+    const metricBudgetMs = Math.max(1500, Math.min(baseMetricMs, Math.floor((enrichDeadlineAt - Date.now()) * 0.58)));
     try {
       await Promise.race([
-        runPool(toProbe.slice(0, maxProbeCount), IS_TERMUX ? 4 : IS_LOW_MEM ? 6 : 10, async (s) => {
+        runPool(toProbe.slice(0, maxProbeCount), IS_TERMUX ? 6 : IS_LOW_MEM ? 8 : 10, async (s) => {
           try {
             const m = await probeOneStreamMetric(s, isTv);
             s._kbps = m.kbps;
@@ -4216,18 +4227,22 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   sortStreamsForCfg(filtered, cfg);
   const ffCand = [];
   const ffBuckets = Object.create(null);
+  const maxFfCand = IS_TERMUX ? (MAX_FFPROBE_CONCURRENCY > 1 ? 6 : 4) : (IS_LOW_MEM ? 8 : 10);
+  const maxFfPerBucket = IS_TERMUX ? 2 : 3;
   if (!cfg?._mixFast) for (const s of filtered) {
-    if ((s._realRes && s._audioLangs?.length && s._mediaMeta?.vcodec) || !s._latencyMs) continue;
+    if (s._isDead || (s._realRes && s._audioLangs?.length && s._mediaMeta?.vcodec) || !s._latencyMs) continue;
     const b = qualBucket(detectResolution(s.name) || detectResolution(s.title));
     ffBuckets[b] = (ffBuckets[b] || 0) + 1;
-    if (ffBuckets[b] <= 3) ffCand.push(s);
-    if (ffCand.length >= 12) break;
+    if (ffBuckets[b] <= maxFfPerBucket) ffCand.push(s);
+    if (ffCand.length >= maxFfCand) break;
   }
-  if (ffCand.length) {
+  const remForFf = enrichDeadlineAt - Date.now() - 800;
+  if (ffCand.length && remForFf >= 1200) {
     let ffTimer;
+    const ffBudgetMs = Math.min(IS_TERMUX ? 3000 : 4500, remForFf);
     try {
       await Promise.race([
-        runPool(ffCand, IS_TERMUX ? 4 : IS_LOW_MEM ? 6 : 10, async (s) => {
+        runPool(ffCand, Math.max(2, MAX_FFPROBE_CONCURRENCY * 2), async (s) => {
           try {
             const info = await probeStreamVideoInfo(s);
             if (info.res) applyVerifiedResolution(s, info.res);
@@ -4240,7 +4255,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
             if (Array.isArray(info.subLangs) && info.subLangs.length) s._subLangs = info.subLangs;
           } catch {}
         }),
-        new Promise(r => { ffTimer = setTimeout(r, 6500); }),
+        new Promise(r => { ffTimer = setTimeout(r, ffBudgetMs); }),
       ]);
     } finally { clearTimeout(ffTimer); }
   }
@@ -4301,12 +4316,14 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     if (cfg && cfg.hubLim > 0 && capped.length >= cfg.hubLim) break;
   }
   const unprobed = capped.filter(s => !Number.isFinite(s._latencyMs) || s._latencyMs <= 0);
-  if (!cfg?._mixFast && unprobed.length) {
+  const remForUnprobed = enrichDeadlineAt - Date.now();
+  if (!cfg?._mixFast && unprobed.length && remForUnprobed >= 600) {
     let updated = false;
     let unprobedTimer;
+    const unprobedBudgetMs = Math.min(2000, remForUnprobed);
     try {
       await Promise.race([
-        runPool(unprobed, IS_TERMUX ? 4 : IS_LOW_MEM ? 6 : 10, async (s) => {
+        runPool(unprobed, IS_TERMUX ? 6 : IS_LOW_MEM ? 8 : 10, async (s) => {
           try {
             const m = await probeOneStreamMetric(s, isTv);
             if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; updated = true; }
@@ -4323,7 +4340,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
             if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
           } catch {}
         }),
-        new Promise(r => { unprobedTimer = setTimeout(r, 4000); }),
+        new Promise(r => { unprobedTimer = setTimeout(r, unprobedBudgetMs); }),
       ]);
     } finally { clearTimeout(unprobedTimer); }
     if (updated) {
@@ -4715,11 +4732,18 @@ function recordProviderPerf(cbId, hitCount, elapsedMs) {
   providerPerf.set(cbId, cur);
   capMap(providerPerf, 400);
 }
+const COLD_PRIORITY_EN_RE = /^(?:arrowtv|catflix|7movies|4khdhub|uhdmovies|moviesdrive|moviesmod|moonflix|movy|thugtv|rive|vumeto|vidlink|vidfast|videasy|vidsrc|vidzee|vixsrc|bingr|cinebros|vaultplayer|primesrc|2peckle|showbox|movienerds|hdhub4u|ms-aloso|ms-cineshine|ms-flyflix|ms-candlestream|ms-anicine)$/i;
 function providerPriorityScore(p) {
   const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
   if (cbId === 'trhub') return -1e9;
   const st = providerPerf.get(cbId);
-  if (!st || st.runs === 0) return 0;
+  if (!st || st.runs === 0) {
+    const nm = String(p?.meta?.name || '').toLowerCase().trim();
+    if (COLD_PRIORITY_EN_RE.test(cbId) || COLD_PRIORITY_EN_RE.test(nm)) return -50;
+    const ls = scraperLangs(p?.meta);
+    if (ls.length > 0 && ls[0] !== 'en') return 30;
+    return 0;
+  }
   if (st.hits > 0) {
     const hitRate = st.hits / st.runs;
     const msPenalty = Math.min(20000, st.avgMs || 0) / 20000;
@@ -4727,7 +4751,7 @@ function providerPriorityScore(p) {
   }
   return 100 + Math.min(st.emptyStreak, 50) * 20 + Math.min(20000, st.avgMs || 0) / 1000;
 }
-async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disabledRepos = [], disabledProvs = [], runOpts = null) {
+async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_TIMEOUT_SEC, disabledRepos = [], disabledProvs = [], runOpts = null) {
   const { tmdbId, mediaType, season, episode } = parseId(type, id);
   const info = await getTmdbInfo(tmdbId, mediaType);
   const effectiveTmdbId = info.tmdbId || tmdbId;
@@ -4759,7 +4783,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disab
     return true;
   });
   const fastMode = !!runOpts?.fast;
-  const rawTimeoutMs = Math.max(fastMode ? 7000 : 10000, Math.min(90000, (parseInt(timeoutSec, 10) || 45) * 1000));
+  const rawTimeoutMs = Math.max(fastMode ? 7000 : 10000, Math.min(90000, (parseInt(timeoutSec, 10) || DEFAULT_TIMEOUT_SEC) * 1000));
   const isOnlyTrHub = activeProviders.length === 1 && activeProviders[0].meta?.id === "trhub";
   const trFloorMs = Math.max(rawTimeoutMs, 15000);
   const baseTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 1500, 9000), 10500) : trFloorMs) : rawTimeoutMs;
@@ -5028,14 +5052,14 @@ function adminJson(res, status, data, opts = {}) {
 // ---- Mega HLS master: single card, quality + audio selectable in player ----
 const streamCache = new Map();
 const inflightStreams = new Map();
-async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = 45, disabledRepos = [], disabledProvs = [], runOpts = null) {
+async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_TIMEOUT_SEC, disabledRepos = [], disabledProvs = [], runOpts = null) {
   const offKey = [...new Set((disabledRepos || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const offPKey = [...new Set((disabledProvs || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const k = langKey(langs) + "|" + type + "|" + id + (offKey ? ("|off=" + offKey) : "") + (offPKey ? ("|offp=" + offPKey) : "");
   const hit = streamCache.get(k);
-  const wantTo = parseInt(timeoutSec, 10) || 45;
+  const wantTo = parseInt(timeoutSec, 10) || DEFAULT_TIMEOUT_SEC;
   const fastMode = !!runOpts?.fast;
-  if (hit && Date.now() - hit.t < 600000 && (hit.to || 45) >= wantTo && (!hit.fast || fastMode)) return hit.v;
+  if (hit && Date.now() - hit.t < 600000 && (hit.to || DEFAULT_TIMEOUT_SEC) >= wantTo && (!hit.fast || fastMode)) return hit.v;
   for (const entry of inflightStreams.values()) {
     if (entry.k === k && (!entry.fast || fastMode) && entry.to >= wantTo && (!fastMode || entry.to <= wantTo + 4)) {
       return entry.prom;
@@ -5228,7 +5252,7 @@ function streamLangInfo(p) {
   }
   return { code: "en", label: "\u0130ngilizce" };
 }
-async function buildMaster(type, id, base, want, langs = ["en", "tr"], wantLang = "", timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
+async function buildMaster(type, id, base, want, langs = ["en", "tr"], wantLang = "", timeoutSec = DEFAULT_TIMEOUT_SEC, disabledRepos = [], disabledProvs = []) {
   const plist = await probeAll(type, id, langs, timeoutSec, disabledRepos, disabledProvs);
   const byLang = wantLang ? plist.filter(x => streamLangInfo(x).code === wantLang) : plist;
   const pool = byLang.length ? byLang : plist;
@@ -5517,13 +5541,13 @@ const resRank = (r) => ({ '2160p': 0, '1440p': 1, '1080p': 2, '720p': 3, '480p':
 const betterStream = (a, b) => (langRankG(a.s.name) - langRankG(b.s.name)) || (resRank(a.res[0]) - resRank(b.res[0])) || ((b.kbps || 0) - (a.kbps || 0));
 // Probe every HLS candidate once: real resolution (measured), audio tracks, playlist text.
 const probeCache = new Map();
-async function probeAll(type, id, langs = ["en", "tr"], timeoutSec = 45, disabledRepos = [], disabledProvs = []) {
+async function probeAll(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_TIMEOUT_SEC, disabledRepos = [], disabledProvs = []) {
   const offKey = [...new Set((disabledRepos || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const offPKey = [...new Set((disabledProvs || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const k = langKey(langs) + "|" + type + "|" + id + (offKey ? ("|off=" + offKey) : "") + (offPKey ? ("|offp=" + offPKey) : "");
   const hit = probeCache.get(k);
-  const wantTo = parseInt(timeoutSec, 10) || 45;
-  if (hit && Date.now() - hit.t < 600000 && (hit.to || 45) >= wantTo) return hit.v;
+  const wantTo = parseInt(timeoutSec, 10) || DEFAULT_TIMEOUT_SEC;
+  if (hit && Date.now() - hit.t < 600000 && (hit.to || DEFAULT_TIMEOUT_SEC) >= wantTo) return hit.v;
   const all = (await getStreamsCached(type, id, langs, timeoutSec, disabledRepos, disabledProvs)).all || [];
   const hlsAll = all.filter(s => isLikelyHlsUrl(s.url));
   const byBucket = new Map();
@@ -7212,6 +7236,11 @@ async function handleHttpRequest(req, res) {
         return parseConfig(params.toString());
       })();
       const orderedLangs = orderHubLangs(effCfg);
+      const hardReqDeadlineAt = hubStartMs + NUVIO_HARD_CEILING_MS;
+      // Deterministic Nuvio-safe scrape cap so all hubs share singleflight keys AND always finish well below Nuvio's ~60s client timeout
+      const rawToSec = effCfg.timeoutSec || DEFAULT_TIMEOUT_SEC;
+      const nuvioScrapeSec = Math.max(10, Math.min(rawToSec, NUVIO_MAX_SCRAPE_SEC));
+      const hubEffCfg = (nuvioScrapeSec === effCfg.timeoutSec) ? effCfg : { ...effCfg, timeoutSec: nuvioScrapeSec };
       const hubOrder = (effCfg.mixOn && effCfg.mixMode === "mixhub")
         ? (effCfg.mixOnly ? ["mix"] : ["mix", ...orderedLangs])
         : orderedLangs;
@@ -7219,7 +7248,8 @@ async function handleHttpRequest(req, res) {
       if (seqGate) seqGate.seen.add(slug);
       const sendOrdered = async (payload) => {
         if (seqGate) {
-          const seqWaitMs = Math.max(28000, (effCfg.timeoutSec || 15) * 1000 + 16000);
+          const remSeqMs = Math.max(1200, (hardReqDeadlineAt - 500) - Date.now());
+          const seqWaitMs = Math.min(remSeqMs, Math.max(24000, nuvioScrapeSec * 1000 + 12000));
           await waitHubTurn(seqGate, slug, hubOrder, seqWaitMs);
           markHubDone(seqGate, slug);
         }
@@ -7243,11 +7273,13 @@ async function handleHttpRequest(req, res) {
         // For normal language counts (<=6), reuse the EXACT SAME full hub scrape (singleflight + full timeoutSec)
         // so Mix Hub waits for all hubs to finish their full timeout instead of cutting off early or scraping twice!
         const mixLangCfg = manyLangs
-          ? { ...effCfg, timeoutSec: Math.min(effCfg.timeoutSec || 15, 10), _mixFast: true }
-          : effCfg;
-        const mixCollectBudgetMs = manyLangs
-          ? Math.max(14000, Math.min(18000, (effCfg.timeoutSec || 15) * 1000))
-          : Math.max(26000, (effCfg.timeoutSec || 15) * 1000 + 12000);
+          ? { ...hubEffCfg, timeoutSec: Math.min(nuvioScrapeSec, 10), _mixFast: true }
+          : hubEffCfg;
+        const maxMixCollectRem = Math.max(4000, (hardReqDeadlineAt - 4200) - Date.now());
+        const desiredMixCollectMs = manyLangs
+          ? Math.max(14000, Math.min(18000, nuvioScrapeSec * 1000))
+          : Math.max(22000, nuvioScrapeSec * 1000 + 9500);
+        const mixCollectBudgetMs = Math.min(maxMixCollectRem, desiredMixCollectMs);
         const mixDeadline = Date.now() + mixCollectBudgetMs;
         const mixAc = new AbortController();
         const hubMap = new Map();
@@ -7273,7 +7305,7 @@ async function handleHttpRequest(req, res) {
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
           if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
           try {
-            const entry = await getEnrichedHubStreams(stType, sid, lc, mixLangCfg);
+            const entry = await getEnrichedHubStreams(stType, sid, lc, mixLangCfg, { enrichDeadlineAt: hardReqDeadlineAt - 4500 });
             if (entry) hubMap.set(lc, entry);
           } catch {}
         });
@@ -7296,7 +7328,8 @@ async function handleHttpRequest(req, res) {
           }
         }
         allCands = filterLiveStreams(allCands);
-        allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey, 8, manyLangs ? 3000 : 4200);
+        const mixProbeBudgetMs = Math.max(1200, Math.min(manyLangs ? 2400 : 2800, (hardReqDeadlineAt - 1200) - Date.now()));
+        allCands = await probeTopMixCandidates(allCands, stType === "series", hubEffCfg, mediaKey, 6, mixProbeBudgetMs);
         const compatCands = allCands.filter(v => !v._muxIncompatible);
         if (compatCands.length) allCands = compatCands;
         const maxMixCards = Math.min(3, Math.max(1, Number.isInteger(effCfg.mixLim) ? effCfg.mixLim : 1));
@@ -7341,7 +7374,7 @@ async function handleHttpRequest(req, res) {
         allVerPool = filterLiveStreams(allCands);
       } else {
         if (!LANG_CATALOG[slug]) { await sendOrdered([]); return; }
-        const curHub = await getEnrichedHubStreams(stType, sid, slug, effCfg);
+        const curHub = await getEnrichedHubStreams(stType, sid, slug, hubEffCfg, { enrichDeadlineAt: hardReqDeadlineAt - 4500 });
         picked = filterLiveStreams(curHub.picked);
         allVerPool = filterLiveStreams(curHub.allVerified);
 
@@ -7350,8 +7383,8 @@ async function handleHttpRequest(req, res) {
         if (shouldInjectHubMix) {
           await ensureProviders({ needEn: langsNeedEnRepos(orderedLangs) });
           const otherLangs = orderedLangs.filter(c => c !== slug);
-          const otherMixCfg = effCfg.dubOnly ? { ...effCfg, dubOnly: false } : effCfg;
-          const otherEntries = await runPool(otherLangs, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 4, async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, otherMixCfg)]);
+          const otherMixCfg = hubEffCfg.dubOnly ? { ...hubEffCfg, dubOnly: false } : hubEffCfg;
+          const otherEntries = await runPool(otherLangs, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 4, async (lc) => [lc, await getEnrichedHubStreams(stType, sid, lc, otherMixCfg, { enrichDeadlineAt: hardReqDeadlineAt - 4500 })]);
           picked = filterLiveStreams(picked);
           sortStreamsForCfg(picked, effCfg);
           let allCands = filterLiveStreams(curHub.allVerified);
@@ -7363,7 +7396,8 @@ async function handleHttpRequest(req, res) {
             }
           }
           allCands = filterLiveStreams(allCands);
-          allCands = await probeTopMixCandidates(allCands, stType === "series", effCfg, mediaKey);
+          const hubMixProbeMs = Math.max(1200, Math.min(2800, (hardReqDeadlineAt - 1200) - Date.now()));
+          allCands = await probeTopMixCandidates(allCands, stType === "series", hubEffCfg, mediaKey, 6, hubMixProbeMs);
           const bestVideo = allCands[0] || null;
           if (bestVideo && bestVideo._hubLang !== slug) {
             const vidCodes = collectAudioLangCodes(bestVideo, bestVideo._hubLang);
@@ -7506,16 +7540,18 @@ async function handleHttpRequest(req, res) {
 
   const m = routeUrl.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
   if (m) {
+      const stremioStartMs = Date.now();
       telemetry.recordClientRequest('stremio', m[1]);
       await ensureProviders({ needEn: langsNeedEnRepos(cfg.langs || ["en", "tr"]) });
     if (!providers?.length) { json(res, 200, { streams:[] }); return; }
     try {
       const sid = decodeURIComponent(m[2]);
-      const list = await getStreamsCached(m[1], sid, cfg.langs, cfg.timeoutSec, cfg.disabledRepos, cfg.disabledProvs);
+      const stremioScrapeSec = Math.max(10, Math.min(cfg.timeoutSec || DEFAULT_TIMEOUT_SEC, NUVIO_MAX_SCRAPE_SEC));
+      const list = await getStreamsCached(m[1], sid, cfg.langs, stremioScrapeSec, cfg.disabledRepos, cfg.disabledProvs);
       if (cfg.mode !== "mega") {
         const mediaKey = m[1] + "|" + sid;
         const orderedLangs = orderHubLangs(cfg);
-        const enriched = await enrichAndApplyStreamControls(list, cfg, m[1] === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey });
+        const enriched = await enrichAndApplyStreamControls(list, cfg, m[1] === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey, deadlineAt: stremioStartMs + NUVIO_HARD_CEILING_MS - 1500 });
         const picked = filterLiveStreams(enriched);
         sortStreamsForCfg(picked, cfg);
         const liveVerified = filterLiveStreams(enriched._allVerified || enriched);
