@@ -148,6 +148,8 @@ const ISO3_MAP = {
   ml: 'mal', kn: 'kan', bn: 'ben', mr: 'mar', gu: 'guj', pa: 'pan', ur: 'urd', ja: 'jpn',
   ko: 'kor', zh: 'zho', zh_cn: 'zho', zh_tw: 'zho', yue: 'yue', th: 'tha', vi: 'vie',
   id: 'ind', ms: 'msa', tl: 'tgl',
+  ger: 'deu', fre: 'fra', dut: 'nld', cze: 'ces', gre: 'ell',
+  per: 'fas', rum: 'ron', chi: 'zho', slo: 'slk', alb: 'sqi',
 };
 
 const LANG_DISPLAY = {
@@ -292,6 +294,64 @@ function iso3(code) {
 function langDisplayName(code) {
   const c = String(code || '').toLowerCase().trim();
   return LANG_DISPLAY[c] || LANG_DISPLAY[c.slice(0, 2)] || (c ? c.toUpperCase() : 'Audio');
+}
+
+const ISO3_TO_ISO2 = Object.entries(ISO3_MAP).reduce((acc, [k, v]) => {
+  if (k.length === 2 && !acc[v]) acc[v] = k;
+  return acc;
+}, {});
+
+function resolveDefaultOrigAudioIndex(origAudios, defaultLangCode) {
+  if (!Array.isArray(origAudios) && origAudios && typeof origAudios === 'object') {
+    return getDefaultOrigAudioIndex(origAudios, defaultLangCode);
+  }
+  const list = Array.isArray(origAudios) ? origAudios : [];
+  if (!list.length) return 0;
+  const rawWant = String(defaultLangCode || '').toLowerCase().trim();
+  if (!rawWant || rawWant === 'und') return 0;
+  const want3 = iso3(rawWant);
+  const want2 = ISO3_TO_ISO2[want3] || (rawWant.length === 2 ? rawWant : (ISO3_MAP[rawWant.slice(0, 2)] ? rawWant.slice(0, 2) : ''));
+  const wantName = String(LANG_DISPLAY[rawWant] || (want2 && LANG_DISPLAY[want2]) || '').toLowerCase().trim();
+
+  const codeIdx = list.findIndex((a) => {
+    const rawLang = String(a?.lang || a?.langCode || a?.iso2 || '').toLowerCase().trim();
+    if (!rawLang || rawLang === 'und') return false;
+    const track3 = iso3(rawLang);
+    if (want3 !== 'und' && (track3 === want3 || rawLang === want3 || rawLang.startsWith(want3 + '-') || rawLang.startsWith(want3 + '_'))) {
+      return true;
+    }
+    if (want2 && (rawLang === want2 || rawLang.startsWith(want2 + '-') || rawLang.startsWith(want2 + '_'))) {
+      return true;
+    }
+    return false;
+  });
+  if (codeIdx >= 0) return codeIdx;
+
+  const titleIdx = list.findIndex((a) => {
+    const rawLang = String(a?.lang || a?.langCode || a?.iso2 || '').toLowerCase().trim();
+    const rawTitle = String(a?.title || a?.name || '').toLowerCase().trim();
+    const combined = (rawLang + ' ' + rawTitle).trim();
+    if (!combined) return false;
+    if (want2 === 'tr' && /türkçe|turkce|turkish|\btr\b|\btur\b/i.test(combined)) return true;
+    if (wantName && combined.includes(wantName)) return true;
+    return false;
+  });
+  return titleIdx >= 0 ? titleIdx : 0;
+}
+
+function getDefaultOrigAudioIndex(session, maybeDefaultLangCode) {
+  if (Array.isArray(session)) {
+    return resolveDefaultOrigAudioIndex(session, maybeDefaultLangCode);
+  }
+  const origAudios = (Array.isArray(session?.origAudios) && session.origAudios.length)
+    ? session.origAudios.slice(0, 6)
+    : ((Array.isArray(session?.info?.audios) && session.info.audios.length)
+      ? session.info.audios.slice(0, 6)
+      : (Array.isArray(session?.audios) ? session.audios.slice(0, 6) : []));
+  const want = maybeDefaultLangCode !== undefined
+    ? maybeDefaultLangCode
+    : (session?.defaultLangCode || session?._rawSpec?.defaultLangCode || '');
+  return resolveDefaultOrigAudioIndex(origAudios, want);
 }
 
 function cleanAttr(s) {
@@ -2128,7 +2188,7 @@ async function getOrigAudioSegment(session, trackIdx, n) {
   session.lastAccess = Date.now();
   const win = segWindow(session, n);
   if (!win) throw new Error('segment out of range');
-  const isOrigDefault = session.defaultDubIndex < 0 && trackIdx === 0;
+  const isOrigDefault = session.defaultDubIndex < 0 && trackIdx === getDefaultOrigAudioIndex(session);
   const origStartupProbe = !isOrigDefault && n <= 1 && session._masterServedAt
     && (!session._lastVideoServedOkAt || Date.now() - session._masterServedAt < 10000);
   if (origStartupProbe) {
@@ -2518,9 +2578,10 @@ function buildMasterPlaylist(session) {
   const origAudios = (session.info.audios && session.info.audios.length)
     ? session.info.audios.slice(0, 6)
     : [{ i: 0, lang: iso3(session.video.langCode), title: '' }];
+  const defaultOrigIdx = getDefaultOrigAudioIndex(session);
 
   origAudios.forEach((a, k) => {
-    const isDef = !hasDefaultDub && k === 0;
+    const isDef = !hasDefaultDub && k === defaultOrigIdx;
     const aLang = a.lang && a.lang !== 'und' ? a.lang : iso3(session.video.langCode);
     const baseLang = aLang !== 'und' ? langDisplayName(aLang) : (session.video.langName || 'Original');
     const titlePart = a.title && !a.title.toLowerCase().includes(baseLang.toLowerCase()) ? (' (' + a.title + ')') : '';
@@ -2580,10 +2641,17 @@ function registerMuxSession(spec, opts = {}) {
     fallbacks: (Array.isArray(d.fallbacks) ? d.fallbacks : []).map((fb) => ({ ...fb, headers: normalizeHeaders(fb?.headers) })),
   })).filter((d) => d.url);
 
+  const defaultLangCode = String(spec.defaultLangCode || '').toLowerCase().trim();
   let defaultDubIndex = -1;
-  if (spec.defaultLangCode) {
-    const want = String(spec.defaultLangCode).toLowerCase();
-    defaultDubIndex = dubs.findIndex((d) => d.langCode === want || d.langCode.slice(0, 2) === want.slice(0, 2));
+  if (defaultLangCode) {
+    const want3 = iso3(defaultLangCode);
+    const wantBase2 = defaultLangCode.split(/[-_]/)[0];
+    defaultDubIndex = dubs.findIndex((d) => {
+      if (d.langCode === defaultLangCode) return true;
+      if (want3 !== 'und' && iso3(d.langCode) === want3) return true;
+      const dBase2 = d.langCode.split(/[-_]/)[0];
+      return wantBase2.length === 2 && dBase2.length === 2 && dBase2 === wantBase2;
+    });
   }
 
   const session = {
@@ -2612,6 +2680,7 @@ function registerMuxSession(spec, opts = {}) {
       expectedHeight: Number(fb?.expectedHeight) || 0,
     })).filter((fb) => fb.url),
     dubs,
+    defaultLangCode,
     defaultDubIndex,
     hls: null,
     info: null,
@@ -3085,7 +3154,7 @@ async function handleMuxRequest(req, res, muxId, fileName) {
         session._warmed = true;
         getVideoSegment(session, 0, { warmup: true }).catch(() => {});
         if (session.defaultDubIndex >= 0) getDubAudioSegment(session, session.defaultDubIndex, 0).catch(() => {});
-        else getOrigAudioSegment(session, 0, 0).catch(() => {});
+        else getOrigAudioSegment(session, getDefaultOrigAudioIndex(session), 0).catch(() => {});
       }
       if (!session.hls && !(session.info?.audios?.[0]?.url)) {
         setTimeout(() => { if (!session._disposed) startAllSyncMeasurements(session); }, 900).unref?.();
@@ -3211,6 +3280,9 @@ ensureCacheRoot();
 module.exports = {
   registerMuxSession,
   handleMuxRequest,
+  buildMasterPlaylist,
+  getDefaultOrigAudioIndex,
+  resolveDefaultOrigAudioIndex,
   getMuxSessionStatus,
   setDiagHook,
   langDisplayName,

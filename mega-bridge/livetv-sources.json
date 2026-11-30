@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-29",
+  "updatedAt": "2026-11-30",
   "curated": [
     {
       "id": "trt1",
@@ -24,7 +24,7 @@
       "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/atv.png",
       "streams": [
         {
-          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/atv/atv_1080p.m3u8",
+          "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/atv/atv.m3u8",
           "label": "ATV Official",
           "res": 1080
         }
@@ -307,20 +307,6 @@
           "url": "https://tv.ensonhaber.com/haberglobal/haberglobal.m3u8",
           "label": "Haber Global HD",
           "res": 720
-        }
-      ]
-    },
-    {
-      "id": "tele1",
-      "lang": "tr",
-      "name": "Tele 1",
-      "category": "News",
-      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tele1.png",
-      "streams": [
-        {
-          "url": "https://tele1-live.ercdn.net/tele1/tele1.m3u8",
-          "label": "Tele 1 Official",
-          "res": 1080
         }
       ]
     },
@@ -1058,6 +1044,160 @@
         {
           "url": "https://d3eyhgoylams0m.cloudfront.net/v1/manifest/93ce20f0f52760bf38be911ff4c91ed02aa2fd92/ed7bd2c7-8d10-4051-b397-2f6b90f99acb/562ee8f9-9950-48a0-ba1d-effa00cf0478/2.m3u8",
           "label": "Prasar Bharati Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "benguturk",
+      "lang": "tr",
+      "name": "BengüTürk TV",
+      "category": "News",
+      "logo": "https://i.imgur.com/p3ON1oX.png",
+      "streams": [
+        {
+          "url": "https://ensonhaber-live.ercdn.net/benguturk/benguturk.m3u8",
+          "label": "BengüTürk Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "ard_alpha",
+      "lang": "de",
+      "name": "ARD-alpha",
+      "category": "Education",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4b/ARD_alpha.svg/960px-ARD_alpha.svg.png",
+      "streams": [
+        {
+          "url": "https://mcdn.br.de/br/fs/ard_alpha/hls/de/master.m3u8",
+          "label": "ARD Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "br_fernsehen",
+      "lang": "de",
+      "name": "BR Fernsehen",
+      "category": "National",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/51/Logo_Bayerischer_Rundfunk_2024.svg/960px-Logo_Bayerischer_Rundfunk_2024.svg.png",
+      "streams": [
+        {
+          "url": "https://mcdn.br.de/br/fs/bfs_nord/hls/de/master.m3u8",
+          "label": "BR Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "ndr_fernsehen",
+      "lang": "de",
+      "name": "NDR Fernsehen",
+      "category": "National",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e9/Logo_NDR_Fernsehen_2017.svg/960px-Logo_NDR_Fernsehen_2017.svg.png",
+      "streams": [
+        {
+          "url": "https://mcdn.ndr.de/ndr/hls/ndr_fs/ndr_hh/master.m3u8",
+          "label": "NDR Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "cnn_brasil",
+      "lang": "pt_br",
+      "name": "CNN Brasil",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5f/CNN_Brasil.svg/960px-CNN_Brasil.svg.png",
+      "streams": [
+        {
+          "url": "https://d25usgadhphvwi.cloudfront.net/hls/main.m3u8",
+          "label": "CNN Brasil Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "tv_brasil",
+      "lang": "pt_br",
+      "name": "TV Brasil",
+      "category": "National",
+      "logo": "",
+      "streams": [
+        {
+          "url": "https://tvbrasil-stream.ebc.com.br/index.m3u8",
+          "label": "EBC Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "euronews_it",
+      "lang": "it",
+      "name": "Euronews Italiano",
+      "category": "News",
+      "logo": "https://i.imgur.com/8t9mdg9.png",
+      "streams": [
+        {
+          "url": "https://acb6ca89.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/UmxheHhUVi1ldV9FdXJvbmV3c0l0YWxpYW5vX0hMUw/playlist.m3u8",
+          "label": "Euronews Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "euronews_pl",
+      "lang": "pl",
+      "name": "Euronews Polski",
+      "category": "News",
+      "logo": "https://images-2.rakuten.tv/storage/global-live-channel/translation/artwork/bc84c3b7-6008-4ee3-8f6a-e4bb4365f082-width200-quality90.jpeg",
+      "streams": [
+        {
+          "url": "https://cdn-euronews.akamaized.net/live/eds/euronews-pl/26382/index.m3u8",
+          "label": "Euronews Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "tvp_world",
+      "lang": "pl",
+      "name": "TVP World",
+      "category": "News",
+      "logo": "https://i.imgur.com/lB4MgRI.png",
+      "streams": [
+        {
+          "url": "https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8",
+          "label": "TVP Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "rada_tv",
+      "lang": "uk",
+      "name": "Rada TV",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7b/Rada_TV_%282021%29.svg/960px-Rada_TV_%282021%29.svg.png",
+      "streams": [
+        {
+          "url": "https://cdn15.live-tv.cloud/ua_infinitas_tv/rada-abr/playlist.m3u8",
+          "label": "Rada TV Official",
+          "res": 720
+        }
+      ]
+    },
+    {
+      "id": "kanal24_uk",
+      "lang": "uk",
+      "name": "24 Kanal",
+      "category": "News",
+      "logo": "https://pbs.twimg.com/profile_images/1498285886714298374/EMSJzC-0_400x400.jpg",
+      "streams": [
+        {
+          "url": "https://cdn15.live-tv.cloud/ua_infinitas_tv/news24-abr/playlist.m3u8",
+          "label": "24 Kanal Official",
           "res": 720
         }
       ]

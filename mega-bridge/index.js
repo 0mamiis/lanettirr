@@ -2624,6 +2624,7 @@ function sortStreamsForCfg(list, cfg, hubLang) {
   const decorated = list.map(s => {
     const r = s._realRes || detectResolution(s.name) || detectResolution(s.title);
     const rank = RES_RANK[r] ?? 9;
+    const unverified = (s._latencyMs > 0 || s._realRes || s._mediaMeta?.vcodec) ? 0 : 1;
     return {
       s,
       rank,
@@ -2633,19 +2634,20 @@ function sortStreamsForCfg(list, cfg, hubLang) {
       prov: extractProviderName(s),
       kbps: s._kbps,
       latencyMs: s._latencyMs,
+      unverified,
     };
   });
   decorated.sort((a, b) => {
     for (const rule of rules) {
       let diff = 0;
       if (rule.k === "dub") diff = rule.d === "asc" ? (a.dubAsc - b.dubAsc) : (a.dubDesc - b.dubDesc);
-      else if (rule.k === "qual") diff = rule.d === "asc" ? (a.rankAsc - b.rankAsc) : (a.rank - b.rank);
+      else if (rule.k === "qual") diff = (rule.d === "asc" ? (a.rankAsc - b.rankAsc) : (a.rank - b.rank)) || (a.unverified - b.unverified);
       else if (rule.k === "bitrate") diff = compareByMetric(a.kbps, b.kbps, rule.d === "desc");
       else if (rule.k === "speed") diff = compareByMetric(a.latencyMs, b.latencyMs, rule.d === "desc");
       else if (rule.k === "prov") diff = rule.d === "desc" ? b.prov.localeCompare(a.prov) : a.prov.localeCompare(b.prov);
       if (diff !== 0) return diff;
     }
-    return (a.rank - b.rank) || compareByMetric(a.kbps, b.kbps, true) || compareByMetric(a.latencyMs, b.latencyMs, false) || a.prov.localeCompare(b.prov);
+    return (a.rank - b.rank) || (a.unverified - b.unverified) || compareByMetric(a.kbps, b.kbps, true) || compareByMetric(a.latencyMs, b.latencyMs, false) || a.prov.localeCompare(b.prov);
   });
   for (let i = 0; i < decorated.length; i++) list[i] = decorated[i].s;
   return list;
@@ -2911,9 +2913,43 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
     seenBase.add(b);
     combinedCodes.push(norm);
   };
-  for (const c of collectAudioLangCodes(videoStream, vidLang)) pushCode(c);
-  for (const g of donorGroups) {
-    pushCode(g.langCode);
+  const vidAudioCodes = collectAudioLangCodes(videoStream, vidLang);
+  const donorLangCodes = (Array.isArray(donorGroups) ? donorGroups : [])
+    .map(g => String(g?.langCode || "").toLowerCase().trim())
+    .filter(c => c && c !== "und");
+  const availCodes = [...vidAudioCodes, ...donorLangCodes];
+  const findAvailCode = (target) => {
+    const norm = String(target || "").toLowerCase().trim();
+    if (!norm || norm === "und") return null;
+    const base = norm.slice(0, 2);
+    return availCodes.find(c => c === norm) || availCodes.find(c => c.slice(0, 2) === base) || null;
+  };
+  const cfgLangs = (Array.isArray(cfg?.langs) && cfg.langs.length)
+    ? cfg.langs.map(c => String(c || "").toLowerCase().trim()).filter(c => c && c !== "und")
+    : [];
+  const allowedBases = new Set([
+    ...cfgLangs.map(c => c.slice(0, 2)),
+    ...donorLangCodes.map(c => c.slice(0, 2)),
+    ...(defaultLangCode ? [String(defaultLangCode).toLowerCase().trim().slice(0, 2)] : []),
+  ]);
+  if (defaultLangCode) {
+    const defHit = findAvailCode(defaultLangCode);
+    if (defHit) pushCode(defHit);
+  }
+  if (!cfgLangs.length || cfgLangs.some(c => c.slice(0, 2) === vidLang.slice(0, 2))) {
+    const vidHit = findAvailCode(vidLang);
+    if (vidHit) pushCode(vidHit);
+  }
+  for (const lc of cfgLangs) {
+    const hit = findAvailCode(lc);
+    if (hit) pushCode(hit);
+  }
+  for (const dc of donorLangCodes) pushCode(dc);
+  for (const vc of vidAudioCodes) {
+    if (!allowedBases.size || allowedBases.has(vc.slice(0, 2))) pushCode(vc);
+  }
+  if (!combinedCodes.length) {
+    for (const vc of vidAudioCodes) pushCode(vc);
   }
   const mergedLangNames = combinedCodes.map(c => MUXER.langDisplayName(c));
 
@@ -3525,12 +3561,49 @@ function parseHlsMediaMeta(txt, baseUrl) {
   }
   return meta;
 }
+function isRealVideoStream(x) {
+  return !!(x && x.codec_type === "video" && !x.disposition?.attached_pic && !/^(?:mjpeg|png|webp|bmp|gif|tiff?)$/i.test(String(x.codec_name || "")));
+}
+function pickBestFfprobeVideoStream(streamsArr) {
+  const allVideo = (Array.isArray(streamsArr) ? streamsArr : []).filter(x => x && x.codec_type === "video");
+  if (!allVideo.length) return null;
+  const realVideo = allVideo.filter(isRealVideoStream);
+  const videoStreams = realVideo.length ? realVideo : allVideo;
+  let best = videoStreams[0];
+  let bestArea = (Number(best.width) || 0) * (Number(best.height) || 0);
+  let bestH = Number(best.height) || 0;
+  for (let i = 1; i < videoStreams.length; i++) {
+    const v = videoStreams[i];
+    const w = Number(v.width) || 0;
+    const h = Number(v.height) || 0;
+    const area = w * h;
+    if (area > bestArea || (area === bestArea && h > bestH)) {
+      best = v;
+      bestArea = area;
+      bestH = h;
+    }
+  }
+  return best;
+}
 function extractFfprobeMediaMeta(data, url) {
   const streamsArr = Array.isArray(data?.streams) ? data.streams : [];
-  const vst = streamsArr.find(x => x.codec_type === "video") || null;
+  const realVideoStreams = streamsArr.filter(isRealVideoStream);
+  const vst = pickBestFfprobeVideoStream(streamsArr);
   const audioStreams = streamsArr.filter(x => x.codec_type === "audio");
   const subStreams = streamsArr.filter(x => x.codec_type === "subtitle");
-  const meta = { hdr: null, bitDepth: null, vcodec: null, fps: null, interlaced: false, is3d: false, acodec: null, channels: null, container: null, audioCount: audioStreams.length, subCount: subStreams.length, cc: false, commentary: false, ad: false };
+  const fn = String(data?.format?.format_name || "").toLowerCase();
+  const isMultiVariantHls = fn.includes("hls") || realVideoStreams.length > 1 || isLikelyHlsUrl(url);
+  const countDistinctTracks = (arr) => {
+    if (!isMultiVariantHls || arr.length <= 1) return arr.length;
+    const sigs = new Set();
+    for (const st of arr) {
+      const lang = normalizeAudioLangCode(st?.tags?.language) || String(st?.tags?.language || "").toLowerCase().trim();
+      const title = String(st?.tags?.title || "").toLowerCase().trim();
+      sigs.add(lang + "|" + title);
+    }
+    return sigs.size;
+  };
+  const meta = { hdr: null, bitDepth: null, vcodec: null, fps: null, interlaced: false, is3d: false, acodec: null, channels: null, container: null, audioCount: countDistinctTracks(audioStreams), subCount: countDistinctTracks(subStreams), cc: false, commentary: false, ad: false };
   if (vst) {
     const cn = String(vst.codec_name || "").toLowerCase();
     const prof = String(vst.profile || "").toLowerCase();
@@ -3631,7 +3704,6 @@ function extractFfprobeMediaMeta(data, url) {
   for (const sb of subStreams) {
     if (sb.disposition?.hearing_impaired) meta.cc = true;
   }
-  const fn = String(data?.format?.format_name || "").toLowerCase();
   if (fn.includes("matroska")) meta.container = "MKV";
   else if (fn.includes("mp4") || fn.includes("mov")) meta.container = "MP4";
   else if (fn.includes("mpegts")) meta.container = "TS";
@@ -3792,7 +3864,7 @@ function probeStreamVideoInfo(s) {
     const isHls = !!s?._needsProxy || isLikelyHlsUrl(u);
     const needsLocalHttp = process.env.FFMPEG_HTTP_PROXY === "1" && /^https:\/\//i.test(u);
     const target = (isHls || needsLocalHttp) ? proxyUrl("http://127.0.0.1:" + PORT, u, headers, isHls ? "s.m3u8" : "s.mp4") : u;
-    const args = ["-v", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-rw_timeout", "4500000", ...(isHls ? ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"] : []), "-analyzeduration", "2500000", "-probesize", "2500000"];
+    const args = ["-v", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-rw_timeout", "3400000", ...(isHls ? ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"] : []), "-analyzeduration", "2500000", "-probesize", "2500000"];
     if (!isHls && !needsLocalHttp) {
       const hdrLines = Object.entries(headers)
         .filter(([k]) => /^[!#$%&'*+\-.^_\x60|~0-9a-z]+$/i.test(String(k || "")))
@@ -3800,16 +3872,16 @@ function probeStreamVideoInfo(s) {
         .join("\r\n");
       if (hdrLines) args.push("-headers", hdrLines + "\r\n");
     }
-    args.push("-show_entries", "stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,pix_fmt,color_transfer,field_order,avg_frame_rate,r_frame_rate,channels,channel_layout:stream_disposition=default,comment,visual_impaired,hearing_impaired:stream_tags=language,title:stream_side_data=side_data_type,dv_profile,el_present_flag,dv_bl_signal_compatibility_id:format=bit_rate,format_name", "-of", "json", "-i", target);
+    args.push("-show_entries", "stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,pix_fmt,color_transfer,field_order,avg_frame_rate,r_frame_rate,channels,channel_layout:stream_disposition=default,comment,visual_impaired,hearing_impaired,attached_pic:stream_tags=language,title:stream_side_data=side_data_type,dv_profile,el_present_flag,dv_bl_signal_compatibility_id:format=bit_rate,format_name", "-of", "json", "-i", target);
     return new Promise(resolve => {
-      require("child_process").execFile(FFPROBE, args, { timeout: 5500, windowsHide: true }, (err, out) => {
+      require("child_process").execFile(FFPROBE, args, { timeout: 4200, windowsHide: true }, (err, out) => {
         let res = null, kbps = null, mediaMeta = null;
         const audioSet = new Set();
         const subSet = new Set();
         try {
           const data = JSON.parse(String(out || "{}"));
           const streamsArr = Array.isArray(data.streams) ? data.streams : [];
-          const vst = streamsArr.find(x => x.codec_type === "video") || null;
+          const vst = pickBestFfprobeVideoStream(streamsArr);
           if (vst) res = dimsToRes(vst.width, vst.height);
           for (const ast of streamsArr) {
             if (ast.codec_type === "audio") {
@@ -4202,6 +4274,7 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
   }
   if (topUnprobed.length || topDirect.length || topHls.length) {
     let timer;
+    let phaseClosed = false;
     try {
       const mixTasks = [
         ...topUnprobed.map(s => ({ kind: 'metric', s })),
@@ -4210,9 +4283,11 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
       ];
       await Promise.race([
         runPool(mixTasks, IS_TERMUX ? 3 : IS_LOW_MEM ? 4 : 6, async ({ kind, s, needMetric }) => {
+          if (phaseClosed) return;
           try {
             if (kind === 'metric' || ((kind === 'hls' || kind === 'direct') && needMetric)) {
               const m = await probeOneStreamMetric(s, isTv);
+              if (phaseClosed) return;
               s._kbps = m.kbps;
               s._latencyMs = m.latencyMs;
               if (m.isDead) s._isDead = true;
@@ -4226,9 +4301,11 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
               }
               if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
             }
+            if (phaseClosed) return;
             if (kind === 'hls') {
               if (s._isDead) return;
               const h = await probeHlsPlayableForMix(s);
+              if (phaseClosed) return;
               if (h.dead) s._isDead = true;
               if (h.muxIncompatible) s._muxIncompatible = true;
             } else if (kind === 'direct') {
@@ -4236,6 +4313,7 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
               const reqHdrs = s?.behaviorHints?.proxyHeaders?.request || {};
               const estKbps = s._kbps || parseHintBitrate((s.name || "") + " " + (s.title || ""), isTv) || 0;
               const dh = await probeDirectRangeHealth(s.url, reqHdrs, estKbps);
+              if (phaseClosed) return;
               if (dh.dead) s._isDead = true;
               if (dh.throttled) s._muxThrottled = true;
             }
@@ -4243,7 +4321,10 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
         }),
         new Promise(resolve => { timer = setTimeout(resolve, Math.max(1500, budgetMs || 4500)); }),
       ]);
-    } finally { clearTimeout(timer); }
+    } finally {
+      phaseClosed = true;
+      clearTimeout(timer);
+    }
   }
   const live = filterLiveStreams(candidates);
   const unthrottled = live.filter(s => !s._muxThrottled);
@@ -4294,14 +4375,17 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     : (Date.now() + defaultEnrichTotalMs);
   {
     let metricTimer;
+    let phaseClosed = false;
     const maxProbeCount = cfg?._mixFast ? 10 : (IS_TERMUX ? 16 : IS_LOW_MEM ? 20 : 26);
     const baseMetricMs = cfg?._mixFast ? 3000 : (IS_TERMUX ? 3400 : 4200);
     const metricBudgetMs = Math.max(1500, Math.min(baseMetricMs, Math.floor((enrichDeadlineAt - Date.now()) * 0.58)));
     try {
       await Promise.race([
         runPool(toProbe.slice(0, maxProbeCount), IS_TERMUX ? 6 : IS_LOW_MEM ? 8 : 10, async (s) => {
+          if (phaseClosed) return;
           try {
             const m = await probeOneStreamMetric(s, isTv);
+            if (phaseClosed) return;
             s._kbps = m.kbps;
             s._latencyMs = m.latencyMs;
             if (m.isDead) s._isDead = true;
@@ -4318,7 +4402,10 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
         }),
         new Promise(r => { metricTimer = setTimeout(r, metricBudgetMs); }),
       ]);
-    } finally { clearTimeout(metricTimer); }
+    } finally {
+      phaseClosed = true;
+      clearTimeout(metricTimer);
+    }
   }
   sortStreamsForCfg(filtered, cfg);
   const ffCand = [];
@@ -4335,13 +4422,20 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   const remForFf = enrichDeadlineAt - Date.now() - 800;
   if (ffCand.length && remForFf >= 1200) {
     let ffTimer;
+    let phaseClosed = false;
     const ffBudgetMs = Math.min(IS_TERMUX ? 3000 : 4500, remForFf);
     try {
       await Promise.race([
         runPool(ffCand, Math.max(2, MAX_FFPROBE_CONCURRENCY * 2), async (s) => {
+          if (phaseClosed) return;
           try {
             const info = await probeStreamVideoInfo(s);
-            if (info.res) applyVerifiedResolution(s, info.res);
+            if (phaseClosed) return;
+            if (info.res) {
+              const isHlsStream = !!(s._needsProxy || isLikelyHlsUrl(s.url));
+              const keepHigherHlsRes = isHlsStream && s._realRes && ((RES_RANK[info.res] ?? 9) > (RES_RANK[s._realRes] ?? 9));
+              if (!keepHigherHlsRes) applyVerifiedResolution(s, info.res);
+            }
             if (info.kbps && info.kbps > 0) s._kbps = info.kbps;
             if (info.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, info.mediaMeta);
             if (Array.isArray(info.audioLangs) && info.audioLangs.length) {
@@ -4353,9 +4447,12 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
         }),
         new Promise(r => { ffTimer = setTimeout(r, ffBudgetMs); }),
       ]);
-    } finally { clearTimeout(ffTimer); }
+    } finally {
+      phaseClosed = true;
+      clearTimeout(ffTimer);
+    }
   }
-  const verified = filtered.filter(s => {
+  const isStreamVerifiedAndAllowed = (s) => {
     if (s._isDead) return false;
     const r = s._realRes || detectResolution(s.name) || detectResolution(s.title);
     if (s._realRes && !ALLOWED_RES.has(s._realRes)) return false;
@@ -4389,13 +4486,18 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
       }
     }
     return isQualAllowed(r, cfg);
-  });
+  };
+  const hasAliveVerified = (arr) => arr.some(x => !x._isDead && !x._unverifiedHighFailed && (x._latencyMs > 0 || x._realRes || x._mediaMeta?.vcodec));
+  let verified = filtered.filter(isStreamVerifiedAndAllowed);
   sortStreamsForCfg(verified, cfg, hubCtx?.slug);
   const capFrom = (src) => {
     const counts = Object.create(null);
     const outList = [];
+    const dropUnverifiedHigh = hasAliveVerified(src);
     for (const s of src) {
       if (s._isDead) continue;
+      if (dropUnverifiedHigh && s._unverifiedHighFailed) continue;
+      if (s._realRes && !ALLOWED_RES.has(s._realRes)) continue;
       if (cfg && cfg.dubOnly && !cfg._mixFast) {
         const targetLang = hubCtx?.slug || s._hubLang || "";
         if (targetLang) {
@@ -4421,30 +4523,82 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   // (or. HDHub 1080p dosyaya "2160p" yaziyor); ffprobe her kovada yalnizca ilk birkac adayi oldugu icin
   // olculmeyen bir kaynak 2160p kartini kapabiliyordu. Sonuc URL bazinda onbellekte, tekrar istekte hizli doner.
   if (!cfg?._mixFast) {
-    const hardEnd = Number.isFinite(hubCtx?.deadlineAt) ? hubCtx.deadlineAt : (Date.now() + 3500);
+    const hardEnd = Number.isFinite(hubCtx?.deadlineAt) ? Math.min(hubCtx.deadlineAt + 1200, Date.now() + 4500) : (Date.now() + 4500);
     for (let round = 0; round < 2; round++) {
-      const claimHigh = capped.filter(s => !s._realRes && !s._isDead && ["4320p", "2160p", "1440p"].includes(detectResolution(s.name) || detectResolution(s.title)));
-      const budgetMs = Math.min(3500, hardEnd - Date.now());
+      const claimHigh = capped.filter(s => !s._realRes && !s._isDead && !s._unverifiedHighFailed && ["4320p", "2160p", "1440p"].includes(detectResolution(s.name) || detectResolution(s.title)));
+      const budgetMs = Math.min(4500, hardEnd - Date.now());
       if (!claimHigh.length || budgetMs < 1200) break;
       let changed = false;
       let hiTimer;
+      let phaseClosed = false;
       try {
         await Promise.race([
           runPool(claimHigh, Math.max(2, MAX_FFPROBE_CONCURRENCY), async (s) => {
+            if (phaseClosed) return;
             try {
               const claimed = detectResolution(s.name) || detectResolution(s.title);
-              const info = await probeStreamVideoInfo(s);
-              if (info.res) { applyVerifiedResolution(s, info.res); if (info.res !== claimed) changed = true; }
-              if (info.kbps && info.kbps > 0) s._kbps = info.kbps;
-              if (info.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, info.mediaMeta);
-              if (Array.isArray(info.audioLangs) && info.audioLangs.length) s._audioLangs = info.audioLangs;
-              if (Array.isArray(info.subLangs) && info.subLangs.length) s._subLangs = info.subLangs;
+              const needMetric = !Number.isFinite(s._latencyMs) || s._latencyMs <= 0;
+              const metricJob = needMetric
+                ? probeOneStreamMetric(s, isTv).then(m => {
+                    if (phaseClosed || !m) return;
+                    if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; changed = true; }
+                    if (m.latencyMs) { s._latencyMs = m.latencyMs; changed = true; }
+                    if (m.isDead) { s._isDead = true; changed = true; }
+                    if (m.muxIncompatible) s._muxIncompatible = true;
+                    if (m.needsProxy) s._needsProxy = true;
+                    if (m.res && !s._realRes) {
+                      applyVerifiedResolution(s, m.res);
+                      if (m.res !== claimed) changed = true;
+                    }
+                    if (m.mediaMeta) s._mediaMeta = mergeMediaMeta(s._mediaMeta, m.mediaMeta);
+                    if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
+                      s._audioLangs = m.audioLangs;
+                      if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, m.audioLangs);
+                    }
+                    if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
+                  }).catch(() => {})
+                : Promise.resolve();
+              const ffJob = probeStreamVideoInfo(s).then(info => {
+                if (phaseClosed || !info) return;
+                if (info.res) {
+                  const isHlsStream = !!(s._needsProxy || isLikelyHlsUrl(s.url));
+                  const keepHigherHlsRes = isHlsStream && s._realRes && ((RES_RANK[info.res] ?? 9) > (RES_RANK[s._realRes] ?? 9));
+                  if (!keepHigherHlsRes) {
+                    applyVerifiedResolution(s, info.res);
+                    if (info.res !== claimed) changed = true;
+                  }
+                }
+                if (info.kbps && info.kbps > 0) { s._kbps = info.kbps; changed = true; }
+                if (info.mediaMeta) { s._mediaMeta = mergeMediaMeta(s._mediaMeta, info.mediaMeta); changed = true; }
+                if (Array.isArray(info.audioLangs) && info.audioLangs.length) {
+                  s._audioLangs = info.audioLangs;
+                  if (hubCtx?.mediaKey) recordCrossHubAudio(hubCtx.mediaKey, s, info.audioLangs);
+                }
+                if (Array.isArray(info.subLangs) && info.subLangs.length) s._subLangs = info.subLangs;
+              }).catch(() => {});
+              await Promise.all([metricJob, ffJob]);
+              if (phaseClosed) return;
+              if (!s._isDead && !s._realRes && !(s._latencyMs > 0) && !s._mediaMeta?.vcodec) {
+                s._unverifiedHighFailed = true;
+                changed = true;
+              }
             } catch {}
           }),
           new Promise(r => { hiTimer = setTimeout(r, budgetMs); }),
         ]);
-      } finally { clearTimeout(hiTimer); }
+      } finally {
+        phaseClosed = true;
+        clearTimeout(hiTimer);
+      }
+      for (const s of claimHigh) {
+        if (!s._isDead && !s._realRes && !(s._latencyMs > 0) && !s._mediaMeta?.vcodec && !s._unverifiedHighFailed) {
+          s._unverifiedHighFailed = true;
+          changed = true;
+        }
+      }
       if (!changed) break;
+      const dropUnverifiedHigh = hasAliveVerified(verified);
+      verified = verified.filter(s => isStreamVerifiedAndAllowed(s) && !(dropUnverifiedHigh && s._unverifiedHighFailed));
       sortStreamsForCfg(verified, cfg, hubCtx?.slug);
       const re = capFrom(verified);
       capped.length = 0;
@@ -4456,12 +4610,15 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   if (!cfg?._mixFast && unprobed.length && remForUnprobed >= 600) {
     let updated = false;
     let unprobedTimer;
+    let phaseClosed = false;
     const unprobedBudgetMs = Math.min(2000, remForUnprobed);
     try {
       await Promise.race([
         runPool(unprobed, IS_TERMUX ? 6 : IS_LOW_MEM ? 8 : 10, async (s) => {
+          if (phaseClosed) return;
           try {
             const m = await probeOneStreamMetric(s, isTv);
+            if (phaseClosed) return;
             if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; updated = true; }
             if (m.latencyMs) { s._latencyMs = m.latencyMs; updated = true; }
             if (m.isDead) { s._isDead = true; updated = true; }
@@ -4478,21 +4635,15 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
         }),
         new Promise(r => { unprobedTimer = setTimeout(r, unprobedBudgetMs); }),
       ]);
-    } finally { clearTimeout(unprobedTimer); }
+    } finally {
+      phaseClosed = true;
+      clearTimeout(unprobedTimer);
+    }
     if (updated) {
-      sortStreamsForCfg(capped, cfg, hubCtx?.slug);
-      const reCounts = Object.create(null);
-      const reCapped = [];
-      for (const s of capped) {
-        const res = s._realRes || detectResolution(s.name) || detectResolution(s.title);
-        const bucket = qualBucket(res);
-        const lim = limitForBucket(bucket, cfg);
-        const cur = reCounts[bucket] || 0;
-        if (lim > 0 && cur >= lim) continue;
-        reCounts[bucket] = cur + 1;
-        reCapped.push(s);
-        if (cfg && cfg.hubLim > 0 && reCapped.length >= cfg.hubLim) break;
-      }
+      const dropUnverifiedHigh = hasAliveVerified(verified);
+      verified = verified.filter(s => isStreamVerifiedAndAllowed(s) && !(dropUnverifiedHigh && s._unverifiedHighFailed));
+      sortStreamsForCfg(verified, cfg, hubCtx?.slug);
+      const reCapped = capFrom(verified);
       capped.length = 0;
       capped.push(...reCapped);
     }
@@ -4748,7 +4899,7 @@ function parseId(type, id) {
 
 // ─── Query providers ──────────────────────────────────────────────────────────
 const ALLOWED_RES = new Set(['4320p', '2160p', '1440p', '1080p', '720p', '576p', '480p']);
-const RES_RANK = { '4320p': -1, '2160p': 0, '1440p': 1, '1080p': 2, '720p': 3, '576p': 4, '480p': 5 };
+const RES_RANK = { '4320p': -1, '2160p': 0, '1440p': 1, '1080p': 2, '720p': 3, '576p': 4, '480p': 5, '360p': 6, '240p': 7, '144p': 8 };
 function zwSortPrefix(idx) {
   const n = Math.max(0, Math.min(255, idx | 0));
   let p = '';
@@ -4786,12 +4937,13 @@ function normalizeLabel(text) {
 function detectResolutionFromUrl(url) {
   let t = String(url || "");
   try { t = decodeURIComponent(t); } catch {}
-  if (/\b2160p\b|3840[x\u00d7]2160/i.test(t)) return "2160p";
-  if (/\b1440p\b|2560[x\u00d7]1440/i.test(t)) return "1440p";
-  if (/\b1080p\b|1920[x\u00d7]1080/i.test(t)) return "1080p";
-  if (/\b720p\b|1280[x\u00d7]720/i.test(t)) return "720p";
-  if (/\b576p\b/i.test(t)) return "576p";
-  if (/\b480p\b|854[x\u00d7]480/i.test(t)) return "480p";
+  if (/(?:^|[^0-9a-z]|[\/_\-.?&=][a-z])4320p(?=$|[^0-9a-z])|7680[x\u00d7]4320/i.test(t)) return "4320p";
+  if (/(?:^|[^0-9a-z]|[\/_\-.?&=][a-z])2160p(?=$|[^0-9a-z])|3840[x\u00d7]2160/i.test(t)) return "2160p";
+  if (/(?:^|[^0-9a-z]|[\/_\-.?&=][a-z])1440p(?=$|[^0-9a-z])|2560[x\u00d7]1440/i.test(t)) return "1440p";
+  if (/(?:^|[^0-9a-z]|[\/_\-.?&=][a-z])1080p(?=$|[^0-9a-z])|1920[x\u00d7]1080/i.test(t)) return "1080p";
+  if (/(?:^|[^0-9a-z]|[\/_\-.?&=][a-z])720p(?=$|[^0-9a-z])|1280[x\u00d7]720/i.test(t)) return "720p";
+  if (/(?:^|[^0-9a-z]|[\/_\-.?&=][a-z])576p(?=$|[^0-9a-z])/i.test(t)) return "576p";
+  if (/(?:^|[^0-9a-z]|[\/_\-.?&=][a-z])480p(?=$|[^0-9a-z])|854[x\u00d7]480/i.test(t)) return "480p";
   return null;
 }
 async function probeHlsResolution(url, headers) {
@@ -5056,8 +5208,8 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
       if (!s?.url || isTorrentStream(s)) continue;
       const provObj = activeProviders[i];
       const providerName = provObj.meta.name;
-      if (effectiveType === 'tv' && providerName === 'SinemaCX') continue;
       const rawName = s.name || providerName;
+      if (effectiveType === 'tv' && (/^sinemacx$/i.test(providerName) || (s._fromTrHub && /\bsinemacx\b/i.test(rawName)))) continue;
       if (isNonAnimation && (isAnimeOnlyProvider(provObj.meta?.id) || isAnimeOnlyProvider(providerName) || (s._fromTrHub && isAnimeOnlyProvider(rawName)))) continue;
       const rawTitle = [s.title, s.quality, s.size].filter(Boolean).join(' · ') || '';
       if (isLiveStream(s, rawName, rawTitle)) continue;
