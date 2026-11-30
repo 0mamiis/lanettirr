@@ -4277,20 +4277,20 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
         }
       }
     }
-    if (cfg && cfg.dubOnly && !cfg._mixFast) {
-      const targetLang = hubCtx?.slug || s._hubLang || "";
-      if (targetLang) {
-        if (!hasHubLangDub(s, targetLang)) return false;
-      } else if (Array.isArray(cfg.langs) && cfg.langs.length) {
-        if (!cfg.langs.some(lc => hasHubLangDub(s, lc))) return false;
-      }
-    }
     return isQualAllowed(r, cfg);
   });
   sortStreamsForCfg(verified, cfg, hubCtx?.slug);
   const counts = Object.create(null);
   const capped = [];
   for (const s of verified) {
+    if (cfg && cfg.dubOnly && !cfg._mixFast) {
+      const targetLang = hubCtx?.slug || s._hubLang || "";
+      if (targetLang) {
+        if (!hasHubLangDub(s, targetLang)) continue;
+      } else if (Array.isArray(cfg.langs) && cfg.langs.length) {
+        if (!cfg.langs.some(lc => hasHubLangDub(s, lc))) continue;
+      }
+    }
     const res = s._realRes || detectResolution(s.name) || detectResolution(s.title);
     const bucket = qualBucket(res);
     const lim = limitForBucket(bucket, cfg);
@@ -4761,7 +4761,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = 45, disab
   const fastMode = !!runOpts?.fast;
   const rawTimeoutMs = Math.max(fastMode ? 7000 : 10000, Math.min(90000, (parseInt(timeoutSec, 10) || 45) * 1000));
   const isOnlyTrHub = activeProviders.length === 1 && activeProviders[0].meta?.id === "trhub";
-  const trFloorMs = (IS_TERMUX || rawTimeoutMs <= 18000) ? Math.max(rawTimeoutMs, 18000) : Math.max(rawTimeoutMs, 26000);
+  const trFloorMs = Math.max(rawTimeoutMs, 15000);
   const baseTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 1500, 9000), 10500) : trFloorMs) : rawTimeoutMs;
   console.log(`🔍  ${mediaType} | ${tmdbId} | S${season??'-'}E${episode??'-'} | [${langs.join(",")}] | ${activeProviders.length} providers | to=${Math.round(baseTimeoutMs/1000)}s`);
 
@@ -5850,7 +5850,7 @@ function getHubSeqGate(key, slug) {
   g.t = now;
   return g;
 }
-function waitHubTurn(gate, slug, order) {
+function waitHubTurn(gate, slug, order, customMaxWaitMs) {
   const myIdx = order.indexOf(slug);
   if (myIdx <= 0) return Promise.resolve();
   const prevs = order.slice(0, myIdx);
@@ -5870,8 +5870,9 @@ function waitHubTurn(gate, slug, order) {
       if (idx !== -1) gate.waiters.splice(idx, 1);
       res();
     };
-    const maxWaitMs = order.includes("mix") ? 12000 : 18000;
-    const tm = setTimeout(finish, Math.min(maxWaitMs, myIdx * 10000));
+    const fallbackMax = order.includes("mix") ? 28000 : 24000;
+    const maxWaitMs = Number.isFinite(customMaxWaitMs) && customMaxWaitMs > 0 ? customMaxWaitMs : fallbackMax;
+    const tm = setTimeout(finish, maxWaitMs);
     const remGrace = graceRemaining();
     if (remGrace > 0) graceTm = setTimeout(check, remGrace + 10);
     gate.waiters.push(check);
@@ -7217,7 +7218,11 @@ async function handleHttpRequest(req, res) {
       seqGate = effCfg.hubSeq ? getHubSeqGate(prefix + "|" + stType + "|" + sid, slug) : null;
       if (seqGate) seqGate.seen.add(slug);
       const sendOrdered = async (payload) => {
-        if (seqGate) { await waitHubTurn(seqGate, slug, hubOrder); markHubDone(seqGate, slug); }
+        if (seqGate) {
+          const seqWaitMs = Math.max(28000, (effCfg.timeoutSec || 15) * 1000 + 16000);
+          await waitHubTurn(seqGate, slug, hubOrder, seqWaitMs);
+          markHubDone(seqGate, slug);
+        }
         json(res, 200, payload);
       };
       const mediaKey = stType + "|" + sid;
@@ -7235,13 +7240,14 @@ async function handleHttpRequest(req, res) {
           syncDynamicCs3(orderedLangs, effCfg.disabledRepos, { async: true }).catch(() => {});
         }
         const manyLangs = orderedLangs.length > 6;
-        const mixLangTimeout = manyLangs
-          ? Math.min(effCfg.timeoutSec || 15, 9)
-          : Math.min(effCfg.timeoutSec || 15, IS_TERMUX ? 13 : 15);
-        const mixLangCfg = { ...effCfg, timeoutSec: mixLangTimeout, _mixFast: true };
+        // For normal language counts (<=6), reuse the EXACT SAME full hub scrape (singleflight + full timeoutSec)
+        // so Mix Hub waits for all hubs to finish their full timeout instead of cutting off early or scraping twice!
+        const mixLangCfg = manyLangs
+          ? { ...effCfg, timeoutSec: Math.min(effCfg.timeoutSec || 15, 10), _mixFast: true }
+          : effCfg;
         const mixCollectBudgetMs = manyLangs
           ? Math.max(14000, Math.min(18000, (effCfg.timeoutSec || 15) * 1000))
-          : Math.max(18500, Math.min(22000, (effCfg.timeoutSec || 15) * 1000 + 5000));
+          : Math.max(26000, (effCfg.timeoutSec || 15) * 1000 + 12000);
         const mixDeadline = Date.now() + mixCollectBudgetMs;
         const mixAc = new AbortController();
         const hubMap = new Map();
@@ -7267,10 +7273,7 @@ async function handleHttpRequest(req, res) {
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
           if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
           try {
-            const perLangCfg = (lc === "tr" && !manyLangs)
-              ? { ...mixLangCfg, timeoutSec: Math.max(mixLangTimeout, IS_TERMUX ? 14 : 16) }
-              : mixLangCfg;
-            const entry = await getEnrichedHubStreams(stType, sid, lc, perLangCfg);
+            const entry = await getEnrichedHubStreams(stType, sid, lc, mixLangCfg);
             if (entry) hubMap.set(lc, entry);
           } catch {}
         });
