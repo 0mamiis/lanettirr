@@ -575,6 +575,10 @@
       {
         "name": "Ndeleng ID CS3",
         "url": "https://raw.githubusercontent.com/paranparanjare-bot/ndeleng/master/repo.json"
+      },
+      {
+        "name": "PagerOne ID CS3",
+        "url": "https://raw.githubusercontent.com/troublescope/PagerPlugin/main/repo.json"
       }
     ]
   },
