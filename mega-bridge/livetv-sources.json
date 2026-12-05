@@ -66,7 +66,7 @@
       "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/now.png",
       "streams": [
         {
-          "url": "https://uycyyuuzyh.turknet.ercdn.net/nphindgytw/nowtv/nowtv_720p.m3u8",
+          "url": "https://uycyyuuzyh.turknet.ercdn.net/nphindgytw/nowtv/nowtv.m3u8",
           "label": "NOW Official",
           "res": 720
         }
@@ -220,7 +220,7 @@
       "logo": "https://i.imgur.com/agn47sQ.png",
       "streams": [
         {
-          "url": "https://turkmedya-live.ercdn.net/tv360/tv360.m3u8",
+          "url": "https://360tv-live.lg.mncdn.com/tv360_turkmedya/live.m3u8",
           "label": "360 Official",
           "res": 720
         }
@@ -346,7 +346,7 @@
       "logo": "https://i.imgur.com/8FO41es.png",
       "streams": [
         {
-          "url": "https://turkmedya-live.ercdn.net/tv24/tv24.m3u8",
+          "url": "https://kanal24-live.lg.mncdn.com/kanal24_turkmedya/live.m3u8",
           "label": "24 TV Official",
           "res": 720
         }
@@ -930,7 +930,7 @@
       "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0b/BFM_TV_logo_%282019%29.svg/512px-BFM_TV_logo_%282019%29.svg.png",
       "streams": [
         {
-          "url": "https://ncdn-live-bfm.pfd.sfr.net/shls/LIVE$BFM_TV/index.m3u8?start=LIVE&end=END",
+          "url": "https://n-5-2.eu.cdn-redge.media/livehls/oeu/mt/live/bfm_tv/live.livx/playlist.m3u8",
           "label": "BFM Official",
           "res": 1080
         }

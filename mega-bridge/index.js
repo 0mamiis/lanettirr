@@ -1793,16 +1793,24 @@ sandboxFetch.__nuvioRetry = true;
 const FETCH_SHIM = Object.assign((...a) => sandboxFetch(...a), { default: (...a) => sandboxFetch(...a), __nuvioRetry: true });
 
 function sanitizeProviderCode(code) {
-  let s = String(code || '');
-  if (!s) return s;
+  const raw = String(code || '');
+  if (!raw) return raw;
+  let s = raw;
   if (s.includes('__FETCH_RETRY_PRELUDE__')) {
-    s = s.replace(/\/\*(?:(?!\*\/)[\s\S])*?__FETCH_RETRY_PRELUDE__(?:(?!\*\/)[\s\S])*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped fetch retry prelude */');
+    s = s.replace(/(^|\r?\n)[ \t]*\/\*[ \t]*__FETCH_RETRY_PRELUDE__(?:(?!\*\/)[\s\S])*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '$1/* stripped fetch retry prelude */');
   }
   if (s.includes('__CHAIN_RETRY_POSTLUDE__')) {
-    s = s.replace(/\/\*(?:(?!\*\/)[\s\S])*?__CHAIN_RETRY_POSTLUDE__(?:(?!\*\/)[\s\S])*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '/* stripped chain retry postlude */');
+    s = s.replace(/(^|\r?\n)[ \t]*\/\*[ \t]*__CHAIN_RETRY_POSTLUDE__(?:(?!\*\/)[\s\S])*?\*\/\s*\(function\s*\(\)\s*\{[\s\S]*?\}\)\(\);?/g, '$1/* stripped chain retry postlude */');
   }
   if (s.includes('Date.now')) {
     s = s.replace(/while\s*\(\s*Date\.now\(\)\s*-\s*[A-Za-z_$][\w$]*\s*<\s*[^)]+\)\s*\{\s*\}/g, '{}');
+  }
+  if (s !== raw) {
+    try {
+      new vm.Script(s, { filename: 'sanitize-check.js' });
+    } catch {
+      return raw;
+    }
   }
   return s;
 }
