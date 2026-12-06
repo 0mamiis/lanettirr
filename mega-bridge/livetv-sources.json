@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-01",
+  "updatedAt": "2026-12-06",
   "curated": [
     {
       "id": "trt1",
@@ -694,20 +694,6 @@
         {
           "url": "https://live.duhnet.tv/S2/HLS_LIVE/dreamturknp/playlist.m3u8",
           "label": "Dream Türk Official",
-          "res": 720
-        }
-      ]
-    },
-    {
-      "id": "number1tv",
-      "lang": "tr",
-      "name": "Number 1 TV",
-      "category": "Music",
-      "logo": "https://i.imgur.com/02cDIBi.png",
-      "streams": [
-        {
-          "url": "https://b01c02nl.mediatriple.net/videoonlylive/mtkgeuihrlfwlive/broadcast_5c9e17cd59e8b.smil/playlist.m3u8",
-          "label": "Number 1 Official",
           "res": 720
         }
       ]

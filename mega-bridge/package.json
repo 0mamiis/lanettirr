@@ -1,6 +1,6 @@
 {
   "name": "lanettirr",
-  "version": "2.1.25",
+  "version": "2.1.26",
   "description": "Lanettirr self-hosted VOD bridge for Nuvio, CloudStream (CS3), and Stremio",
   "main": "index.js",
   "engines": {
