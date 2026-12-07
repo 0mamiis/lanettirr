@@ -422,10 +422,11 @@ public final class NodeProcessManager {
         env.put("IS_ANDROID_APK", "1");
         env.put("MALLOC_ARENA_MAX", "2");
 
-        env.put("NU_CONC", is32 ? "3" : "4");
-        env.put("BB_CONC", is32 ? "3" : "4");
-        env.put("BB_THREADS", is32 ? "3" : "4");
-        env.put("BB_HTTP_THREADS", is32 ? "4" : "6");
+        env.put("NU_CONC", is32 ? "5" : "8");
+        env.put("UNPROVEN_CAP_MS", is32 ? "4000" : "4500");
+        env.put("BB_CONC", is32 ? "4" : "6");
+        env.put("BB_THREADS", is32 ? "3" : "5");
+        env.put("BB_HTTP_THREADS", is32 ? "4" : "8");
         env.put("BB_DYN_MAX_PER_LANG", is32 ? "6" : "10");
         env.put("BB_DYN_MAX_TOTAL", is32 ? "20" : "32");
         env.put("MEGA_PROV_CONC", is32 ? "12" : "16");

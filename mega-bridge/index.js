@@ -1993,7 +1993,7 @@ function buildTrHubProvider() {
         const softWait = hardWait;
         const txt = await httpGet(`${HUB_URL}/g/tr/stream/${stType}/${encodeURIComponent(stId)}.json?wait=${Math.round(softWait)}&hard=${Math.round(hardWait)}`, {}, reqTimeout, 0, { signal });
         const j = safeJson(txt);
-        return ((j && j.streams) || []).map((s) => {
+        const mapped = ((j && j.streams) || []).map((s) => {
           if (!s || !s.url) return null;
           let u = String(s.url);
           const headers = {};
@@ -2008,6 +2008,8 @@ function buildTrHubProvider() {
           const title = String(s.title || '').replace(/\r?\n/g, ' · ');
           return { name: s.name || 'TR Hub', title, url: u, headers, _fromTrHub: true };
         }).filter(Boolean);
+        if (j && j.partial) mapped._partial = true;
+        return mapped;
       } catch (e) {
         console.error('[TR Hub] getStreams failed:', e && e.message ? e.message : e);
         return [];
@@ -2574,7 +2576,8 @@ function streamAudioRank(streamOrName, preferSub, hubLang) {
     !base || s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base)
   ));
   const hasWrongVerifiedAudio = Boolean(base && s && Array.isArray(s._audioLangs) && s._audioLangs.length > 0 && !hasVerifiedAudio);
-  const isDub = hasVerifiedAudio || (!hasWrongVerifiedAudio && /\bDub\b|Dublaj|Dubbed/i.test(n));
+  const hasTrSesFlag = base === "tr" && /Ses\s*:[^\n•|]*?(?:🇹🇷|t[uü]rk[cç]e|turkish|\btr\b)/iu.test(n);
+  const isDub = hasVerifiedAudio || (!hasWrongVerifiedAudio && (/\bDub\b|Dublaj|Dubbed|[ÇC]ift\s*Ses|Dual\s*Audio|Dual\s*Ses|Multi\s*Audio/i.test(n) || hasTrSesFlag));
   const isSub = !isDub && (/\bSub\b|Altyaz|Subtitl|Subbed/i.test(n) || (hasWrongVerifiedAudio && Array.isArray(s._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)));
   if (preferSub) return isSub ? 0 : (isDub ? 2 : 1);
   return isDub ? 0 : (isSub ? 2 : 1);
@@ -2746,12 +2749,13 @@ function hasHubLangDub(s, langCode) {
     return s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base);
   }
   const nm = String(s?.name || "") + " " + String(s?.title || "");
+  const hasDubHint = /\bDub\b|Dublaj|Dubbed|[ÇC]ift\s*Ses|Dual\s*Audio|Dual\s*Ses|Multi\s*Audio/i.test(nm) || (base === "tr" && /Ses\s*:[^\n•|]*?(?:🇹🇷|t[uü]rk[cç]e|turkish|\btr\b)/iu.test(nm));
   if (/\bSub\b|Altyaz|Subtitl|Subbed|VOSTFR|Sub\s*Esp|Sub\s*Lat/i.test(nm)
-      && !/\bDub\b|Dublaj|Dubbed|Dual\s*Audio|Multi\s*Audio/i.test(nm)) {
+      && !hasDubHint) {
     return false;
   }
   if (Array.isArray(s?._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)
-      && !/\bDub\b|Dublaj|Dubbed|Dual\s*Audio|Multi\s*Audio/i.test(nm)) {
+      && !hasDubHint) {
     return false;
   }
   if (isSubOnlyForLang(s, langCode)) return false;
@@ -3150,10 +3154,10 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg, runOpts = null) 
     (effCfg.disabledProvs || []).join(","),
   ].join("|");
   const hit = enrichedHubCache.get(cacheKey);
-  if (hit && Date.now() - hit.t < 90000) return hit.v;
+  if (hit && Date.now() - hit.t < (hit.partial ? 10000 : 90000)) return hit.v;
   return singleflight(enrichedHubInflight, cacheKey, async () => {
     const hit2 = enrichedHubCache.get(cacheKey);
-    if (hit2 && Date.now() - hit2.t < 90000) return hit2.v;
+    if (hit2 && Date.now() - hit2.t < (hit2.partial ? 10000 : 90000)) return hit2.v;
     const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { fast: !!effCfg._mixFast });
     if (list && list._aborted) return { picked: [], allVerified: [] };
     const picked = await enrichAndApplyStreamControls(list, effCfg, stType === "series", { slug, mediaKey, deadlineAt: runOpts?.enrichDeadlineAt || null });
@@ -3162,7 +3166,7 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg, runOpts = null) 
     for (const s of allVerified) if (s && !s._hubLang) s._hubLang = slug;
     const v = { picked, allVerified };
     if (picked.length > 0 || allVerified.length > 0) {
-      enrichedHubCache.set(cacheKey, { t: Date.now(), v });
+      enrichedHubCache.set(cacheKey, { t: Date.now(), partial: Boolean(list && list._partial), v });
       capMap(enrichedHubCache, IS_LOW_MEM ? 100 : 320);
     }
     return v;
@@ -5231,12 +5235,14 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   }
 
   const streams = [];
+  let anyPartial = false;
   const singleHub = (Array.isArray(langs) && langs.length === 1) ? String(langs[0]).toLowerCase() : null;
   const CODE_TO_EN = Object.assign({ tr: "Turkish" }, Object.fromEntries(LANGS.map(l => [l[2], l[0]])));
   const reqTitleNorm = requestedTitle ? String(requestedTitle).trim() : "";
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
     if (r.status === 'rejected') continue;
+    if (r.value && r.value._partial) anyPartial = true;
     for (const s of (r.value || [])) {
       if (!s?.url || isTorrentStream(s)) continue;
       const provObj = activeProviders[i];
@@ -5383,6 +5389,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   });
   console.log('  -> after dedupe: ' + unique.length + '\n');
   unique.all = streams;
+  if (anyPartial) unique._partial = true;
   if (waveEntry && waveEntry.superseded) unique._aborted = true;
   return unique;
 }
@@ -5419,7 +5426,8 @@ async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = DEF
   const hit = streamCache.get(k);
   const wantTo = parseInt(timeoutSec, 10) || DEFAULT_TIMEOUT_SEC;
   const fastMode = !!runOpts?.fast;
-  if (hit && Date.now() - hit.t < 600000 && (hit.to || DEFAULT_TIMEOUT_SEC) >= wantTo && (!hit.fast || fastMode)) return hit.v;
+  const hitTtl = hit?.partial ? 10000 : 600000;
+  if (hit && Date.now() - hit.t < hitTtl && (hit.to || DEFAULT_TIMEOUT_SEC) >= wantTo && (!hit.fast || fastMode)) return hit.v;
   for (const entry of inflightStreams.values()) {
     if (entry.k === k && (!entry.fast || fastMode) && entry.to >= wantTo && (!fastMode || entry.to <= wantTo + 4)) {
       return entry.prom;
@@ -5431,7 +5439,7 @@ async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = DEF
   const entry = { k, to: wantTo, fast: fastMode, prom: null };
   const prom = getStreams(type, id, langs, wantTo, disabledRepos, disabledProvs, runOpts).then(v => {
     if (v && !v._aborted && (v.length > 0 || (v.all && v.all.length > 0))) {
-      streamCache.set(k, { t: Date.now(), to: wantTo, fast: fastMode, v });
+      streamCache.set(k, { t: Date.now(), to: wantTo, fast: fastMode, partial: Boolean(v._partial), v });
       capMap(streamCache, IS_TERMUX ? 120 : IS_LOW_MEM ? 160 : 320);
     }
     return v;
