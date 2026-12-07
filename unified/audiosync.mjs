@@ -10,6 +10,73 @@ import net from 'node:net';
 import path from 'node:path';
 
 const ALLOWED_SYNC_LOCAL_PORTS = new Set([String(process.env.BRIDGE_PORT || 7000), String(process.env.HUB_PORT || 7100), String(process.env.EGRESS_PORT || 7301), String(process.env.MEGA_PORT || 17410)]);
+const ALLOWED_SYNC_LOCAL_PATH = /^\/(?:px(?:\/|$)|(?:tx|p|tl|mx)\/)/;
+
+function parseIpv6Groups(raw) {
+  let s = String(raw || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!s) return null;
+  const lastColon = s.lastIndexOf(':');
+  if (lastColon >= 0 && s.slice(lastColon + 1).includes('.')) {
+    const v4 = s.slice(lastColon + 1).split('.').map(Number);
+    if (v4.length !== 4 || v4.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    s = s.slice(0, lastColon + 1) + hi + ':' + lo;
+  }
+  const parts = s.split('::');
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(':') : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (parts.length === 1 ? missing !== 0 : missing < 0) return null;
+  const full = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups = [];
+  for (const h of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(h)) return null;
+    groups.push(parseInt(h, 16));
+  }
+  return groups;
+}
+function isPrivSyncV4(ip) {
+  const p = String(ip || '').split('.').map(Number);
+  return p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)
+    || p[0] === 0 || p[0] === 10 || p[0] === 127
+    || (p[0] === 100 && p[1] >= 64 && p[1] <= 127)
+    || (p[0] === 169 && p[1] === 254)
+    || (p[0] === 172 && p[1] >= 16 && p[1] <= 31)
+    || (p[0] === 192 && p[1] === 168)
+    || p[0] >= 224;
+}
+function isPrivSyncV6(raw) {
+  const g = parseIpv6Groups(raw);
+  if (!g) return true;
+  // ::/96 (unspecified, ::1 loopback, IPv4-compatible ::x.x.x.x)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true;
+  // ::ffff:0:0/96 (IPv4-mapped, both dotted and hex like ::ffff:7f00:1)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) return true;
+  // ::ffff:0:0:0/96 (SIIT)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return true;
+  // 64:ff9b::/96 (NAT64 well-known) and 64:ff9b:1::/48 (NAT64 local)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 0x0001)) return true;
+  // 2002::/16 (6to4)
+  if (g[0] === 0x2002) return true;
+  // 2001::/32 (Teredo)
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  // 100::/64 (discard-only)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+  // fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast)
+  if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00) return true;
+  return false;
+}
+function isAllowedLocalSyncUrl(u) {
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  return host === '127.0.0.1' && ALLOWED_SYNC_LOCAL_PORTS.has(port) && ALLOWED_SYNC_LOCAL_PATH.test(u.pathname || '');
+}
+
 export function isSafeSyncSource(raw) {
   const s = String(raw || '').trim();
   if (!s || s.startsWith('-')) return false;
@@ -17,31 +84,25 @@ export function isSafeSyncSource(raw) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   if (!host) return false;
-  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
-  if (host === '127.0.0.1' && ALLOWED_SYNC_LOCAL_PORTS.has(port)) return true;
+  if (isAllowedLocalSyncUrl(u)) return true;
   if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
   const v = net.isIP(host);
-  if (v === 4) {
-    const p = host.split('.').map(Number);
-    if (p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224) return false;
-  } else if (v === 6) {
-    if (host === '::' || host === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(host) || /^::ffff:/i.test(host)) return false;
-  }
+  if (v === 4) return !isPrivSyncV4(host);
+  if (v === 6) return !isPrivSyncV6(host);
   return true;
 }
 function isPrivSyncIp(ip) {
-  const s = String(ip || '').replace(/^\[|\]$/g, '').toLowerCase().replace(/^::ffff:/, '');
+  const s = String(ip || '').replace(/^\[|\]$/g, '').toLowerCase();
   const v = net.isIP(s);
-  if (v === 4) { const p = s.split('.').map(Number); return p.length !== 4 || p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224; }
-  if (v === 6) return s === '::' || s === '::1' || /^(fe[89ab]|fc|fd|ff)/i.test(s);
+  if (v === 4) return isPrivSyncV4(s);
+  if (v === 6) return isPrivSyncV6(s);
   return true;
 }
 export async function isSafeSyncSourceAsync(raw) {
   if (!isSafeSyncSource(raw)) return false;
   let u; try { u = new URL(String(raw || '').trim()); } catch { return false; }
+  if (isAllowedLocalSyncUrl(u)) return true;
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
-  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
-  if (host === '127.0.0.1' && ALLOWED_SYNC_LOCAL_PORTS.has(port)) return true;
   if (net.isIP(host)) return !isPrivSyncIp(host);
   try {
     const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
@@ -49,6 +110,34 @@ export async function isSafeSyncSourceAsync(raw) {
   } catch {
     return false;
   }
+}
+async function resolveSafeSyncSource(raw, maxRedirects = 5) {
+  const trimmed = String(raw || '').trim();
+  if (!(await isSafeSyncSourceAsync(trimmed))) return null;
+  let u; try { u = new URL(trimmed); } catch { return null; }
+  if (isAllowedLocalSyncUrl(u)) return u.href;
+  let cur = u.href;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    if (!(await isSafeSyncSourceAsync(cur))) return null;
+    let r;
+    try {
+      r = await fetch(cur, { method: 'GET', headers: { Range: 'bytes=0-0' }, redirect: 'manual', signal: AbortSignal.timeout(10000) });
+    } catch {
+      return null;
+    }
+    if (r.status >= 300 && r.status < 400) {
+      const loc = r.headers.get('location');
+      try { await r.body?.cancel(); } catch {}
+      if (!loc) return cur;
+      let nxt;
+      try { nxt = new URL(loc, cur).href; } catch { return null; }
+      cur = nxt;
+      continue;
+    }
+    try { await r.body?.cancel(); } catch {}
+    return cur;
+  }
+  return null;
 }
 
 function resolveBin(name) {
@@ -91,23 +180,30 @@ const BAND_EDGES = [1, 8, 16, 32, 64, 127];
 
 function runFfmpeg(args, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const p = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', ...args], { windowsHide: true });
+    const p = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks = [];
-    const timer = setTimeout(() => { p.kill(); reject(new Error('ffmpeg timeout')); }, timeoutMs);
+    let killTimer = null;
+    const timer = setTimeout(() => {
+      try { p.kill(); } catch {}
+      killTimer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 2000);
+      killTimer.unref?.();
+      reject(new Error('ffmpeg timeout'));
+    }, timeoutMs);
     p.stdout.on('data', d => chunks.push(d));
-    p.on('error', e => { clearTimeout(timer); reject(e); });
-    p.on('close', () => { clearTimeout(timer); resolve(Buffer.concat(chunks)); });
+    p.on('error', e => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); reject(e); });
+    p.on('close', () => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve(Buffer.concat(chunks)); });
   });
 }
 
 // Try several (seek position, stream map) combinations until one yields data.
 async function decodeWithFallbacks(src, startSec, durSec, outArgs, maps, minBytes, timeoutMs) {
-  if (!isSafeSyncSource(src)) throw new Error('forbidden sync source');
+  const safeSrc = await resolveSafeSyncSource(src);
+  if (!safeSrc) throw new Error('forbidden sync source');
   let lastErr = 'no data';
   for (const seekAfter of [false, true]) {
     for (const map of maps) {
       const seek = ['-ss', String(startSec), '-t', String(durSec)];
-      const input = seekAfter ? ['-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-i', src, ...seek] : [...seek, '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-i', src];
+      const input = seekAfter ? ['-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-i', safeSrc, ...seek] : [...seek, '-protocol_whitelist', 'http,https,tcp,tls,crypto,data', '-i', safeSrc];
       try {
         const buf = await runFfmpeg([...input, '-map', map, ...outArgs, '-'], timeoutMs);
         if (buf.length >= minBytes) return buf;
@@ -204,7 +300,14 @@ export async function decodeVideoMotion(src, startSec, durSec, timeoutMs = 12000
 export function correlate(a, b, maxLagSec = 60, frameSec = FRAME_SEC) {
   const A = Array.isArray(a) ? a : [a];
   const B = Array.isArray(b) ? b : [b];
-  const len = Math.min(A[0].length, B[0].length);
+  const guard = Math.round(1 / frameSec);
+  if (!Array.isArray(A) || !Array.isArray(B) || A.length === 0 || A.length !== B.length || !A[0] || !B[0]) {
+    return { delayMs: 0, corr: 0, second: 0, margin: 0 };
+  }
+  const len = Math.min(...A.map(x => (x && x.length) || 0), ...B.map(x => (x && x.length) || 0));
+  if (!Number.isFinite(len) || len < 2 * guard + 2) {
+    return { delayMs: 0, corr: 0, second: 0, margin: 0 };
+  }
   let n = 1;
   while (n < 2 * len) n <<= 1;
   const cr = new Float64Array(n), ci = new Float64Array(n);
@@ -225,17 +328,18 @@ export function correlate(a, b, maxLagSec = 60, frameSec = FRAME_SEC) {
   for (let k = -maxLag; k <= maxLag; k++) vals.push(cr[(k + n) % n] / (len * A.length));
   let bi = 0;
   for (let i = 1; i < vals.length; i++) if (vals[i] > vals[bi]) bi = i;
-  const guard = Math.round(1 / frameSec);
   let second = -Infinity;
   for (let i = 0; i < vals.length; i++) if (Math.abs(i - bi) > guard && vals[i] > second) second = vals[i];
+  const margin = Number.isFinite(second) ? vals[bi] - second : 0;
+  const safeSecond = Number.isFinite(second) ? second : 0;
   let frac = 0;
   if (bi > 0 && bi < vals.length - 1) {
     const y0 = vals[bi - 1], y1 = vals[bi], y2 = vals[bi + 1];
     const den = y0 - 2 * y1 + y2;
-    if (den !== 0) frac = 0.5 * (y0 - y2) / den;
+    if (den !== 0) frac = Math.max(-0.5, Math.min(0.5, 0.5 * (y0 - y2) / den));
   }
   const lag = bi - maxLag + frac;
-  return { delayMs: Math.round(lag * frameSec * 1000), corr: vals[bi], second, margin: vals[bi] - second };
+  return { delayMs: Math.round(lag * frameSec * 1000), corr: vals[bi], second: safeSecond, margin };
 }
 
 function normalizeCopy(x) {
@@ -267,25 +371,35 @@ export function decide(results, tolMs = 90) {
     if (!accepted) continue;
     if (!best || weight > best.weight) best = { group, windows, methods, weight };
   }
-  if (!best) return { ok: false, reason: valid.length ? 'measurements disagree' : 'no clear match', results };
+  if (!best) return { ok: false, delayMs: 0, reason: valid.length ? 'measurements disagree' : 'no clear match', results };
   // weighted mean of the agreeing measurements; audio counts a little more than video
   let wsum = 0, dsum = 0;
   for (const r of best.group) { const w = r.margin * (r.method === 'audio' ? 1 : 0.7); wsum += w; dsum += w * r.delayMs; }
+  if (!Number.isFinite(wsum) || wsum <= 0) return { ok: false, delayMs: 0, reason: 'invalid weights', results };
   const delayMs = Math.round(dsum / wsum);
+  if (!Number.isFinite(delayMs)) return { ok: false, delayMs: 0, reason: 'invalid delay', results };
   const confidence = best.windows >= 2 && best.methods >= 2 ? 'high' : (best.windows >= 2 || best.methods >= 2 ? 'good' : 'medium');
   return { ok: true, delayMs, confidence, votes: best.group.length, windows: best.windows, methods: best.methods, results };
 }
 
-export function probeLanguages(src, timeoutMs = 40000) {
+export async function probeLanguages(src, timeoutMs = 40000) {
+  const safeSrc = await resolveSafeSyncSource(src);
+  if (!safeSrc) return [];
   return new Promise(resolve => {
     const probe = ffprobePath();
     let out = '';
     let p;
-    try { p = spawn(probe, ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream_tags=language', '-of', 'csv=p=0', src], { windowsHide: true }); } catch { return resolve([]); }
-    const timer = setTimeout(() => { try { p.kill(); } catch {} resolve([]); }, timeoutMs);
+    try { p = spawn(probe, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-select_streams', 'a', '-show_entries', 'stream_tags=language', '-of', 'csv=p=0', '-i', safeSrc], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return resolve([]); }
+    let killTimer = null;
+    const timer = setTimeout(() => {
+      try { p.kill(); } catch {}
+      killTimer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 2000);
+      killTimer.unref?.();
+      resolve([]);
+    }, timeoutMs);
     p.stdout.on('data', d => { out += d; });
-    p.on('error', () => { clearTimeout(timer); resolve([]); });
-    p.on('close', () => { clearTimeout(timer); resolve(out.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(Boolean)); });
+    p.on('error', () => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve([]); });
+    p.on('close', () => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve(out.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(Boolean)); });
   });
 }
 

@@ -29,24 +29,109 @@ const IS_LOW_MEM = (() => {
 	return memBytes > 0 && memBytes <= 4.5 * 1024 * 1024 * 1024;
 })();
 
+function parseIPv6(ip) {
+	let s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
+	if (!s) return null;
+	const lastColon = s.lastIndexOf(":");
+	if (lastColon !== -1 && s.slice(lastColon + 1).includes(".")) {
+		const v4 = s.slice(lastColon + 1);
+		if (!net.isIPv4(v4)) return null;
+		const [a, b, c, d] = v4.split(".").map(Number);
+		s = s.slice(0, lastColon + 1) + ((a << 8) | b).toString(16) + ":" + ((c << 8) | d).toString(16);
+	}
+	const parts = s.split("::");
+	if (parts.length > 2) return null;
+	const left = parts[0] ? parts[0].split(":") : [];
+	const right = parts.length === 2 && parts[1] ? parts[1].split(":") : [];
+	const missing = parts.length === 2 ? 8 - (left.length + right.length) : 0;
+	if (missing < 0 || (parts.length === 1 && left.length !== 8)) return null;
+	const full = [...left, ...Array(missing).fill("0"), ...right];
+	if (full.length !== 8) return null;
+	const words = [];
+	for (const w of full) {
+		if (!/^[0-9a-f]{1,4}$/.test(w)) return null;
+		words.push(parseInt(w, 16));
+	}
+	return words;
+}
+
 function privateIp(ip) {
-	if (net.isIPv4(ip)) {
-		const [a, b, c] = ip.split(".").map(Number);
+	const clean = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
+	if (net.isIPv4(clean)) {
+		const [a, b, c] = clean.split(".").map(Number);
 		return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
 	}
-	const s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
-	if (!s || s === "::1" || s === "::" || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(s) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(s)) return true;
-	if (/^(fe[89ab]|fc|fd|ff)/i.test(s)) return true;
-	const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(s);
-	if (m4) return privateIp(m4[1]);
-	const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(s);
-	if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return privateIp([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join(".")); }
+	const w = parseIPv6(clean);
+	if (!w) return true;
+	const [g0, g1, g2, g3, g4, g5, g6, g7] = w;
+	if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) return true; // ::/96 (::, ::1, IPv4-compatible)
+	if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0xffff) {
+		return privateIp([(g6 >> 8) & 255, g6 & 255, (g7 >> 8) & 255, g7 & 255].join(".")); // ::ffff:0:0/96
+	}
+	if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true; // ::ffff:0:0:0/96 SIIT
+	if (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001)) return true; // 64:ff9b::/96 & 64:ff9b:1::/48
+	if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // 100::/64
+	if (g0 === 0x2002) return true; // 2002::/16 6to4
+	if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8)) return true; // 2001::/32 Teredo & 2001:db8::/32
+	if ((g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0 || (g0 & 0xff00) === 0xff00) return true;
 	return false;
 }
 async function assertPublic(host) {
-	if (net.isIP(host)) { if (privateIp(host)) throw new Error("blocked private address"); return; }
-	const answers = await dns.lookup(host, { all: true });
+	const clean = String(host || "").replace(/^\[|\]$/g, "");
+	if (net.isIP(clean)) { if (privateIp(clean)) throw new Error("blocked private address"); return; }
+	const answers = await dns.lookup(clean, { all: true });
 	if (!answers.length || answers.some((a) => privateIp(a.address))) throw new Error("blocked private address");
+}
+
+async function readBodyCapped(res, maxBytes) {
+	if (!res.body || typeof res.body.getReader !== "function") {
+		const buf = Buffer.from(await res.arrayBuffer());
+		return buf.length > maxBytes ? buf.subarray(0, maxBytes) : buf;
+	}
+	const reader = res.body.getReader();
+	const chunks = [];
+	let total = 0;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || !value.byteLength) continue;
+			const remaining = maxBytes - total;
+			if (value.byteLength >= remaining) {
+				chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining));
+				total += remaining;
+				try { await reader.cancel(); } catch {}
+				break;
+			}
+			chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+			total += value.byteLength;
+		}
+	} finally {
+		try { reader.releaseLock(); } catch {}
+	}
+	return Buffer.concat(chunks, total);
+}
+
+function readFileCapped(filePath, maxBytes) {
+	let fd;
+	try {
+		fd = fs.openSync(filePath, "r");
+		const stat = fs.fstatSync(fd);
+		const toRead = Math.min(stat.size, maxBytes);
+		if (toRead <= 0) return Buffer.alloc(0);
+		const buf = Buffer.allocUnsafe(toRead);
+		let offset = 0;
+		while (offset < toRead) {
+			const n = fs.readSync(fd, buf, offset, toRead - offset, offset);
+			if (n <= 0) break;
+			offset += n;
+		}
+		return offset === toRead ? buf : buf.subarray(0, offset);
+	} catch {
+		return Buffer.alloc(0);
+	} finally {
+		if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+	}
 }
 
 async function nodeFetch(p, ua, ctx) {
@@ -77,8 +162,7 @@ async function nodeFetch(p, ua, ctx) {
 				if (res.status === 303 || ((res.status === 301 || res.status === 302) && curMethod === "POST")) { curMethod = "GET"; curBody = undefined; }
 				continue;
 			}
-			let buf = Buffer.from(await res.arrayBuffer());
-			if (buf.length > MAX_BODY) buf = buf.subarray(0, MAX_BODY);
+			const buf = await readBodyCapped(res, MAX_BODY);
 			const h = {}; res.headers.forEach((v, k) => { h[k.toLowerCase()] = v; });
 			return { returnValue: true, ok: res.status >= 200 && res.status < 300, status: res.status, statusText: res.statusText || "", url: url.toString(), headers: h, body: buf.toString("utf8"), bodyBase64: buf.toString("base64") };
 		} finally {
@@ -134,25 +218,35 @@ async function curlFetch(p, ua, ctx) {
 			wout = await new Promise((resolve, reject) => {
 				if (ctx?.signal?.aborted || ctx?.isDone?.()) return reject(new Error("aborted"));
 				let settled = false;
+				let onSigAbort;
+				const cleanupSig = () => { if (onSigAbort && ctx?.signal) { try { ctx.signal.removeEventListener("abort", onSigAbort); } catch {} } };
     const cp = execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => {
 					ctx?.activeProcs?.delete(cp);
+					cleanupSig();
 					if (settled) return;
 					settled = true;
 					if (ctx?.signal?.aborted || ctx?.isDone?.()) return reject(new Error("aborted"));
 					return stdout ? resolve(stdout) : reject(err || new Error("curl failed"));
 				});
 				ctx?.activeProcs?.add(cp);
-				cp.once("exit", () => ctx?.activeProcs?.delete(cp));
-				cp.once("close", () => ctx?.activeProcs?.delete(cp));
-				if (ctx?.signal?.aborted || ctx?.isDone?.()) {
+				cp.once("exit", () => { ctx?.activeProcs?.delete(cp); cleanupSig(); });
+				cp.once("close", () => { ctx?.activeProcs?.delete(cp); cleanupSig(); });
+				onSigAbort = () => {
 					ctx?.activeProcs?.delete(cp);
+					cleanupSig();
 					try { cp.kill("SIGKILL"); } catch {}
 					if (!settled) { settled = true; reject(new Error("aborted")); }
+				};
+				if (ctx?.signal) ctx.signal.addEventListener("abort", onSigAbort, { once: true });
+				if (ctx?.signal?.aborted || ctx?.isDone?.()) {
+					onSigAbort();
 					return;
 				}
-				if (curInput) { cp.stdin.write(curInput); } cp.stdin.end();
+				cp.stdin?.on("error", () => {});
+				if (curInput) { cp.stdin?.write(curInput); }
+				cp.stdin?.end();
 			});
-			try { body = fs.readFileSync(out); } catch {}
+			body = readFileCapped(out, MAX_BODY);
 			try { headersText = fs.readFileSync(hdr, "utf8"); } catch {}
 		} finally {
 			try { fs.unlinkSync(out); } catch {}
@@ -180,53 +274,137 @@ const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 const TIMER_SHIM = "(function(){ var g = globalThis; if (typeof g.setTimeout === 'undefined') { g.setTimeout = function(fn, ms){ if (typeof fn === 'function' && (ms || 0) <= 60) { Promise.resolve().then(function(){ try { fn(); } catch (e) {} }); } return 0; }; g.clearTimeout = function(){}; g.setInterval = function(){ return 0; }; g.clearInterval = function(){}; } if (typeof g.queueMicrotask === 'undefined') g.queueMicrotask = function(fn){ Promise.resolve().then(fn); }; })();\n";
 
+const WORKER_POOL_MAX = IS_LOW_MEM ? 3 : 8;
+const WORKER_MAX_USES = IS_LOW_MEM ? 5 : 24;
+const WORKER_IDLE_MS = 15000;
+const idleWorkers = [];
+
+function dropIdleWorker(entry, terminate = true) {
+	if (!entry) return;
+	const idx = idleWorkers.indexOf(entry);
+	if (idx !== -1) idleWorkers.splice(idx, 1);
+	if (entry.idleTimer) { clearTimeout(entry.idleTimer); entry.idleTimer = null; }
+	if (entry.onIdleError) { entry.w.off("error", entry.onIdleError); entry.onIdleError = null; }
+	if (entry.onIdleExit) { entry.w.off("exit", entry.onIdleExit); entry.onIdleExit = null; }
+	if (terminate) entry.w.terminate().catch(() => {});
+}
+
+function acquireWorker() {
+	while (idleWorkers.length > 0) {
+		const entry = idleWorkers.pop();
+		dropIdleWorker(entry, false);
+		try { entry.w.ref(); } catch {}
+		return { entry, reused: true };
+	}
+	const resourceLimits = IS_LOW_MEM
+		? { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16 }
+		: { maxOldGenerationSizeMb: 256 };
+	const w = new Worker(path.join(dir, "nvwrk.mjs"), { resourceLimits });
+	return { entry: { w, uses: 0, idleTimer: null, onIdleError: null, onIdleExit: null }, reused: false };
+}
+
+function releaseWorker(entry, canReuse) {
+	if (!entry || !entry.w) return;
+	if (!canReuse || entry.uses >= WORKER_MAX_USES || idleWorkers.length >= WORKER_POOL_MAX) {
+		entry.w.terminate().catch(() => {});
+		return;
+	}
+	entry.onIdleError = () => dropIdleWorker(entry, true);
+	entry.onIdleExit = () => dropIdleWorker(entry, false);
+	entry.w.on("error", entry.onIdleError);
+	entry.w.on("exit", entry.onIdleExit);
+	entry.idleTimer = setTimeout(() => dropIdleWorker(entry, true), WORKER_IDLE_MS);
+	entry.idleTimer.unref?.();
+	try { entry.w.unref(); } catch {}
+	idleWorkers.push(entry);
+}
+
+export function shutdownWorkerPool() {
+	while (idleWorkers.length > 0) dropIdleWorker(idleWorkers[idleWorkers.length - 1], true);
+}
+
 export function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000, signal }) {
 	if (signal?.aborted) return Promise.reject(Object.assign(new Error("aborted"), { logs: [] }));
 	return new Promise((resolve, reject) => {
 		code = TIMER_SHIM + code;
-		const resourceLimits = IS_LOW_MEM
-			? { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 32 }
-			: { maxOldGenerationSizeMb: 256 };
-		const w = new Worker(path.join(dir, "nvwrk.mjs"), { resourceLimits });
+		const { entry, reused } = acquireWorker();
+		const w = entry.w;
 		const logs = [];
 		const activeFetches = new Set();
 		const activeProcs = new Set();
+		const requestControllers = new Map();
 		let done = false;
 		const fetchCtx = { signal, activeFetches, activeProcs, isDone: () => done };
 		let t = null;
 		const onAbort = () => finish(new Error("aborted"));
-		const cleanup = () => {
+		const sendExecute = () => {
+			w.postMessage({ type: "execute", executionId: "x" + Date.now(), code, filename, scraperId, settings, profileId: "", repositoryId: "", tmdbApiKey,
+				args: { tmdbId: String(args.tmdbId), mediaType: args.mediaType, season: args.season ?? null, episode: args.episode ?? null },
+				quota: { maxCodeBytes: 5 * 1024 * 1024, maxFetchBytes: MAX_BODY, maxResultsPerScraper: 150, maxResults: 150, providerTimeoutMs: timeoutMs, maxDocuments: 8, maxDomElements: 10000, memoryLimitBytes: (IS_LOW_MEM ? 32 : 64) * 1024 * 1024, maxConcurrent: 10, globalTimeoutMs: timeoutMs },
+				timeoutMs, deadline: Date.now() + timeoutMs });
+		};
+		const onError = (e) => finish(e);
+		const onExit = (exitCode) => { if (!done) finish(new Error("worker exited (" + exitCode + ")")); };
+		const onMessage = async (m) => {
+			if (done) return;
+			if (m.type === "ready") {
+				sendExecute();
+			} else if (m.type === "fetch") {
+				const rid = m.requestId;
+				const reqCtrl = new AbortController();
+				if (rid != null) requestControllers.set(rid, reqCtrl);
+				const reqSignal = signal ? AbortSignal.any([signal, reqCtrl.signal]) : reqCtrl.signal;
+				const reqCtx = { ...fetchCtx, signal: reqSignal };
+				try {
+					const payload = await hostFetch(m.payload || {}, DEFAULT_UA, reqCtx);
+					if (!done && !reqCtrl.signal.aborted) w.postMessage({ type: "fetchResult", requestId: rid, payload });
+				} catch (e) {
+					if (!done && !reqCtrl.signal.aborted) w.postMessage({ type: "fetchResult", requestId: rid, error: String(e.message || e) });
+				} finally {
+					if (rid != null && requestControllers.get(rid) === reqCtrl) requestControllers.delete(rid);
+				}
+			} else if (m.type === "cancel") {
+				const rid = m.requestId;
+				const reqCtrl = rid != null ? requestControllers.get(rid) : null;
+				if (reqCtrl) {
+					requestControllers.delete(rid);
+					try { reqCtrl.abort(); } catch {}
+				}
+			} else if (m.type === "pluginLog") { logs.push(String(m.message || "").slice(0, 1800)); }
+			else if (m.type === "result") finish(null, Array.isArray(m.results) ? m.results : []);
+			else if (m.type === "error") finish(new Error(String(m.error || "plugin error")));
+		};
+		const cleanup = (canReuse) => {
 			if (t) { clearTimeout(t); t = null; }
 			if (signal) { try { signal.removeEventListener("abort", onAbort); } catch {} }
+			w.off("error", onError);
+			w.off("exit", onExit);
+			w.off("message", onMessage);
+			for (const ctrl of requestControllers.values()) { try { ctrl.abort(); } catch {} }
+			requestControllers.clear();
 			for (const ctrl of activeFetches) { try { ctrl.abort(); } catch {} }
 			activeFetches.clear();
 			for (const cp of activeProcs) { try { cp.kill("SIGKILL"); } catch {} }
 			activeProcs.clear();
-			w.terminate().catch(() => {});
+			entry.uses++;
+			releaseWorker(entry, canReuse);
 		};
-		const finish = (err, val) => { if (done) return; done = true; cleanup(); err ? reject(Object.assign(err, { logs })) : resolve({ results: val, logs }); };
+		const finish = (err, val) => {
+			if (done) return;
+			done = true;
+			const canReuse = !err && !(signal && signal.aborted) && requestControllers.size === 0 && activeFetches.size === 0 && activeProcs.size === 0;
+			cleanup(canReuse);
+			err ? reject(Object.assign(err, { logs })) : resolve({ results: val, logs });
+		};
 		if (signal) {
 			if (signal.aborted) { finish(new Error("aborted")); return; }
 			signal.addEventListener("abort", onAbort, { once: true });
 		}
 		t = setTimeout(() => finish(new Error("timeout")), timeoutMs);
-		w.on("error", (e) => finish(e));
-		w.on("exit", (exitCode) => { if (!done) finish(new Error("worker exited (" + exitCode + ")")); });
-		w.on("message", async (m) => {
-			if (done) return;
-			if (m.type === "ready") {
-				w.postMessage({ type: "execute", executionId: "x" + Date.now(), code, filename, scraperId, settings, profileId: "", repositoryId: "", tmdbApiKey,
-					args: { tmdbId: String(args.tmdbId), mediaType: args.mediaType, season: args.season ?? null, episode: args.episode ?? null },
-					quota: { maxCodeBytes: 5 * 1024 * 1024, maxFetchBytes: MAX_BODY, maxResultsPerScraper: 150, maxResults: 150, providerTimeoutMs: timeoutMs, maxDocuments: 8, maxDomElements: 10000, memoryLimitBytes: 64 * 1024 * 1024, maxConcurrent: 10, globalTimeoutMs: timeoutMs },
-					timeoutMs, deadline: Date.now() + timeoutMs });
-			} else if (m.type === "fetch") {
-				const rid = m.requestId;
-				try { const payload = await hostFetch(m.payload || {}, DEFAULT_UA, fetchCtx); if (!done) w.postMessage({ type: "fetchResult", requestId: rid, payload }); }
-				catch (e) { if (!done) w.postMessage({ type: "fetchResult", requestId: rid, error: String(e.message || e) }); }
-			} else if (m.type === "pluginLog") { logs.push(String(m.message || "").slice(0, 1800)); }
-			else if (m.type === "result") finish(null, Array.isArray(m.results) ? m.results : []);
-			else if (m.type === "error") finish(new Error(String(m.error || "plugin error")));
-		});
+		w.on("error", onError);
+		w.on("exit", onExit);
+		w.on("message", onMessage);
+		if (reused) sendExecute();
 	});
 }
 

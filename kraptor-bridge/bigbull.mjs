@@ -55,11 +55,12 @@ function pickResult(results, titles, year) {
   return bestScore >= 90 ? best : null;
 }
 
-function pickEpisode(episodes, season, episode) {
+export function pickEpisode(episodes, season, episode) {
   const eps = episodes || [];
   const seasons = new Set(eps.map((e) => e.season).filter((s) => s != null));
-  let hit = eps.find((e) => e.episode === episode && (e.season === season || (e.season == null && (season === 1 || seasons.size === 0))));
-  if (!hit && seasons.size === 0) hit = eps.find((e) => e.episode === episode);
+  const allowSeasonless = season !== 0 && (season === 1 || seasons.size === 0);
+  let hit = eps.find((e) => e.episode === episode && (e.season === season || (e.season == null && allowSeasonless)));
+  if (!hit && season !== 0 && seasons.size === 0) hit = eps.find((e) => e.episode === episode);
   return hit || null;
 }
 

@@ -92,6 +92,8 @@ function Test-IsProtectedRelativePath {
         'cloudflared.exe',
         'mega-bridge/saved-config.json',
         'mega-bridge/blacklist.json',
+        'mega-bridge/custom-repos.json',
+        'mega-bridge/custom-m3u.json',
         'saved-config.json',
         'blacklist.json',
         'trhub/speed.json',
@@ -163,10 +165,19 @@ function Resolve-MegaPort {
 
 $tempWork = Join-Path $env:TEMP ("lanettirr-upd-" + [Guid]::NewGuid().ToString("N"))
 $backupDir = Join-Path $tempWork "backup"
-$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json", "saved-config.json", "blacklist.json")
+$rollbackDir = Join-Path $tempWork "rollback"
+$rollbackFiles = New-Object System.Collections.Generic.List[string]
+$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json", "mega-bridge\custom-repos.json", "mega-bridge\custom-m3u.json", "saved-config.json", "blacklist.json")
 $stoppedForUpdate = $false
+$copyPhaseStarted = $false
 
 try {
+    if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
+        throw ("Gecersiz Repo formati: " + $Repo)
+    }
+    if (($Branch -notmatch '^[A-Za-z0-9._/-]+$') -or $Branch.StartsWith('-') -or $Branch.Contains('..')) {
+        throw ("Gecersiz Branch formati: " + $Branch)
+    }
     Say "=== Lanettirr Guncelleyici ===" "Cyan"
     Write-UpdateStatus -Running $true -Stage "starting" -Percent 5 -Message "Starting update..."
 
@@ -198,16 +209,26 @@ try {
     $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
     $useGit = (Test-Path -LiteralPath $gitDir) -and ($null -ne $gitCmd)
 
+    if (-not $NoRestart) {
+        $stopPreUpdate = Join-Path $Root "scripts\stop-all.ps1"
+        if (Test-Path -LiteralPath $stopPreUpdate) {
+            if ($FromUi) { Start-Sleep -Milliseconds 300 }
+            try { & $stopPreUpdate -ExcludePid $PID | Out-Null } catch {}
+            Start-Sleep -Milliseconds 800
+            $stoppedForUpdate = $true
+        }
+    }
+
     if ($useGit) {
         Say "[2/5] Git uzerinden son surum cekiliyor..." "Cyan"
         Write-UpdateStatus -Running $true -Stage "download" -Percent 35 -Message "Fetching latest version via Git..."
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            & $gitCmd.Source -C $Root fetch origin $Branch --depth 1 2>&1 | Out-Null
+            & $gitCmd.Source -C $Root fetch --depth 1 origin -- $Branch 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "git fetch basarisiz oldu." }
             Write-UpdateStatus -Running $true -Stage "extract" -Percent 55 -Message "Applying updated files..."
-            & $gitCmd.Source -C $Root reset --hard ("origin/" + $Branch) 2>&1 | Out-Null
+            & $gitCmd.Source -C $Root reset --hard ("origin/" + $Branch) -- 2>&1 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "git reset basarisiz oldu." }
         } finally {
             $ErrorActionPreference = $prevEap
@@ -241,40 +262,35 @@ try {
 
         $srcPrefix = $srcRoot.FullName.TrimEnd("\") + "\"
         $files = Get-ChildItem -LiteralPath $srcRoot.FullName -Recurse -File
+        New-Item -ItemType Directory -Path $rollbackDir -Force | Out-Null
+        $copyPhaseStarted = $true
         foreach ($f in $files) {
             $rel = $f.FullName.Substring($srcPrefix.Length)
             if (Test-IsProtectedRelativePath $rel) { continue }
             $dest = Join-Path $Root $rel
+            if (Test-Path -LiteralPath $dest) {
+                $rbDst = Join-Path $rollbackDir $rel
+                $rbDir = Split-Path -Parent $rbDst
+                if ($rbDir -and (-not (Test-Path -LiteralPath $rbDir))) {
+                    New-Item -ItemType Directory -Path $rbDir -Force | Out-Null
+                }
+                Copy-Item -LiteralPath $dest -Destination $rbDst -Force
+                $rollbackFiles.Add($rel)
+            }
             $destDir = Split-Path -Parent $dest
             if ($destDir -and (-not (Test-Path -LiteralPath $destDir))) {
                 New-Item -ItemType Directory -Path $destDir -Force | Out-Null
             }
-            try {
-                Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
-            } catch {
-                if ((-not $NoRestart) -and (-not $stoppedForUpdate)) {
-                    $stopLock = Join-Path $Root "scripts\stop-all.ps1"
-                    if (Test-Path -LiteralPath $stopLock) {
-                        if ($FromUi) { Start-Sleep -Milliseconds 300 }
-                        try { & $stopLock -ExcludePid $PID | Out-Null } catch {}
-                        Start-Sleep -Milliseconds 800
-                        $stoppedForUpdate = $true
-                        Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
-                    } else {
-                        throw
-                    }
-                } else {
-                    throw
-                }
-            }
+            Copy-Item -LiteralPath $f.FullName -Destination $dest -Force
         }
+        $copyPhaseStarted = $false
         try { Get-ChildItem -Path $Root -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue } catch {}
     }
 
     foreach ($rel in $preserveFiles) {
         $bak = Join-Path $backupDir $rel
         $dst = Join-Path $Root $rel
-        if ((Test-Path -LiteralPath $bak) -and (-not (Test-Path -LiteralPath $dst))) {
+        if (Test-Path -LiteralPath $bak) {
             $dstDir = Split-Path -Parent $dst
             if ($dstDir) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
             Copy-Item -LiteralPath $bak -Destination $dst -Force
@@ -325,13 +341,20 @@ try {
             & $startScript | Out-Null
         }
         $megaPort = Resolve-MegaPort
+        $healthy = $false
         $deadline = (Get-Date).AddSeconds(25)
         while ((Get-Date) -lt $deadline) {
             try {
                 $r = Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:" + $megaPort + "/health") -TimeoutSec 3
-                if ($r.StatusCode -eq 200) { break }
+                if ($r.StatusCode -eq 200) {
+                    $healthy = $true
+                    break
+                }
             } catch {}
             Start-Sleep -Milliseconds 500
+        }
+        if (-not $healthy) {
+            throw ("Guncelleme sonrasi saglik kontrolu basarisiz (port " + $megaPort + ").")
         }
     }
 
@@ -339,7 +362,16 @@ try {
     Say ("[OK] Guncelleme tamamlandi! Aktif surum: v" + $script:CurrentVersion) "Green"
 } catch {
     $errMsg = $_.Exception.Message
-    try { Write-UpdateStatus -Running $false -Stage "error" -Percent $script:LastPercent -Message "Update failed" -Done $false -ErrorText $errMsg } catch {}
+    if ($copyPhaseStarted -and ($rollbackFiles.Count -gt 0)) {
+        foreach ($rbRel in $rollbackFiles) {
+            $rbSrc = Join-Path $rollbackDir $rbRel
+            $rbDest = Join-Path $Root $rbRel
+            if (Test-Path -LiteralPath $rbSrc) {
+                try { Copy-Item -LiteralPath $rbSrc -Destination $rbDest -Force } catch {}
+            }
+        }
+    }
+    try { Write-UpdateStatus -Running $false -Stage "error" -Percent $script:LastPercent -Message "Update failed" -Done $true -ErrorText $errMsg } catch {}
     if (-not $FromUi) { Write-Host ("[HATA] Guncelleme basarisiz: " + $errMsg) -ForegroundColor Red }
     exit 1
 } finally {

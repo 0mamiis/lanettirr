@@ -104,6 +104,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private FrameLayout updateProgressTrack;
     private View updateProgressFill;
     private ApkUpdater.UpdateInfo pendingUpdateInfo = null;
+    private String dismissedUpdateVersion = null;
     private File pendingInstallApk = null;
     private File downloadedUpdateApk = null;
     private boolean apkDownloading = false;
@@ -129,6 +130,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private Button btnBootAction;
 
     private WebView webView;
+    private volatile String lastWebViewUrl = null;
     private boolean webLoadedOnce = false;
     private boolean webPageReady = false;
     private boolean mainFrameFailed = false;
@@ -136,6 +138,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private boolean autoStarted = false;
     private boolean tvModeActive = false;
     private boolean tvWebViewOpen = false;
+    private boolean tvCursorPreferred = true;
     private LinearLayout tvWebBar;
     private Button btnTvBackDashboard;
     private Button btnTvCursorToggle;
@@ -211,6 +214,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     @Override
     protected void onResume() {
         super.onResume();
+        if (webView != null) webView.onResume();
         updateBatteryButtonVisibility();
         LanettirrService.StatusSnapshot snap = LanettirrService.getState();
         onStateChanged(snap);
@@ -236,19 +240,22 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     @Override
     protected void onPause() {
         super.onPause();
+        if (webView != null) webView.onPause();
         ui.removeCallbacks(periodicApkUpdateCheck);
     }
 
     @Override
     protected void onDestroy() {
-        ui.removeCallbacks(logPreviewTicker);
-        ui.removeCallbacks(webRetryRunnable);
+        ui.removeCallbacksAndMessages(null);
         LanettirrService.removeListener(this);
+        lastWebViewUrl = null;
         if (webView != null) {
             try {
                 webView.stopLoading();
                 webView.removeJavascriptInterface("LanettirrAndroid");
                 webView.loadUrl("about:blank");
+                android.view.ViewParent vp = webView.getParent();
+                if (vp instanceof ViewGroup) ((ViewGroup) vp).removeView(webView);
                 webView.destroy();
             } catch (Throwable ignored) {}
             webView = null;
@@ -392,6 +399,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         webPageReady = false;
         mainFrameFailed = false;
         webRetryAttempts = 0;
+        lastWebViewUrl = null;
         ui.removeCallbacks(webRetryRunnable);
         if (webView != null) {
             try {
@@ -604,6 +612,10 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         btnUpdateDismiss = makeToolbarPill("×", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG_2);
         btnUpdateDismiss.setOnClickListener(v -> {
             if (!apkDownloading && updateBanner != null) {
+                if (pendingUpdateInfo != null && pendingUpdateInfo.latestVersion != null) {
+                    dismissedUpdateVersion = pendingUpdateInfo.latestVersion;
+                }
+                pendingUpdateInfo = null;
                 updateBanner.setVisibility(View.GONE);
             }
         });
@@ -707,6 +719,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                lastWebViewUrl = url;
                 if (url != null && isTrustedConfigureOrigin(Uri.parse(url))) {
                     mainFrameFailed = false;
                 }
@@ -715,6 +728,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                lastWebViewUrl = url;
                 if (url == null) return;
                 Uri parsed = Uri.parse(url);
                 if (isTrustedConfigureOrigin(parsed) && !mainFrameFailed && LanettirrService.getState().megaReady) {
@@ -732,7 +746,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                         setNativeTopBarVisible(false);
                         if (tvModeActive && tvWebViewOpen) {
                             if (tvWebBar != null) tvWebBar.setVisibility(View.VISIBLE);
-                            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(true);
+                            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(tvCursorPreferred);
                             updateTvCursorToggleUi();
                             webView.requestFocus();
                         }
@@ -1215,7 +1229,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         if (webPageReady && webView != null) {
             if (bootOverlay != null) bootOverlay.setVisibility(View.GONE);
             webView.setVisibility(View.VISIBLE);
-            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(true);
+            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(tvCursorPreferred);
             updateTvCursorToggleUi();
             webView.requestFocus();
         } else {
@@ -1235,6 +1249,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private void toggleTvCursorMode() {
         if (tvCursorOverlay == null) return;
         boolean next = !tvCursorOverlay.isCursorEnabled();
+        tvCursorPreferred = next;
         tvCursorOverlay.setCursorEnabled(next);
         updateTvCursorToggleUi();
         if (next && webView != null) webView.requestFocus();
@@ -1436,7 +1451,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                     setNativeTopBarVisible(false);
                     if (tvModeActive && tvWebViewOpen) {
                         if (tvWebBar != null) tvWebBar.setVisibility(View.VISIBLE);
-                        if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(true);
+                        if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(tvCursorPreferred);
                         updateTvCursorToggleUi();
                     }
                     pushNativeStateToWebView(s);
@@ -1687,6 +1702,10 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                 return;
             }
             if (info.updateAvailable) {
+                if (!interactive && dismissedUpdateVersion != null && dismissedUpdateVersion.equals(info.latestVersion)) {
+                    return;
+                }
+                dismissedUpdateVersion = null;
                 pendingUpdateInfo = info;
                 downloadedUpdateApk = null;
                 String sizeTxt = info.apkSize > 0
@@ -1852,30 +1871,45 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         view.evaluateJavascript(js, null);
     }
 
+    private boolean isTrustedBridgeCaller() {
+        String url = lastWebViewUrl;
+        if (url == null || url.isEmpty()) return false;
+        try {
+            return isTrustedConfigureOrigin(Uri.parse(url));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private final class AndroidBridge {
         @JavascriptInterface
         public void copyText(final String text) {
+            if (!isTrustedBridgeCaller()) return;
             ui.post(() -> copyToClipboard(text));
         }
 
         @JavascriptInterface
         public void openExternal(final String url) {
+            if (!isTrustedBridgeCaller()) return;
             if (url == null || url.trim().isEmpty()) return;
             ui.post(() -> openExternalUri(Uri.parse(url.trim())));
         }
 
         @JavascriptInterface
         public void checkApkUpdate() {
+            if (!isTrustedBridgeCaller()) return;
             ui.post(() -> runApkUpdateCheck(true));
         }
 
         @JavascriptInterface
         public void openLogs() {
+            if (!isTrustedBridgeCaller()) return;
             ui.post(() -> showLogsDialog());
         }
 
         @JavascriptInterface
         public void stopServer() {
+            if (!isTrustedBridgeCaller()) return;
             ui.post(() -> {
                 resetWebViewState();
                 LanettirrService.stopService(MainActivity.this);
@@ -1884,11 +1918,13 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
 
         @JavascriptInterface
         public void openBatterySettings() {
+            if (!isTrustedBridgeCaller()) return;
             ui.post(() -> openBatteryOptimizationSettings());
         }
 
         @JavascriptInterface
         public String getNativeState() {
+            if (!isTrustedBridgeCaller()) return "{}";
             return buildNativeStateJson(LanettirrService.getState());
         }
     }

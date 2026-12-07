@@ -1,0 +1,347 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import Module from 'node:module';
+import { spawnSync } from 'node:child_process';
+
+process.env.LANETTIRR_NO_AUTOSTART = '1';
+
+const require = createRequire(import.meta.url);
+const savedEnv = {};
+const tempKeys = ['NUVIO_DATA_DIR', 'HUB_URL', 'CS_HOST_URL', 'MEGA_HOST', 'LAN_ACCESS', 'MEGA_PORT', 'PORT', 'HOST', 'TEMP', 'TMP', 'TMPDIR'];
+let tempRoot;
+let stub;
+let stubOrigin;
+let bridge;
+let muxer;
+let addr;
+let testServer;
+let adminToken = '';
+
+function saveEnv() {
+  for (const key of tempKeys) savedEnv[key] = process.env[key];
+}
+
+function restoreEnv() {
+  for (const key of tempKeys) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+}
+
+function listen(server) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve(server.address());
+    });
+  });
+}
+
+function close(server) {
+  return new Promise(resolve => {
+    if (!server || !server.listening) return resolve();
+    server.close(() => resolve());
+    server.closeAllConnections?.();
+  });
+}
+
+function request(pathname, method = 'GET', body = '', contentType = 'application/json') {
+  return new Promise((resolve, reject) => {
+    const headers = {
+      host: '127.0.0.1:' + addr.port,
+      origin: 'http://127.0.0.1:' + addr.port,
+      ...(adminToken ? { 'x-lanettirr-token': adminToken } : {}),
+    };
+    if (body !== undefined && body !== '') {
+      headers['content-type'] = contentType;
+      headers['content-length'] = Buffer.byteLength(body);
+    }
+    const req = http.request({
+      host: '127.0.0.1',
+      port: addr.port,
+      path: pathname,
+      method,
+      headers,
+      agent: false,
+    }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.once('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+before(async () => {
+  saveEnv();
+  tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lanettirr-core-test-'));
+  process.env.TEMP = tempRoot;
+  process.env.TMP = tempRoot;
+  process.env.TMPDIR = tempRoot;
+  process.env.NUVIO_DATA_DIR = path.join(tempRoot, 'data');
+  process.env.MEGA_HOST = '';
+  process.env.MEGA_PORT = '17410';
+  delete process.env.PORT;
+  process.env.HOST = '127.0.0.1';
+  process.env.LAN_ACCESS = '0';
+  stub = http.createServer((_req, res) => {
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{}');
+  });
+  const stubAddr = await listen(stub);
+  stubOrigin = 'http://127.0.0.1:' + stubAddr.port;
+  process.env.HUB_URL = stubOrigin;
+  process.env.CS_HOST_URL = stubOrigin;
+
+  let hasCheerio = true;
+  try {
+    require.resolve('cheerio', { paths: [path.resolve('mega-bridge')] });
+  } catch {
+    hasCheerio = false;
+  }
+  const originalLoad = Module._load;
+  const originalSetInterval = globalThis.setInterval;
+  const intervals = [];
+  const priorListeners = new Map(['exit', 'uncaughtException', 'unhandledRejection', 'SIGHUP'].map(event => [event, process.listeners(event)]));
+  globalThis.setInterval = (...args) => {
+    const timer = originalSetInterval(...args);
+    intervals.push(timer);
+    return timer;
+  };
+  if (!hasCheerio) {
+    Module._load = function (requestName, parent, isMain) {
+      if (requestName === 'cheerio') return {};
+      return originalLoad.call(this, requestName, parent, isMain);
+    };
+  }
+  try {
+    bridge = require('../mega-bridge/index.js');
+    muxer = require('../mega-bridge/muxer.js');
+  } finally {
+    Module._load = originalLoad;
+    globalThis.setInterval = originalSetInterval;
+    for (const timer of intervals) clearInterval(timer);
+    for (const [event, prior] of priorListeners) {
+      for (const listener of process.listeners(event)) {
+        if (!prior.includes(listener)) process.removeListener(event, listener);
+      }
+    }
+  }
+  testServer = http.createServer(bridge.handleHttpRequest);
+  addr = await listen(testServer);
+  const configure = await request('/configure');
+  const tokenMatch = configure.body.match(/const ADMIN_TOKEN = ([^;]+);/);
+  assert.ok(tokenMatch, 'configure page emits the test admin token');
+  adminToken = JSON.parse(tokenMatch[1]);
+});
+
+after(async () => {
+  await close(testServer);
+  await close(stub);
+  if (tempRoot) await fs.rm(tempRoot, { recursive: true, force: true });
+  restoreEnv();
+});
+
+test('custom repository URLs allow public HTTPS and bracketed public IPv6 only', () => {
+  assert.equal(bridge.validateCustomRepoUrl('https://example.com/repo.json').ok, true);
+  assert.equal(bridge.validateCustomRepoUrl('https://[2606:4700:4700::1111]/repo.json').ok, true);
+  const denied = [
+    'http://example.com/repo.json',
+    'https://localhost/repo.json',
+    'https://media.localhost/repo.json',
+    'https://router.local/repo.json',
+    'https://service.internal/repo.json',
+    'https://metadata/repo.json',
+    'https://metadata.google.internal/repo.json',
+    'https://127.0.0.1/repo.json',
+    'https://10.1.2.3/repo.json',
+    'https://172.16.0.1/repo.json',
+    'https://192.168.1.2/repo.json',
+    'https://169.254.1.1/repo.json',
+    'https://[::1]/repo.json',
+    'https://[fd00::1]/repo.json',
+    'https://[::ffff:7f00:1]/repo.json',
+    'https://[0:0:0:0:ffff:0:7f00:1]/repo.json',
+    'https://[64:ff9b::7f00:1]/repo.json',
+    'https://[2002:7f00:1::]/repo.json',
+    'https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/repo.json',
+    'https://[100::1]/repo.json',
+  ];
+  for (const url of denied) assert.equal(bridge.validateCustomRepoUrl(url).ok, false, url);
+});
+
+test('IPv6 private classifier covers special, translated and transitional ranges', () => {
+  const blocked = [
+    '::', '::1', '::2', '::ffff:127.0.0.1', '::ffff:7f00:1',
+    '0:0:0:0:ffff:0:7f00:1', 'fc00::1', 'fdff::1',
+    'fe80::1', 'fec0::1', 'ff02::1', '64:ff9b::808:808', '64:ff9b:1::1',
+    '2002:808:808::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '100::1',
+  ];
+  for (const host of blocked) assert.equal(bridge.isPrivateOrLoopbackIpv6(host), true, host);
+  for (const host of ['2606:4700:4700::1111', '2001:4860:4860::8888']) {
+    assert.equal(bridge.isPrivateOrLoopbackIpv6(host), false, host);
+  }
+});
+
+test('quality gate maps 4320p to the 2160p preference bucket', () => {
+  assert.equal(bridge.isQualAllowed('4320p', { quals: ['2160p'] }), true);
+  assert.equal(bridge.isQualAllowed('4320p', { quals: ['1080p'] }), false);
+  assert.equal(bridge.qualBucket('4320p'), '2160p');
+});
+
+test('safeOrigin rejects spoofed, invalid and CRLF hosts', () => {
+  const req = host => ({ headers: { host }, socket: { remoteAddress: '127.0.0.1' } });
+  assert.equal(bridge.safeOrigin(req('media.example.com:8443')), 'http://media.example.com:8443');
+  for (const host of ['evil.example.com' + String.fromCharCode(13, 10) + 'X-Evil: yes', 'bad host', 'https://example.com', '']) {
+    assert.equal(bridge.safeOrigin(req(host)), 'http://127.0.0.1:17410', host);
+  }
+});
+
+test('admin same-origin comparison normalizes default ports and rejects a different port', () => {
+  const req = (host, origin) => ({
+    headers: { host, origin },
+    method: 'GET',
+    socket: { remoteAddress: '127.0.0.1' },
+  });
+  assert.equal(bridge.isSameOriginAdminRequest(req('localhost', 'http://localhost:80')), true);
+  assert.equal(bridge.isSameOriginAdminRequest(req('localhost:8080', 'http://localhost:8081')), false);
+  assert.equal(bridge.isSameOriginAdminRequest(req('127.0.0.1:8080', 'http://127.0.0.1:8080')), true);
+});
+
+test('getLocalSelfOrigin canonicalizes wildcard and brackets IPv6 binds', () => {
+  const script = [
+    "process.env.LANETTIRR_NO_AUTOSTART='1';",
+    "const Module=require('node:module'), path=require('node:path');",
+    "try{require.resolve('cheerio',{paths:[path.resolve('mega-bridge')]})}catch{const old=Module._load;Module._load=function(n,p,m){if(n==='cheerio')return {};return old.call(this,n,p,m)}}",
+    "process.env.NUVIO_DATA_DIR=process.env.TEST_DATA_DIR;",
+    "const b=require('./mega-bridge/index.js');console.log(b.getLocalSelfOrigin());",
+  ].join('');
+  for (const [host, expected] of [
+    ['0.0.0.0', 'http://127.0.0.1:17410'],
+    ['::', 'http://127.0.0.1:17410'],
+    ['2001:db8::1', 'http://[2001:db8::1]:17410'],
+  ]) {
+    const result = spawnSync(process.execPath, ['-e', script], {
+      cwd: path.resolve('.'),
+      encoding: 'utf8',
+      env: { ...process.env, MEGA_HOST: host, TEST_DATA_DIR: path.join(tempRoot, 'child-' + host.replace(/[^a-z0-9]/gi, '_')) },
+      timeout: 5000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), expected);
+  }
+});
+
+test('parseId returns valid series fields and nulls for malformed seasons or episodes', () => {
+  assert.deepEqual(bridge.parseId('series', 'tmdb:123:2:7'), {
+    tmdbId: '123', mediaType: 'tv', season: 2, episode: 7,
+  });
+  const malformed = bridge.parseId('series', 'tmdb:123');
+  assert.equal(malformed.season, null);
+  assert.equal(malformed.episode, null);
+  assert.equal(Number.isNaN(malformed.season), false);
+  assert.equal(Number.isNaN(malformed.episode), false);
+});
+
+test('setHlsAttr preserves commas inside quoted attribute values', () => {
+  const line = '#EXT-X-KEY:METHOD=AES-128,URI="https://host/key,a?x=1,y=2",IV=0x01';
+  const out = bridge.setHlsAttr(line, 'IV', '0x02');
+  assert.match(out, /METHOD=AES-128/);
+  assert.match(out, /URI="https:\/\/host\/key,a\?x=1,y=2"/);
+  assert.match(out, /IV=0x02/);
+});
+
+test('loadProvider keeps Promise and process.nextTick in its VM realm', async () => {
+  const provider = bridge.loadProvider(
+    'module.exports = { promiseRef: Promise, tickRef: process.nextTick, run: function () { return new Promise(function (resolve) { process.nextTick(function () { resolve({ version: process.version, samePromise: Promise === module.exports.promiseRef }); }); }); } };',
+    'vm-isolation'
+  );
+  assert.notEqual(provider.promiseRef, Promise);
+  assert.notEqual(provider.tickRef, process.nextTick);
+  const result = await provider.run();
+  assert.equal(result.samePromise, true);
+  assert.equal(typeof result.version, 'string');
+});
+
+test('CRYPTOJS_SHIM AES roundtrips supported key lengths when exported', t => {
+  const shim = bridge.CRYPTOJS_SHIM;
+  if (!shim?.AES) return t.skip('CRYPTOJS_SHIM is private in this module');
+  for (const length of [16, 24, 32]) {
+    const key = Buffer.alloc(length, 0x2a);
+    const iv = Buffer.alloc(16, 0x11);
+    const message = 'offline AES shim test';
+    const encrypted = shim.AES.encrypt(message, key, { iv }).toString();
+    const decrypted = shim.enc.Utf8.stringify(shim.AES.decrypt(encrypted, key, { iv }));
+    assert.equal(decrypted, message);
+  }
+});
+
+test('mega-bridge HTTP health and hub error paths return without ReferenceError 500s', async () => {
+  const health = await request('/health');
+  assert.equal(health.status, 200);
+  const response = await request('/nuvio-repo/hub/tr?mediaType=series');
+  assert.notEqual(response.status, 500);
+  assert.doesNotMatch(response.body, /ReferenceError|stType is not defined|mediaKey is not defined/);
+});
+
+test('admin update endpoints reject malformed JSON and missing boolean fields', async () => {
+  const before = JSON.parse((await request('/api/update/status')).body).autoUpdate;
+  const invalidAuto = await request('/api/update/auto', 'POST', '{');
+  assert.equal(invalidAuto.status, 400);
+  for (const body of ['{}', '{"enabled":"true"}', 'null']) {
+    const response = await request('/api/update/auto', 'POST', body);
+    assert.equal(response.status, 400, body);
+  }
+  const invalidStart = await request('/api/update/start', 'POST', '{');
+  assert.equal(invalidStart.status, 400);
+  assert.equal(JSON.parse((await request('/api/update/status')).body).autoUpdate, before);
+});
+
+test('blacklist add and remove reject JSON null instead of throwing', async () => {
+  for (const route of ['/api/blacklist/add', '/api/blacklist/remove']) {
+    const response = await request(route, 'POST', 'null');
+    assert.equal(response.status, 400, route);
+    assert.doesNotMatch(response.body, /TypeError|Cannot read properties/);
+  }
+});
+
+test('admin mux status route matches with a query string', async () => {
+  const response = await request('/api/mux/status?foo=1');
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse(response.body).ok, true);
+});
+
+test('backup import accepts an inline payload larger than 300 KB in isolated data storage', async () => {
+  const body = JSON.stringify({
+    format: 'lanettirr-backup-v1',
+    customM3u: [{ name: 'large-inline', content: '#EXTM3U\\n' + 'x'.repeat(310 * 1024) }],
+  });
+  assert.ok(Buffer.byteLength(body) > 300 * 1024);
+  const response = await request('/api/backup/import', 'POST', body);
+  assert.notEqual(response.status, 413);
+  assert.equal(response.status, 200, response.body);
+  assert.equal(JSON.parse(response.body).ok, true);
+  assert.ok(stubOrigin.startsWith('http://127.0.0.1:'));
+});
+
+test('parseSelfProxyUrl validates signed local /p/ URLs and rejects tampered tokens', () => {
+  const localOrigin = bridge.getLocalSelfOrigin();
+  const signed = bridge.proxyUrl(localOrigin, 'https://93.184.216.34/video.m3u8', { Referer: 'https://example.com' });
+  const parsed = bridge.parseSelfProxyUrl(signed);
+  assert.ok(parsed);
+  assert.equal(parsed.u, 'https://93.184.216.34/video.m3u8');
+  assert.equal(bridge.parseSelfProxyUrl(signed.replace('/p/', '/p/tampered')), null);
+  assert.equal(bridge.parseSelfProxyUrl('http://127.0.0.1:1/p/fake/s.m3u8'), null);
+});

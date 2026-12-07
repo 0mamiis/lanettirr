@@ -35,12 +35,13 @@ function log(...a) {
 
 export function normalize(c = {}) {
   const strictRaw = c.strict;
+  const rawVal = c.raw;
   return {
     dub: TIERS[c.dub] ? c.dub : 'tr',
     res: c.res === 'best' ? 'best' : (RES_CHOICES.includes(Number(c.res)) ? Number(c.res) : 1080),
     strict: strictRaw === true || strictRaw === 'true' || strictRaw === 'on' || strictRaw === '1' || strictRaw === 1,
     all: !(c.all === false || c.all === 'false' || c.all === 0 || c.all === '0'),
-    raw: !(c.raw === false || c.raw === 'false' || c.raw === 0 || c.raw === '0'),
+    raw: rawVal === true || rawVal === 'true' || rawVal === 'on' || rawVal === '1' || rawVal === 1,
   };
 }
 
@@ -53,7 +54,11 @@ export function encodeConfig(c) { return Buffer.from(JSON.stringify(normalize(c)
 export function loadSettings() {
   try { return normalize(JSON.parse(fs.readFileSync(SETTINGS, 'utf8'))); } catch { return normalize({}); }
 }
-function saveSettings(s) { fs.writeFileSync(SETTINGS, JSON.stringify(normalize(s), null, 2)); }
+function saveSettings(s) {
+  const tmp = SETTINGS + '.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2, 8) + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(normalize(s), null, 2));
+  fs.renameSync(tmp, SETTINGS);
+}
 
 // Bridge'in kaynak adından gelen etiketi çözer: "🥇 TR Dublaj · 1080p · Kraptor FHD".
 export function parseUpstream(stream) {
@@ -95,50 +100,79 @@ export function probeTarget(url) {
   return url;
 }
 
+const UPSTREAM_NEG_TTL = 5000;
+function cacheSet(map, key, val, max) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, val);
+  while (map.size > max) map.delete(map.keys().next().value);
+}
+
 const upstreamCache = new Map();
+const upstreamInflight = new Map();
 async function upstreamList(type, id) {
   try { id = decodeURIComponent(id); } catch {}
   const key = type + '|' + id;
   const hit = upstreamCache.get(key);
-  if (hit && Date.now() - hit.t < UPSTREAM_TTL) return hit.v;
-  const getOnce = async () => {
-    const r = await fetch(UPSTREAM + '/stream/' + type + '/' + id + '.json?bb=1', { signal: AbortSignal.timeout(120000), headers: { 'User-Agent': UA } });
-    return (await r.json()).streams || [];
-  };
-  // Bridge ilk yanıtta kısmi liste döner; tam liste arka planda birkaç saniye sonra önbelleğe düşer.
-  let v = await getOnce().catch(e => { log('upstream error', e.message); return []; });
-  const waitMs = Number(process.env.UNIFIED_UPSTREAM_WAIT ?? 40000);
-  if (waitMs > 0) await new Promise(r => setTimeout(r, waitMs));
-  const full = await getOnce().catch(() => v);
-  v = full.length >= v.length ? full : v;
-  upstreamCache.set(key, { t: Date.now(), v });
-  log('upstream', key, 'streams', v.length);
-  return v;
+  if (hit && Date.now() - hit.t < (hit.ttl ?? UPSTREAM_TTL)) return hit.v;
+  if (upstreamInflight.has(key)) return upstreamInflight.get(key);
+  const p = (async () => {
+    const getOnce = async () => {
+      const r = await fetch(UPSTREAM + '/stream/' + type + '/' + id + '.json?bb=1', { signal: AbortSignal.timeout(120000), headers: { 'User-Agent': UA } });
+      return (await r.json()).streams || [];
+    };
+    // Bridge ilk yanıtta kısmi liste döner; tam liste arka planda birkaç saniye sonra önbelleğe düşer.
+    let hadErr = false;
+    let v = await getOnce().catch(e => { hadErr = true; log('upstream error', e.message); return []; });
+    const waitMs = Number(process.env.UNIFIED_UPSTREAM_WAIT ?? 40000);
+    if (waitMs > 0) {
+      await new Promise(r => setTimeout(r, waitMs));
+      const full = await getOnce().catch(() => null);
+      if (Array.isArray(full) && full.length >= v.length) {
+        v = full;
+        hadErr = false;
+      }
+    }
+    if (!hadErr) {
+      cacheSet(upstreamCache, key, { t: Date.now(), v, ttl: v.length > 0 ? UPSTREAM_TTL : UPSTREAM_NEG_TTL }, 200);
+    }
+    log('upstream', key, 'streams', v.length);
+    return v;
+  })();
+  upstreamInflight.set(key, p);
+  p.finally(() => { if (upstreamInflight.get(key) === p) upstreamInflight.delete(key); });
+  return p;
 }
 
 const dubsCache = new Map();
+const dubsInflight = new Map();
 export async function dubsFor(type, id) {
   const key = type + '|' + id;
   const hit = dubsCache.get(key);
-  if (hit && Date.now() - hit.t < UPSTREAM_TTL) return hit.v;
-  const list = await upstreamList(type, id);
-  const cands = list.filter(s => s && s.url).map((s, order) => ({ ...parseUpstream(s), s, order }))
-    .filter(c => c.lang !== 'foreign')
-    .sort((a, b) => ({ dub: 0, dual: 1, sub: 2, unknown: 3 }[a.lang] - { dub: 0, dual: 1, sub: 2, unknown: 3 }[b.lang]) || (b.res - a.res) || (a.order - b.order));
-  const checked = await Promise.all(cands.map(async c => ((await alive(probeTarget(c.s.url))) ? c : null)));
-  const seenProbe = new Set();
-  const v0 = checked.filter(Boolean).filter(c => { const p = probeTarget(c.s.url); if (seenProbe.has(p)) return false; seenProbe.add(p); return true; }).map(c => ({
-    title: (c.provider || 'Kaynak') + ' · ' + (c.resLabel || '?') + ' · ' + (c.langLabel || 'Dil belirsiz'),
-    lang: c.lang,
-    provider: c.provider, res: c.res, url: c.s.url, probe: probeTarget(c.s.url),
-  }));
-  const titleCount = {};
-  v0.forEach(d => { titleCount[d.title] = (titleCount[d.title] || 0) + 1; });
-  const titleSeen = {};
-  const v = v0.map(d => { if (titleCount[d.title] < 2) return d; titleSeen[d.title] = (titleSeen[d.title] || 0) + 1; return { ...d, title: d.title + ' (' + titleSeen[d.title] + ')' }; });
-  dubsCache.set(key, { t: Date.now(), v });
-  log('dubs', key, 'count', v.length);
-  return v;
+  if (hit && Date.now() - hit.t < (hit.ttl ?? UPSTREAM_TTL)) return hit.v;
+  if (dubsInflight.has(key)) return dubsInflight.get(key);
+  const p = (async () => {
+    const list = await upstreamList(type, id);
+    const cands = list.filter(s => s && s.url).map((s, order) => ({ ...parseUpstream(s), s, order }))
+      .filter(c => c.lang !== 'foreign')
+      .sort((a, b) => ({ dub: 0, dual: 1, sub: 2, unknown: 3 }[a.lang] - { dub: 0, dual: 1, sub: 2, unknown: 3 }[b.lang]) || (b.res - a.res) || (a.order - b.order));
+    const checked = await Promise.all(cands.map(async c => ((await alive(probeTarget(c.s.url))) ? c : null)));
+    const seenProbe = new Set();
+    const v0 = checked.filter(Boolean).filter(c => { const pr = probeTarget(c.s.url); if (seenProbe.has(pr)) return false; seenProbe.add(pr); return true; }).map(c => ({
+      title: (c.provider || 'Kaynak') + ' · ' + (c.resLabel || '?') + ' · ' + (c.langLabel || 'Dil belirsiz'),
+      lang: c.lang,
+      provider: c.provider, res: c.res, url: c.s.url, probe: probeTarget(c.s.url),
+    }));
+    const titleCount = {};
+    v0.forEach(d => { titleCount[d.title] = (titleCount[d.title] || 0) + 1; });
+    const titleSeen = {};
+    const v = v0.map(d => { if (titleCount[d.title] < 2) return d; titleSeen[d.title] = (titleSeen[d.title] || 0) + 1; return { ...d, title: d.title + ' (' + titleSeen[d.title] + ')' }; });
+    cacheSet(dubsCache, key, { t: Date.now(), v, ttl: v.length > 0 ? UPSTREAM_TTL : UPSTREAM_NEG_TTL }, 200);
+    log('dubs', key, 'count', v.length);
+    return v;
+  })();
+  dubsInflight.set(key, p);
+  p.finally(() => { if (dubsInflight.get(key) === p) dubsInflight.delete(key); });
+  return p;
 }
 
 export async function measureDelay(type, id, index, src) {
@@ -148,10 +182,7 @@ export async function measureDelay(type, id, index, src) {
   if (!src) return { ok: false, error: 'no source url' };
   try {
     const { measureOffset, probeLanguages } = await import('./audiosync.mjs');
-    const { spawnSync } = await import('node:child_process');
-    const { ffprobePath } = await import('./audiosync.mjs');
-    const side = u => { const p = spawnSync(ffprobePath(), ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-show_entries', 'format=duration:stream=codec_type', '-of', 'csv=p=0', '-timeout', '15000000', '-i', u], { encoding: 'utf8', timeout: 25000, windowsHide: true }); return ((p.stdout || '') + (p.stderr || '')).replace(/\s+/g, ' ').slice(0, 160); };
-    log('sync src', String(src).slice(0, 140), '=>', side(src), '| dub =>', side(dub.probe));
+    log('sync start', type, id, 'dub', dub.title, 'src', String(src).slice(0, 140));
     const [r, langs] = await Promise.all([measureOffset(src, dub.probe), probeLanguages(dub.probe)]);
     // a source whose audio is explicitly tagged as some other language (and not Turkish) is not a dub
     const foreign = langs.length > 0 && !langs.some(l => /^(tur|tr|und|zxx)$/.test(l));
@@ -163,7 +194,10 @@ export async function measureDelay(type, id, index, src) {
   }
 }
 
-function decodeId(s) { try { return decodeURIComponent(s); } catch { return s; } }
+function decodeId(s) {
+  try { return decodeURIComponent(s); }
+  catch (e) { throw Object.assign(new Error('invalid encoding'), { status: 400, cause: e }); }
+}
 
 const probeCache = new Map();
 async function alive(url) {
@@ -186,7 +220,7 @@ async function alive(url) {
       break;
     }
   } catch {}
-  probeCache.set(url, { t: Date.now(), ok });
+  cacheSet(probeCache, url, { t: Date.now(), ok }, 1000);
   return ok;
 }
 
@@ -286,16 +320,44 @@ export function renderConfigure(s, saved) {
     + '<p><label>Çözünürlük<br><select name="res" style="width:100%;padding:8px">' + resOpts + '</select></label></p>'
     + '<p><label><input type="checkbox" name="all"' + (s.all ? ' checked' : '') + '> Her sitenin kaynağını ayrı göster (tercih sadece sıralar)</label></p>'
     + '<p><label><input type="checkbox" name="strict"' + (s.strict ? ' checked' : '') + '> Sadece seçtiğim dil (diğer dilleri hiç gösterme)</label></p>'
+    + '<p><label><input type="checkbox" name="raw"' + (s.raw ? ' checked' : '') + '> Ham liste (filtrelemeden tüm kaynakları göster)</label></p>'
     + '<p><button type="submit" style="padding:10px 18px">Kaydet</button></p></form>'
     + '<p style="color:#888">Bu sayfa toplayıcının çalıştığı makinede açılmalı.</p></body></html>';
 }
 
-function readBody(req) {
-  return new Promise((resolve) => {
-    let data = '';
-    req.on('data', c => { data += c; if (data.length > 10000) req.destroy(); });
-    req.on('end', () => resolve(data));
-    req.on('error', () => resolve(''));
+function readBody(req, maxBytes = 10000) {
+  return new Promise((resolve, reject) => {
+    let bytes = 0;
+    const chunks = [];
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onErr);
+      req.off('close', onClose);
+      if (err) reject(err); else resolve(val);
+    };
+    const onData = (c) => {
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      bytes += buf.length;
+      if (bytes > maxBytes) {
+        req.resume();
+        done(Object.assign(new Error('Request body too large'), { status: 413 }));
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => done(null, Buffer.concat(chunks, bytes).toString('utf8'));
+    const onErr = (e) => done(Object.assign(e || new Error('Request read error'), { status: 400 }));
+    const onClose = () => {
+      if (!req.complete) done(Object.assign(new Error('Request aborted'), { status: 400 }));
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onErr);
+    req.on('close', onClose);
   });
 }
 
@@ -321,16 +383,28 @@ function isSameOriginPost(req) {
 }
 export function createServer() {
   return http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://x');
-    const p = url.pathname;
-    const send = (code, body, h = JSON_H) => { res.writeHead(code, h); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+    const send = (code, body, h = JSON_H) => {
+      if (res.headersSent || res.writableEnded) { try { res.destroy(); } catch {} return; }
+      res.writeHead(code, h);
+      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    };
     const html = (code, body) => send(code, body, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' });
     try {
+      let url;
+      try { url = new URL(req.url, 'http://x'); }
+      catch { return send(400, { error: 'bad url' }); }
+      const p = url.pathname;
       if (p === '/' || (p === '/configure' && req.method === 'GET')) return html(200, renderConfigure(loadSettings(), url.searchParams.get('saved') === '1'));
       if (p === '/configure' && req.method === 'POST') {
         if (!isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
-        const form = new URLSearchParams(await readBody(req));
-        const s = normalize({ dub: form.get('dub'), res: form.get('res'), strict: form.has('strict'), all: form.has('all') });
+        let body;
+        try { body = await readBody(req); }
+        catch (e) {
+          const code = e && e.status === 413 ? 413 : 400;
+          return send(code, { error: e && e.message ? e.message : 'Bad request' });
+        }
+        const form = new URLSearchParams(body);
+        const s = normalize({ dub: form.get('dub'), res: form.get('res'), strict: form.has('strict'), all: form.has('all'), raw: form.has('raw') });
         saveSettings(s);
         log('settings saved', s);
         res.writeHead(303, { location: '/configure?saved=1' });
@@ -359,14 +433,17 @@ export function createServer() {
       if (m) return send(200, manifestFor(decodeConfig(m[1]), 'local.unified.' + m[1].slice(0, 16)));
       m = p.match(/^\/(?:c\/([^/]+)\/)?stream\/(movie|series)\/(.+)\.json$/);
       if (m) {
-        const cfg = m[1] ? decodeConfig(m[1]) : loadSettings();
-        try { return send(200, { streams: await streamsFor(cfg, m[2], m[3]) }); }
+        const baseCfg = m[1] ? decodeConfig(m[1]) : loadSettings();
+        const cfg = url.searchParams.has('raw') ? normalize({ ...baseCfg, raw: url.searchParams.get('raw') }) : baseCfg;
+        const decodedId = decodeId(m[3]);
+        try { return send(200, { streams: await streamsFor(cfg, m[2], decodedId) }); }
         catch (e) { log('stream error', e.message); return send(200, { streams: [] }); }
       }
       send(404, { error: 'not found' });
     } catch (e) {
-      log('error', e.message);
-      send(500, { error: e.message });
+      const code = (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 600) ? e.status : (e instanceof URIError ? 400 : 500);
+      log('error', code, e.message);
+      send(code, { error: e.message });
     }
   });
 }

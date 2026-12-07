@@ -5,21 +5,53 @@ CS_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$CS_DIR"
 
 JAVA_EXE=""
+FALLBACK_JAVA=""
+FALLBACK_HOME=""
+
+java_major() {
+  local exe="$1" ver maj
+  [ -x "$exe" ] || return 1
+  ver="$("$exe" -version 2>&1 | awk -F'"' '/version/ {print $2; exit}' || true)"
+  [ -n "$ver" ] || return 1
+  maj="${ver%%[._-]*}"
+  [[ "$maj" =~ ^[0-9]+$ ]] || return 1
+  printf '%s\n' "$maj"
+}
+
+try_java() {
+  local exe="$1" home_override="${2:-}" maj
+  [ -z "$JAVA_EXE" ] || return 0
+  maj="$(java_major "$exe" || true)"
+  [ -n "$maj" ] || return 0
+  if [ "$maj" -ge 21 ]; then
+    JAVA_EXE="$exe"
+    if [ -n "$home_override" ]; then export JAVA_HOME="$home_override"; fi
+  elif [ "$maj" -ge 17 ] && [ -z "$FALLBACK_JAVA" ]; then
+    FALLBACK_JAVA="$exe"
+    FALLBACK_HOME="$home_override"
+  fi
+}
+
 if [ -n "${JAVA_HOME:-}" ] && [ -x "$JAVA_HOME/bin/java" ]; then
-  JAVA_EXE="$JAVA_HOME/bin/java"
-elif command -v java >/dev/null 2>&1; then
-  JAVA_EXE="$(command -v java)"
-elif [ -n "${PREFIX:-}" ] && [ -x "$PREFIX/lib/jvm/java-21-openjdk/bin/java" ]; then
-  JAVA_EXE="$PREFIX/lib/jvm/java-21-openjdk/bin/java"
-  export JAVA_HOME="$PREFIX/lib/jvm/java-21-openjdk"
-elif [ -n "${PREFIX:-}" ] && [ -x "$PREFIX/lib/jvm/java-17-openjdk/bin/java" ]; then
-  JAVA_EXE="$PREFIX/lib/jvm/java-17-openjdk/bin/java"
-  export JAVA_HOME="$PREFIX/lib/jvm/java-17-openjdk"
+  try_java "$JAVA_HOME/bin/java" "$JAVA_HOME"
+fi
+if [ -z "$JAVA_EXE" ] && command -v java >/dev/null 2>&1; then
+  try_java "$(command -v java)" ""
+fi
+if [ -z "$JAVA_EXE" ] && [ -n "${PREFIX:-}" ] && [ -x "$PREFIX/lib/jvm/java-21-openjdk/bin/java" ]; then
+  try_java "$PREFIX/lib/jvm/java-21-openjdk/bin/java" "$PREFIX/lib/jvm/java-21-openjdk"
+fi
+if [ -z "$JAVA_EXE" ] && [ -n "${PREFIX:-}" ] && [ -x "$PREFIX/lib/jvm/java-17-openjdk/bin/java" ]; then
+  try_java "$PREFIX/lib/jvm/java-17-openjdk/bin/java" "$PREFIX/lib/jvm/java-17-openjdk"
+fi
+if [ -z "$JAVA_EXE" ] && [ -n "$FALLBACK_JAVA" ]; then
+  JAVA_EXE="$FALLBACK_JAVA"
+  if [ -n "$FALLBACK_HOME" ]; then export JAVA_HOME="$FALLBACK_HOME"; fi
 fi
 
 if [ -z "$JAVA_EXE" ]; then
-  echo "[cs-host] ERROR: Java not found. Install openjdk-21 (pkg install openjdk-21)." >> "$CS_DIR/host.log"
-  echo "[cs-host] ERROR: Java not found." >&2
+  echo "[cs-host] ERROR: Java 17+ not found. Install openjdk-21 (pkg install openjdk-21)." >> "$CS_DIR/host.log"
+  echo "[cs-host] ERROR: Java 17+ not found." >&2
   exit 1
 fi
 
@@ -69,7 +101,8 @@ if [ "$IS_TERMUX" = "1" ] || [ "$IS_LOW_MEM" = "1" ]; then
   export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 fi
 
-if [ -f "$CS_DIR/host.log" ] && [ "$(wc -c < "$CS_DIR/host.log" 2>/dev/null || echo 0)" -gt 2097152 ]; then
+LOG_BYTES="$(wc -c < "$CS_DIR/host.log" 2>/dev/null | tr -d '[:space:]' || echo 0)"
+if [ -f "$CS_DIR/host.log" ] && [[ "$LOG_BYTES" =~ ^[0-9]+$ ]] && [ "$LOG_BYTES" -gt 2097152 ]; then
   mv -f "$CS_DIR/host.log" "$CS_DIR/host.log.old" 2>/dev/null || : > "$CS_DIR/host.log"
 fi
 

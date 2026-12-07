@@ -50,12 +50,16 @@ function sanitizeLogText(input) {
   out = out.replace(/([A-Za-z]:\/Users\/)([^\/\s"'<>|]+)/gi, '$1<user>');
   // Unix / macOS user paths
   out = out.replace(/(^|[^A-Za-z0-9_])(\/home\/|\/Users\/)([^\/\s"'<>|:]+)/g, '$1$2<user>');
+  // Embedded URL credentials (http(s)://user:pass@host)
+  out = out.replace(/(\bhttps?:\/\/)([^:@\/\s"'<>]+):([^@\/\s"'<>]+)@/gi, '$1<redacted>:<redacted>@');
   // Local proxy base64 tokens
-  out = out.replace(/\/p\/[A-Za-z0-9_.+=-]{16,}\//g, '/p/<redacted>/');
+  out = out.replace(/\/p\/[A-Za-z0-9_.+=-]{16,}(\/)?/g, '/p/<redacted>$1');
   // Secret query params
-  out = out.replace(/(\b(?:api_key|apikey|token|authorization|cookie|password|secret)=)([^&\s"'<>]+)/gi, '$1<redacted>');
-  // Authorization header
-  out = out.replace(/(\bAuthorization\s*:\s*)([^\r\n]+)/gi, '$1<redacted>');
+  out = out.replace(/(\b(?:key|[A-Za-z0-9_-]*(?:api[_-]?key|[_-]key|token|auth|cookie|pass(?:word)?|secret|session|jwt))=)([^&\s"'<>]+)/gi, '$1<redacted>');
+  // Authorization / Cookie / Set-Cookie headers
+  out = out.replace(/(\b(?:Authorization|Cookie|Set-Cookie)\s*:\s*)([^\r\n]+)/gi, '$1<redacted>');
+  // Bearer tokens
+  out = out.replace(/(\bBearer\s+)[A-Za-z0-9._~+\/=-]{8,}/gi, '$1<redacted>');
   // Private LAN / Tailscale IPv4 addresses (keep 127.0.0.1)
   out = out.replace(/\b192\.168\.\d{1,3}\.\d{1,3}\b/g, '<private-ip>');
   out = out.replace(/\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, '<private-ip>');
@@ -107,11 +111,15 @@ function createTelemetryManager(opts = {}) {
   const getMuxStats = opts.getMuxStats || null;
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const ingestOverride = opts.ingestUrl;
+  const configuredFfmpegPath = typeof opts.ffmpegPath === 'string' ? opts.ffmpegPath.trim() : '';
+  const FFMPEG_FAIL_RETRY_MS = 5 * 60 * 1000;
 
   let cachedInstallId = null;
   let memConsent = null;
   let memConsentAt = null;
+  let memLastTelemetryAt = null;
   let ffmpegProbed = false;
+  let ffmpegProbedAt = 0;
   let ffmpegVersionCache = null;
   let ffmpegProbePromise = null;
 
@@ -178,7 +186,13 @@ function createTelemetryManager(opts = {}) {
     }
     const consent = diskConsent !== null ? diskConsent : memConsent;
     const consentAt = diskConsentAt !== null ? diskConsentAt : memConsentAt;
-    const lastTelemetryAt = Number.isFinite(prefs.lastTelemetryAt) ? prefs.lastTelemetryAt : null;
+    const diskLastTelemetryAt = Number.isFinite(prefs.lastTelemetryAt) ? prefs.lastTelemetryAt : null;
+    if (diskLastTelemetryAt !== null && (memLastTelemetryAt === null || diskLastTelemetryAt > memLastTelemetryAt)) {
+      memLastTelemetryAt = diskLastTelemetryAt;
+    }
+    const lastTelemetryAt = diskLastTelemetryAt !== null
+      ? Math.max(diskLastTelemetryAt, memLastTelemetryAt || 0)
+      : memLastTelemetryAt;
     return { consent, consentAt, lastTelemetryAt };
   }
 
@@ -366,13 +380,56 @@ function createTelemetryManager(opts = {}) {
     return logs;
   }
 
+  function mergeMetricBuckets(target, src) {
+    if (!target || !src) return;
+    target.hubRequests += src.hubRequests || 0;
+    target.hubErrors += src.hubErrors || 0;
+    target.hubMsSum += src.hubMsSum || 0;
+    target.hubMsCount += src.hubMsCount || 0;
+    target.totalStreamsReturned += src.totalStreamsReturned || 0;
+    target.configureViews += src.configureViews || 0;
+    for (const k of ['tr', 'en', 'mix', 'other']) target.bySlug[k] += src.bySlug[k] || 0;
+    for (const k of ['nuvio', 'stremio', 'cs3']) target.byClient[k] += src.byClient[k] || 0;
+    for (const k of ['movie', 'series']) target.mediaTypes[k] += src.mediaTypes[k] || 0;
+    for (const mapKey of ['byLang', 'muxEvents', 'providerErrors']) {
+      const srcMap = src[mapKey] || {};
+      const dstMap = target[mapKey];
+      for (const [k, v] of Object.entries(srcMap)) {
+        if (!v) continue;
+        if (Object.prototype.hasOwnProperty.call(dstMap, k)) dstMap[k] += v;
+        else if (Object.keys(dstMap).length < MAX_METRIC_KEYS) dstMap[k] = v;
+      }
+    }
+  }
+
+  function resolveFfmpegBin() {
+    if (configuredFfmpegPath) return configuredFfmpegPath;
+    if (process.env.FFMPEG_PATH && String(process.env.FFMPEG_PATH).trim()) {
+      return String(process.env.FFMPEG_PATH).trim();
+    }
+    if (process.platform === 'win32') {
+      const localAppData = process.env.LOCALAPPDATA || '';
+      const candidates = [
+        localAppData ? path.join(localAppData, 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe') : '',
+        'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      ].filter(Boolean);
+      for (const c of candidates) {
+        try { if (fs.existsSync(c)) return c; } catch {}
+      }
+    }
+    return 'ffmpeg';
+  }
+
   async function probeFfmpegVersion() {
-    if (ffmpegProbed) return ffmpegVersionCache;
+    if (ffmpegProbed && (ffmpegVersionCache !== null || (Date.now() - ffmpegProbedAt) < FFMPEG_FAIL_RETRY_MS)) {
+      return ffmpegVersionCache;
+    }
     if (ffmpegProbePromise) return ffmpegProbePromise;
     ffmpegProbePromise = new Promise((resolve) => {
       try {
-        execFile(process.env.FFMPEG_PATH || 'ffmpeg', ['-version'], { timeout: 3000, windowsHide: true }, (err, stdout) => {
+        execFile(resolveFfmpegBin(), ['-version'], { timeout: 3000, windowsHide: true }, (err, stdout) => {
           ffmpegProbed = true;
+          ffmpegProbedAt = Date.now();
           if (!err && stdout) {
             const firstLine = String(stdout).split(/\r?\n/)[0] || '';
             ffmpegVersionCache = firstLine.trim().slice(0, 120) || null;
@@ -384,6 +441,7 @@ function createTelemetryManager(opts = {}) {
         });
       } catch {
         ffmpegProbed = true;
+        ffmpegProbedAt = Date.now();
         ffmpegVersionCache = null;
         ffmpegProbePromise = null;
         resolve(null);
@@ -404,9 +462,25 @@ function createTelemetryManager(opts = {}) {
     if (typeof fetchImpl !== 'function') return { ok: false, skipped: 'no_fetch' };
 
     telemetryInFlight = true;
+    let sentPeriod = null;
+    let sentDiagEvents = null;
+    const restoreSwapped = () => {
+      if (sentPeriod) {
+        mergeMetricBuckets(period, sentPeriod);
+        sentPeriod = null;
+      }
+      if (sentDiagEvents) {
+        periodDiagEvents = sentDiagEvents.concat(periodDiagEvents).slice(-MAX_PERIOD_DIAG_EVENTS);
+        sentDiagEvents = null;
+      }
+    };
     try {
       const installId = ensureInstallId();
       const ffVer = await probeFfmpegVersion();
+      sentPeriod = period;
+      sentDiagEvents = periodDiagEvents;
+      period = makeMetricBucket();
+      periodDiagEvents = [];
       const payload = {
         installId,
         version: String(safeCall(getLocalVersion, 'unknown') || 'unknown'),
@@ -416,8 +490,8 @@ function createTelemetryManager(opts = {}) {
         ffmpegAvailable: Boolean(ffVer),
         uptimeSec: Math.max(0, Math.round(process.uptime())),
         configSummary: safeCall(getConfigSummary, {}) || {},
-        metrics: snapshotFromBucket(period, false),
-        diagnostics: periodDiagEvents.slice(-MAX_PERIOD_DIAG_EVENTS),
+        metrics: snapshotFromBucket(sentPeriod, false),
+        diagnostics: sentDiagEvents.slice(-MAX_PERIOD_DIAG_EVENTS),
         sentAt: new Date().toISOString(),
       };
       const res = await fetchImpl(ingest.baseUrl + '/telemetry', {
@@ -428,13 +502,14 @@ function createTelemetryManager(opts = {}) {
       });
       if (res && res.ok) {
         const now = Date.now();
-        period = makeMetricBucket();
-        periodDiagEvents = [];
+        memLastTelemetryAt = now;
         try { writeSavedPrefs({ installId, lastTelemetryAt: now }); } catch {}
         return { ok: true, status: res.status };
       }
+      restoreSwapped();
       return { ok: false, status: res ? res.status : 0 };
     } catch {
+      restoreSwapped();
       return { ok: false, error: 'network_error' };
     } finally {
       telemetryInFlight = false;

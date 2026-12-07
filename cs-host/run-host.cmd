@@ -5,7 +5,7 @@ cd /d "%CS_DIR%"
 
 set "JAVA_EXE="
 set "FALLBACK_JAVA="
-if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
+if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" call :try_java "%JAVA_HOME%\bin\java.exe"
 
 if not defined JAVA_EXE (
   for /f "delims=" %%I in ('where java 2^>nul') do call :try_where_java "%%~fI"
@@ -14,6 +14,9 @@ if not defined JAVA_EXE (
 if not defined JAVA_EXE call :scan_root "C:\Program Files\Eclipse Adoptium"
 if not defined JAVA_EXE call :scan_root "C:\Program Files\Microsoft"
 if not defined JAVA_EXE call :scan_root "C:\Program Files\Java"
+if not defined JAVA_EXE if not defined FALLBACK_JAVA call :scan_root_17 "C:\Program Files\Eclipse Adoptium"
+if not defined JAVA_EXE if not defined FALLBACK_JAVA call :scan_root_17 "C:\Program Files\Microsoft"
+if not defined JAVA_EXE if not defined FALLBACK_JAVA call :scan_root_17 "C:\Program Files\Java"
 
 if not defined JAVA_EXE if defined FALLBACK_JAVA (
   set "JAVA_EXE=%FALLBACK_JAVA%"
@@ -21,8 +24,8 @@ if not defined JAVA_EXE if defined FALLBACK_JAVA (
 )
 
 if not defined JAVA_EXE (
-  echo [cs-host] ERROR: Java 21+ not found. Set JAVA_HOME or install JDK 21+.>> "%CS_DIR%host.log"
-  echo [cs-host] ERROR: Java 21+ not found. Set JAVA_HOME or install JDK 21+. 1>&2
+  echo [cs-host] ERROR: Java 17+ not found. Set JAVA_HOME or install JDK 17+ ^(JDK 21 recommended^).>> "%CS_DIR%host.log"
+  echo [cs-host] ERROR: Java 17+ not found. Set JAVA_HOME or install JDK 17+ ^(JDK 21 recommended^). 1>&2
   exit /b 1
 )
 
@@ -36,10 +39,21 @@ exit /b %ERRORLEVEL%
 
 :try_where_java
 if defined JAVA_EXE exit /b 0
-if not defined FALLBACK_JAVA set "FALLBACK_JAVA=%~1"
-call :check_java_21 "%~1" || exit /b 0
-set "JAVA_EXE=%~1"
-for %%P in ("%~dp1..") do set "JAVA_HOME=%%~fP"
+call :try_java "%~1"
+exit /b 0
+
+:try_java
+if defined JAVA_EXE exit /b 0
+call :check_java_min "%~1" 21
+if not errorlevel 1 (
+  set "JAVA_EXE=%~1"
+  for %%P in ("%~dp1..") do set "JAVA_HOME=%%~fP"
+  exit /b 0
+)
+if not defined FALLBACK_JAVA (
+  call :check_java_min "%~1" 17
+  if not errorlevel 1 set "FALLBACK_JAVA=%~1"
+)
 exit /b 0
 
 :scan_root
@@ -47,17 +61,31 @@ if defined JAVA_EXE exit /b 0
 if not exist "%~1" exit /b 0
 for /d %%D in ("%~1\jdk-21*" "%~1\jdk-22*" "%~1\jdk-23*" "%~1\jdk-24*" "%~1\jdk-25*") do (
   if not defined JAVA_EXE if exist "%%~fD\bin\java.exe" (
-    set "JAVA_HOME=%%~fD"
-    set "JAVA_EXE=%%~fD\bin\java.exe"
+    call :try_java "%%~fD\bin\java.exe"
   )
 )
 exit /b 0
 
-:check_java_21
+:scan_root_17
+if defined JAVA_EXE exit /b 0
+if defined FALLBACK_JAVA exit /b 0
+if not exist "%~1" exit /b 0
+for /d %%D in ("%~1\jdk-17*" "%~1\jdk-18*" "%~1\jdk-19*" "%~1\jdk-20*") do (
+  if not defined FALLBACK_JAVA if exist "%%~fD\bin\java.exe" (
+    call :try_java "%%~fD\bin\java.exe"
+  )
+)
+exit /b 0
+
+:check_java_min
 set "_JVER="
+set "_JMAJ="
+set "_JCHK="
 for /f "tokens=3" %%V in ('""%~1" -version 2^>^&1" ^| findstr /i "version"') do if not defined _JVER set "_JVER=%%~V"
 if not defined _JVER exit /b 1
 for /f "tokens=1 delims=.-_" %%M in ("%_JVER%") do set "_JMAJ=%%M"
-if "%_JMAJ%"=="" exit /b 1
-if %_JMAJ% GEQ 21 exit /b 0
+if not defined _JMAJ exit /b 1
+for /f "delims=0123456789" %%X in ("%_JMAJ%") do set "_JCHK=%%X"
+if defined _JCHK exit /b 1
+if %_JMAJ% GEQ %~2 exit /b 0
 exit /b 1

@@ -19,14 +19,33 @@ while [ $# -gt 0 ]; do
     --no-restart) NO_RESTART=1; shift ;;
     --skip-npm) SKIP_NPM=1; shift ;;
     --cleanup-self) CLEANUP_SELF=1; shift ;;
-    --root) ROOT_OVERRIDE="$2"; shift 2 ;;
-    --status-file) STATUS_FILE="$2"; shift 2 ;;
-    --repo) REPO="$2"; shift 2 ;;
-    --branch) BRANCH="$2"; shift 2 ;;
-    --target-version) TARGET_VER="$2"; shift 2 ;;
+    --root)
+      if [ $# -lt 2 ]; then echo "[ERROR] Missing value for --root" >&2; return 2; fi
+      ROOT_OVERRIDE="$2"; shift 2 ;;
+    --status-file)
+      if [ $# -lt 2 ]; then echo "[ERROR] Missing value for --status-file" >&2; return 2; fi
+      STATUS_FILE="$2"; shift 2 ;;
+    --repo)
+      if [ $# -lt 2 ]; then echo "[ERROR] Missing value for --repo" >&2; return 2; fi
+      REPO="$2"; shift 2 ;;
+    --branch)
+      if [ $# -lt 2 ]; then echo "[ERROR] Missing value for --branch" >&2; return 2; fi
+      BRANCH="$2"; shift 2 ;;
+    --target-version)
+      if [ $# -lt 2 ]; then echo "[ERROR] Missing value for --target-version" >&2; return 2; fi
+      TARGET_VER="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
+
+if ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+  echo "[ERROR] Invalid --repo format: $REPO" >&2
+  return 2
+fi
+if ! printf '%s' "$BRANCH" | grep -Eq '^[A-Za-z0-9._/-]+$' || [ "${BRANCH#-}" != "$BRANCH" ] || printf '%s' "$BRANCH" | grep -Fq '..'; then
+  echo "[ERROR] Invalid --branch format: $BRANCH" >&2
+  return 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -n "$ROOT_OVERRIDE" ] && [ -d "$ROOT_OVERRIDE" ]; then
@@ -84,7 +103,18 @@ cleanup() {
     write_status false "error" "$LAST_PCT" "Update interrupted" false "Updater exited unexpectedly" || true
   fi
   rm -rf "$TMP_WORK" 2>/dev/null || true
-  if [ "${CLEANUP_SELF:-0}" -eq 1 ] && [ -f "$SELF_PATH" ]; then rm -f "$SELF_PATH" 2>/dev/null || true; fi
+  if [ "${CLEANUP_SELF:-0}" -eq 1 ] && [ -f "$SELF_PATH" ]; then
+    local self_dir self_real tmp_root
+    self_dir="$(cd "$(dirname "$SELF_PATH")" 2>/dev/null && pwd || true)"
+    self_real="${self_dir}/$(basename "$SELF_PATH")"
+    tmp_root="${TMPDIR:-/tmp}"
+    tmp_root="${tmp_root%/}"
+    case "$self_real" in
+      /tmp/*|"${tmp_root}"/*)
+        rm -f "$self_real" 2>/dev/null || true
+        ;;
+    esac
+  fi
 }
 on_err() {
   local code=$?
@@ -133,9 +163,9 @@ MB_LCK_B="$(hash_file "$MB_DIR/package-lock.json")"
 if [ -d "$ROOT/.git" ] && command -v git >/dev/null 2>&1; then
   say "[2/5] Git uzerinden son surum cekiliyor..."
   write_status true "download" 35 "Fetching latest version via Git..." false ""
-  git -C "$ROOT" fetch origin "$BRANCH" --depth 1
+  git -C "$ROOT" fetch --depth 1 origin -- "$BRANCH"
   write_status true "extract" 55 "Applying updated files..." false ""
-  git -C "$ROOT" reset --hard "origin/$BRANCH"
+  git -C "$ROOT" reset --hard "origin/$BRANCH" --
 else
   say "[2/5] Son surum indiriliyor..."
   write_status true "download" 35 "Downloading latest package..." false ""
@@ -156,10 +186,13 @@ else
     mv -f "${dst}.upd.$$" "$dst"
   }
   if [ "$MB_DIR" = "$ROOT" ] && [ -d "$SRC_ROOT/mega-bridge" ]; then
-    for f in index.js muxer.js telemetry.js livetv.js livetv-sources.json configure-ui.js configure-i18n.js brand-icon.jpg badges-custom.json lang-repos.json package.json package-lock.json VERSION; do
-      if [ -f "$SRC_ROOT/mega-bridge/$f" ]; then copy_atomic "$SRC_ROOT/mega-bridge/$f" "$ROOT/$f"; fi
+    (cd "$SRC_ROOT/mega-bridge" && find . -type f) | while IFS= read -r rel; do
+      clean="${rel#./}"
+      case "$clean" in
+        node_modules/*|.env|saved-config.json|saved-prefs.json|blacklist.json|custom-repos.json|custom-m3u.json|telemetry-state.json|telemetry-meta.json) continue ;;
+      esac
+      copy_atomic "$SRC_ROOT/mega-bridge/$clean" "$ROOT/$clean"
     done
-    if [ -f "$SRC_ROOT/mega-bridge/cs3/classes.dex" ]; then copy_atomic "$SRC_ROOT/mega-bridge/cs3/classes.dex" "$ROOT/cs3/classes.dex"; fi
     if [ -f "$SRC_ROOT/update.sh" ]; then copy_atomic "$SRC_ROOT/update.sh" "$ROOT/update.sh" && chmod +x "$ROOT/update.sh"; fi
   else
     (cd "$SRC_ROOT" && find . -type f) | while IFS= read -r rel; do
@@ -199,11 +232,10 @@ for sf in "$ROOT/cs-host/tools/dex-tools-v2.4/"*.sh; do
 done
 if [ -n "${PREFIX:-}" ] && printf '%s' "$PREFIX" | grep -q "com.termux" && [ -d "$HOME/.shortcuts" ]; then
   if [ -f "$HOME/.shortcuts/Lanettirr-Config" ] || [ -f "$HOME/.shortcuts/Lanettirr-Start" ]; then
-    cat > "$HOME/.shortcuts/Lanettirr-Config" <<EOF
-#!/usr/bin/env bash
-INSTALL_DIR="$ROOT"
-EOF
-    cat >> "$HOME/.shortcuts/Lanettirr-Config" <<'EOF'
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'INSTALL_DIR=%q\n' "$ROOT"
+      cat <<'EOF'
 PORT_VAL=""
 if [ -f "$INSTALL_DIR/.env" ]; then
   PORT_VAL="$(grep -E '^[[:space:]]*MEGA_PORT[[:space:]]*=' "$INSTALL_DIR/.env" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed 's/#.*//' | tr -d "\"'\r\t " || true)"
@@ -221,14 +253,18 @@ else
   echo "Open in browser: $URL"
 fi
 EOF
+    } > "$HOME/.shortcuts/Lanettirr-Config"
     chmod +x "$HOME/.shortcuts/Lanettirr-"* 2>/dev/null || true
     if command -v termux-fix-shebang >/dev/null 2>&1; then termux-fix-shebang "$HOME/.shortcuts/Lanettirr-"* >/dev/null 2>&1 || true; fi
   fi
   if [ -f "$HOME/.shortcuts/Lanettirr-Update" ] && [ -f "$ROOT/update.sh" ]; then
-    cat > "$HOME/.shortcuts/Lanettirr-Update" <<EOF
-#!/usr/bin/env bash
-"$ROOT/update.sh"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'INSTALL_DIR=%q\n' "$ROOT"
+      cat <<'EOF'
+exec "$INSTALL_DIR/update.sh" "$@"
 EOF
+    } > "$HOME/.shortcuts/Lanettirr-Update"
     chmod +x "$HOME/.shortcuts/Lanettirr-Update" 2>/dev/null || true
     if command -v termux-fix-shebang >/dev/null 2>&1; then termux-fix-shebang "$HOME/.shortcuts/Lanettirr-Update" >/dev/null 2>&1 || true; fi
   fi
@@ -263,15 +299,30 @@ if [ "$NO_RESTART" -eq 0 ]; then
   if [ -x "$ROOT/stop.sh" ] && [ -x "$ROOT/start.sh" ]; then
     "$ROOT/stop.sh" >/dev/null 2>&1 || true
     sleep 1
-    "$ROOT/start.sh" >/dev/null 2>&1 || true
+    if ! "$ROOT/start.sh" >/dev/null 2>&1; then
+      ERR_WRITTEN=1
+      write_status false "error" 95 "Service restart failed" true "start.sh exited with non-zero status"
+      say "[HATA] Servisler yeniden baslatilamadi (start.sh basarisiz)."
+      return 1
+    fi
   elif [ -x "$HOME/.shortcuts/lanettirr-stop" ] && [ -x "$HOME/.shortcuts/lanettirr-start" ]; then
     "$HOME/.shortcuts/lanettirr-stop" >/dev/null 2>&1 || true
     sleep 1
-    "$HOME/.shortcuts/lanettirr-start" >/dev/null 2>&1 || true
+    if ! "$HOME/.shortcuts/lanettirr-start" >/dev/null 2>&1; then
+      ERR_WRITTEN=1
+      write_status false "error" 95 "Service restart failed" true "lanettirr-start exited with non-zero status"
+      say "[HATA] Servisler yeniden baslatilamadi (lanettirr-start basarisiz)."
+      return 1
+    fi
   elif [ -x "$HOME/.shortcuts/Lanettirr-Stop" ] && [ -x "$HOME/.shortcuts/Lanettirr-Start" ]; then
     "$HOME/.shortcuts/Lanettirr-Stop" >/dev/null 2>&1 || true
     sleep 1
-    "$HOME/.shortcuts/Lanettirr-Start" >/dev/null 2>&1 || true
+    if ! "$HOME/.shortcuts/Lanettirr-Start" >/dev/null 2>&1; then
+      ERR_WRITTEN=1
+      write_status false "error" 95 "Service restart failed" true "Lanettirr-Start exited with non-zero status"
+      say "[HATA] Servisler yeniden baslatilamadi (Lanettirr-Start basarisiz)."
+      return 1
+    fi
   else
     pkill -f "mega-bridge/index.js" >/dev/null 2>&1 || pkill -f "$MB_DIR/index.js" >/dev/null 2>&1 || true
     sleep 1
@@ -290,12 +341,20 @@ if [ "$NO_RESTART" -eq 0 ]; then
     case "$ENV_PORT" in ''|*[!0-9]*) ENV_PORT="" ;; esac
   fi
   MEGA_PORT="${ENV_PORT:-${MEGA_PORT:-${PORT:-17410}}}"
+  HEALTHY=0
   for _ in $(seq 1 25); do
     if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:${MEGA_PORT}/health" >/dev/null 2>&1; then
+      HEALTHY=1
       break
     fi
     sleep 0.5
   done
+  if [ "$HEALTHY" -ne 1 ]; then
+    ERR_WRITTEN=1
+    write_status false "error" 95 "Health check timed out after restart" true "mega-bridge did not become healthy on port ${MEGA_PORT}"
+    say "[HATA] Guncelleme sonrasi saglik kontrolu basarisiz (port ${MEGA_PORT})."
+    return 1
+  fi
 fi
 
 COMPLETED=1

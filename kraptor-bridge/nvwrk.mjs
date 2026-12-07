@@ -11,6 +11,12 @@ globalThis.require = createRequire(import.meta.url);
 globalThis.postMessage = (m) => parentPort.postMessage(m);
 globalThis.importScripts = (...files) => { for (const rel of files) { const p = path.join(dir, "libs", path.basename(String(rel))); vm.runInThisContext(fs.readFileSync(p, "utf8"), { filename: p }); } };
 vm.runInThisContext(fs.readFileSync(path.join(dir, "plugin-worker.js"), "utf8"), { filename: "plugin-worker.js" });
-parentPort.on("message", (data) => { if (typeof globalThis.onmessage === "function") globalThis.onmessage({ data }); });
+parentPort.on("message", (data) => {
+  try {
+    if (typeof globalThis.onmessage === "function") globalThis.onmessage({ data });
+  } catch (err) {
+    parentPort.postMessage({ type: "error", error: String(err?.message || err || "worker message error") });
+  }
+});
 parentPort.postMessage({ type: "ready" });
 

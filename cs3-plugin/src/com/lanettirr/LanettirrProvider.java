@@ -1,6 +1,7 @@
 package com.lanettirr;
 
 import android.os.Looper;
+import android.util.Log;
 import com.lagradost.cloudstream3.SubtitleFile;
 import com.lagradost.cloudstream3.TvType;
 import com.lagradost.cloudstream3.metaproviders.TmdbProvider;
@@ -14,6 +15,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -24,11 +26,12 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class LanettirrProvider extends TmdbProvider {
+    private static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private final String baseUrl;
     private final String providerLang;
     private final String providerName;
@@ -172,7 +175,7 @@ public class LanettirrProvider extends TmdbProvider {
                 if (ref == null) ref = "";
                 int qual = st.optInt("quality", 0);
                 if (qual <= 0) qual = Qualities.Unknown.getValue();
-                String typeStr = st.optString("type", "VIDEO").trim().toUpperCase();
+                String typeStr = st.optString("type", "VIDEO").trim().toUpperCase(Locale.ROOT);
                 ExtractorLinkType linkType = ExtractorLinkType.VIDEO;
                 if ("M3U8".equals(typeStr) || "HLS".equals(typeStr)) {
                     linkType = ExtractorLinkType.M3U8;
@@ -185,8 +188,9 @@ public class LanettirrProvider extends TmdbProvider {
                     Iterator<String> it = hObj.keys();
                     while (it.hasNext()) {
                         String k = it.next();
+                        if (k == null || hObj.isNull(k)) continue;
                         String v = hObj.optString(k, null);
-                        if (k != null && v != null && !v.isEmpty()) hdrs.put(k, v);
+                        if (v != null && !v.isEmpty()) hdrs.put(k, v);
                     }
                 }
                 ExtractorLink link = new ExtractorLink(src, nm, streamUrl, ref, qual, linkType, hdrs, null);
@@ -218,48 +222,79 @@ public class LanettirrProvider extends TmdbProvider {
 
     private static String fetchStringSafe(final String urlStr) {
         if (isAndroidMainThread()) {
-            final AtomicReference<String> ref = new AtomicReference<String>(null);
-            Thread th = new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    ref.set(fetchString(urlStr));
-                }
-            }, "lanettirr-cs3-http");
-            th.setDaemon(true);
-            th.start();
-            try { th.join(62000L); } catch (InterruptedException ignored) {}
-            return ref.get();
+            try { Log.w("LanettirrProvider", "Refusing blocking HTTP fetch on Android main thread"); } catch (Throwable ignored) {}
+            return null;
         }
         return fetchString(urlStr);
     }
 
+    private static boolean isHttpScheme(URL u) {
+        if (u == null) return false;
+        String p = u.getProtocol();
+        return "http".equalsIgnoreCase(p) || "https".equalsIgnoreCase(p);
+    }
+
+    private static boolean sameOrigin(URL a, URL b) {
+        if (a == null || b == null) return false;
+        String pa = a.getProtocol(), pb = b.getProtocol();
+        String ha = a.getHost(), hb = b.getHost();
+        if (pa == null || pb == null || ha == null || hb == null) return false;
+        if (!pa.equalsIgnoreCase(pb) || !ha.equalsIgnoreCase(hb)) return false;
+        int portA = a.getPort() > 0 ? a.getPort() : ("https".equalsIgnoreCase(pa) ? 443 : 80);
+        int portB = b.getPort() > 0 ? b.getPort() : ("https".equalsIgnoreCase(pb) ? 443 : 80);
+        return portA == portB;
+    }
+
     private static String fetchString(String urlStr) {
         String current = urlStr;
-        for (int hops = 0; hops < 5; hops++) {
+        Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Accept", "application/json");
+        headers.put("User-Agent", "Lanettirr-CS3/1.0");
+        URL prevUrl = null;
+        for (int hops = 0; hops <= 5; hops++) {
             HttpURLConnection conn = null;
             try {
                 URL u = new URL(current);
+                if (!isHttpScheme(u)) return null;
+                if (prevUrl != null && !sameOrigin(prevUrl, u)) {
+                    Iterator<String> it = headers.keySet().iterator();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        if ("Authorization".equalsIgnoreCase(k) || "Cookie".equalsIgnoreCase(k)) it.remove();
+                    }
+                }
                 conn = (HttpURLConnection) u.openConnection();
                 conn.setRequestMethod("GET");
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(15000);
                 conn.setReadTimeout(60000);
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("User-Agent", "Lanettirr-CS3/1.0");
+                for (Map.Entry<String, String> he : headers.entrySet()) {
+                    conn.setRequestProperty(he.getKey(), he.getValue());
+                }
                 int code = conn.getResponseCode();
                 if (code >= 300 && code < 400) {
+                    if (hops == 5) return null;
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) return null;
-                    current = new URL(u, loc.trim()).toString();
+                    URL next = new URL(u, loc.trim());
+                    if (!isHttpScheme(next)) return null;
+                    prevUrl = u;
+                    current = next.toString();
                     continue;
                 }
                 if (code < 200 || code >= 300) return null;
+                long cl = conn.getContentLengthLong();
+                if (cl > MAX_RESPONSE_BYTES) throw new IOException("response too large");
                 try (InputStream is = conn.getInputStream()) {
                     ByteArrayOutputStream bos = new ByteArrayOutputStream();
                     byte[] buf = new byte[8192];
                     int n;
+                    int total = 0;
                     while ((n = is.read(buf)) >= 0) {
-                        if (n > 0) bos.write(buf, 0, n);
+                        if (n == 0) continue;
+                        total += n;
+                        if (total > MAX_RESPONSE_BYTES) throw new IOException("response too large");
+                        bos.write(buf, 0, n);
                     }
                     return new String(bos.toByteArray(), StandardCharsets.UTF_8);
                 }

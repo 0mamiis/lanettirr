@@ -4,6 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 
@@ -36,6 +37,20 @@ fs.mkdirSync(CACHE_DIR, { recursive: true });
 fs.mkdirSync(JNI_DIR, { recursive: true });
 fs.mkdirSync(ASSETS_DIR, { recursive: true });
 fs.mkdirSync(LIBS_DIR, { recursive: true });
+
+function findPython() {
+  for (const bin of ['python3', 'python']) {
+    try {
+      execFileSync(bin, ['--version'], { stdio: 'ignore', windowsHide: true });
+      return bin;
+    } catch (_) {}
+  }
+  throw new Error('Python 3 not found in PATH (tried python3, python).');
+}
+
+function sha256File(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
 
 async function downloadFile(url, dest) {
   if (fs.existsSync(dest) && fs.statSync(dest).size > 0) return dest;
@@ -285,6 +300,14 @@ async function fetchTermuxNodeAndCurl() {
     const info = pkgs.get(name);
     const debFile = path.join(CACHE_DIR, path.basename(info.Filename).replace(/[:*?"<>|]/g, '_'));
     await downloadFile(TERMUX_BASE + '/' + info.Filename, debFile);
+    if (info.SHA256) {
+      const expected = info.SHA256.trim().toLowerCase();
+      const actual = sha256File(debFile);
+      if (actual !== expected) {
+        try { fs.unlinkSync(debFile); } catch (_) {}
+        throw new Error('SHA-256 mismatch for ' + path.basename(debFile) + ': expected ' + expected + ', got ' + actual);
+      }
+    }
     const { name: tarName, buf: compBuf } = extractDebDataTar(fs.readFileSync(debFile));
     const tarBuf = decompressDataTar(tarName, compBuf);
     const entries = parseTarEntries(tarBuf);
@@ -367,10 +390,29 @@ async function fetchHusenFfmpeg() {
   console.log('\n=== [2/4] Fetching husen-hn/ffmpeg-android-binary v2.0.0 ' + TARGET_ABI + ' ===');
   const zipPath = path.join(CACHE_DIR, 'husen-ffmpeg-' + TARGET_ABI + '.zip');
   await downloadFile(HUSEN_FFMPEG_URL, zipPath);
+  const actualZipSha = sha256File(zipPath);
+  const expectedZipSha = (
+    process.env.LANETTIRR_FFMPEG_SHA256 ||
+    (IS_ARM32 ? process.env.LANETTIRR_FFMPEG_SHA256_ARM32 : process.env.LANETTIRR_FFMPEG_SHA256_ARM64) ||
+    ''
+  ).trim().toLowerCase();
+  if (expectedZipSha) {
+    if (!/^[a-f0-9]{64}$/.test(expectedZipSha)) {
+      throw new Error('Invalid LANETTIRR_FFMPEG_SHA256 value (expected 64 hex chars)');
+    }
+    if (actualZipSha !== expectedZipSha) {
+      try { fs.unlinkSync(zipPath); } catch (_) {}
+      throw new Error('SHA-256 mismatch for ' + path.basename(zipPath) + ': expected ' + expectedZipSha + ', got ' + actualZipSha);
+    }
+    console.log('[SHA256] Verified husen-ffmpeg zip:', actualZipSha);
+  } else {
+    console.log('[SHA256] husen-ffmpeg zip:', actualZipSha, '(set LANETTIRR_FFMPEG_SHA256 to pin)');
+  }
   const extractDir = path.join(CACHE_DIR, 'husen-ff-out-' + TARGET_ABI);
   fs.rmSync(extractDir, { recursive: true, force: true });
   fs.mkdirSync(extractDir, { recursive: true });
-  execFileSync('tar', ['-xf', zipPath, '-C', extractDir]);
+  const pyUnzip = 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "r").extractall(sys.argv[2])';
+  execFileSync(findPython(), ['-c', pyUnzip, zipPath, extractDir], { stdio: 'inherit', windowsHide: true });
 
   const copyAndPatch = (src, destName) => {
     const buf = Buffer.from(fs.readFileSync(src));
@@ -413,13 +455,15 @@ function verifyAllJniLibs() {
 
 function buildTrimmedCsRuntimeJar() {
   console.log('\n=== [4/4] Building trimmed cs-runtime.jar for native Android ART ===');
-  // Find local cs-host/lib (repo or C:\Users\memin\Lanettirr\cs-host\lib)
   const libCandidates = [
+    process.env.LANETTIRR_CS_HOST_LIB,
     path.join(REPO_ROOT, 'cs-host', 'lib'),
-    'C:\\Users\\memin\\Lanettirr\\cs-host\\lib',
-  ];
+    process.env.LANETTIRR_INSTALL_DIR ? path.join(process.env.LANETTIRR_INSTALL_DIR, 'cs-host', 'lib') : null,
+  ].filter(Boolean);
   const srcLibDir = libCandidates.find(d => fs.existsSync(path.join(d, 'cs-app.jar')));
-  if (!srcLibDir) throw new Error('cs-app.jar not found in cs-host/lib or C:\\Users\\memin\\Lanettirr\\cs-host\\lib');
+  if (!srcLibDir) {
+    throw new Error('cs-app.jar not found. Place it in cs-host/lib or set LANETTIRR_CS_HOST_LIB / LANETTIRR_INSTALL_DIR.');
+  }
 
   // Copy small runtime support jars directly
   const keepJars = [
@@ -490,7 +534,7 @@ function buildTrimmedCsRuntimeJar() {
     '    kept += 1',
     'print(f"CS_RUNTIME_KEPT={kept}")',
   ].join('\n');
-  execFileSync('python', ['-c', pyCode, csAppJar, csRuntimeOut, builtinsDir, LIBS_DIR], { stdio: 'inherit' });
+  execFileSync(findPython(), ['-c', pyCode, csAppJar, csRuntimeOut, builtinsDir, LIBS_DIR], { stdio: 'inherit', windowsHide: true });
   console.log('[OK] cs-runtime.jar:', (fs.statSync(csRuntimeOut).size / 1048576).toFixed(1), 'MB (trimmed from', (fs.statSync(csAppJar).size / 1048576).toFixed(1), 'MB)');
 }
 
@@ -519,20 +563,29 @@ function buildLanettirrBundleZip() {
   fs.mkdirSync(path.join(stage, 'cs-host'), { recursive: true });
   fs.copyFileSync(path.join(REPO_ROOT, 'cs-host', 'repos.txt'), path.join(stage, 'cs-host', 'repos.txt'));
   fs.copyFileSync(path.join(REPO_ROOT, 'VERSION'), path.join(stage, 'VERSION'));
-  fs.copyFileSync(path.join(CACHE_DIR, 'cacert.pem'), path.join(stage, 'cacert.pem'));
+  const cacertPath = path.join(CACHE_DIR, 'cacert.pem');
+  if (!fs.existsSync(cacertPath)) {
+    throw new Error('Missing ' + cacertPath + '. Run: node android-app/scripts/fetch-binaries.cjs (without --bundle-only) first.');
+  }
+  fs.copyFileSync(cacertPath, path.join(stage, 'cacert.pem'));
 
   // Copy node_modules for mega-bridge and trhub (pure JS packages!)
   for (const nmDir of ['mega-bridge', 'trhub']) {
+    let hasDeps = true;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, nmDir, 'package.json'), 'utf8'));
+      hasDeps = Boolean(pkg && pkg.dependencies && Object.keys(pkg.dependencies).length > 0);
+    } catch {}
     const srcNm = [
       path.join(REPO_ROOT, nmDir, 'node_modules'),
-      path.join('C:\\Users\\memin\\Lanettirr', nmDir, 'node_modules'),
-    ].find(d => fs.existsSync(d));
+      process.env.LANETTIRR_INSTALL_DIR ? path.join(process.env.LANETTIRR_INSTALL_DIR, nmDir, 'node_modules') : null,
+    ].filter(Boolean).find(d => fs.existsSync(d));
     if (srcNm) {
       // Exclude native .node addons if any (pure JS deps only; cheerio/ws/etc are pure JS!)
       copyTree(srcNm, path.join(stage, nmDir, 'node_modules'), /^(\.cache|\.bin)$/);
       console.log('[NM] Bundled', nmDir + '/node_modules');
-    } else {
-      console.log('[WARN] Missing node_modules for', nmDir);
+    } else if (hasDeps) {
+      throw new Error('Missing required ' + nmDir + '/node_modules. Run npm install in ' + nmDir + ' (or set LANETTIRR_INSTALL_DIR).');
     }
   }
 

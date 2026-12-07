@@ -1,0 +1,92 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+
+process.env.LANETTIRR_NO_AUTOSTART = '1';
+
+const require = createRequire(import.meta.url);
+const { I18N, resolveUiLang } = require('../mega-bridge/configure-i18n.js');
+const { renderConfigureHtml } = require('../mega-bridge/configure-ui.js');
+const html = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'] }, {}, {}, { uiLang: 'de' });
+
+test('UI language resolution guards prototype names and honors explicit language precedence', () => {
+  assert.equal(resolveUiLang('tr-TR', 'de'), 'de');
+  assert.equal(resolveUiLang('tr-TR', 'auto'), 'tr');
+  assert.equal(resolveUiLang('tr-TR', 'constructor'), 'tr');
+  for (const key of ['constructor', '__proto__', 'toString']) {
+    assert.equal(resolveUiLang('de-DE', key), 'de', key);
+  }
+});
+
+test('all 46 language dictionaries match English keys and placeholders', () => {
+  assert.equal(Object.keys(I18N).length, 46);
+  const englishKeys = Object.keys(I18N.en).sort();
+  const placeholders = value => [...String(value).matchAll(/\{([A-Za-z0-9_]+)\}/g)].map(match => match[1]).sort();
+  for (const [language, dictionary] of Object.entries(I18N)) {
+    assert.deepEqual(Object.keys(dictionary).sort(), englishKeys, 'key parity for ' + language);
+    for (const key of englishKeys) {
+      assert.deepEqual(placeholders(dictionary[key]), placeholders(I18N.en[key]), 'placeholder parity for ' + language + '.' + key);
+    }
+  }
+});
+
+test('configure HTML script compiles and emitted code avoids unsupported WebView APIs', () => {
+  const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(match => match[1]);
+  assert.ok(scripts.length > 0);
+  for (const script of scripts) assert.doesNotThrow(() => new vm.Script(script));
+  assert.doesNotMatch(html, /\?\./);
+  assert.doesNotMatch(html, /\?\?/);
+  assert.doesNotMatch(html, /\.replaceAll\s*\(/);
+  assert.doesNotMatch(html, /Object\.fromEntries\s*\(/);
+  assert.doesNotMatch(html, /\.flatMap\s*\(/);
+  assert.doesNotMatch(html, /Promise\.allSettled\s*\(/);
+});
+
+test('configure CSS keeps Android 9 selectors and modal sizing compatible', () => {
+  const modal = html.match(/\.modal-backdrop\s*\{([^}]*)\}/);
+  assert.ok(modal, 'modal backdrop CSS rule exists');
+  for (const declaration of ['top:0', 'right:0', 'bottom:0', 'left:0']) assert.match(modal[1].replace(/\s/g, ''), new RegExp(declaration));
+  assert.doesNotMatch(modal[1], /\binset\s*:/i);
+  assert.match(html, /\.qual-item:focus-within/);
+  assert.doesNotMatch(html, /\.q-item\b/);
+  const style = html.match(/<style[^>]*>([\s\S]*?)<\/style>/i);
+  assert.ok(style, 'stylesheet exists');
+  const rules = [...style[1].matchAll(/([^{}]+)\{[^{}]*\}/g)];
+  const topLevelGroups = selector => {
+    const groups = [];
+    let depth = 0;
+    let start = 0;
+    let quote = '';
+    for (let i = 0; i < selector.length; i++) {
+      const char = selector[i];
+      if (quote) {
+        if (char === quote && selector[i - 1] !== '\\') quote = '';
+      } else if (char === '"' || char === "'") quote = char;
+      else if (char === '(' || char === '[') depth++;
+      else if (char === ')' || char === ']') depth--;
+      else if (char === ',' && depth === 0) {
+        groups.push(selector.slice(start, i).trim());
+        start = i + 1;
+      }
+    }
+    groups.push(selector.slice(start).trim());
+    return groups;
+  };
+  for (const [, selector] of rules) {
+    const directFocusVisible = /:focus-visible/.test(selector) && !/:not\(:focus-visible\)/.test(selector);
+    if (directFocusVisible || /:has\(/.test(selector)) assert.equal(topLevelGroups(selector).length, 1, selector);
+  }
+});
+
+test('configure HTML includes copy fallback, emitted regexes and escapes adversarial script payloads', () => {
+  const payload = '</script><img src=x onerror=1>';
+  const payloadHtml = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], cfg: payload }, {}, {}, { uiLang: 'de', adminToken: payload });
+  assert.match(payloadHtml, /execCommand\(['"]copy['"]\)/i);
+  assert.ok(payloadHtml.includes('/127\\.0\\.0\\.1|localhost/'));
+  assert.ok(payloadHtml.includes('/^\\[|\\]$/g'));
+  assert.doesNotMatch(payloadHtml, /<img src=x onerror=1>/i);
+  assert.equal((payloadHtml.match(/<\/script>/gi) || []).length, 1);
+  assert.doesNotMatch(payloadHtml, /verPill/i);
+  assert.match(payloadHtml, /EXPLICIT_UI_LANG\s*=\s*"de"/);
+});

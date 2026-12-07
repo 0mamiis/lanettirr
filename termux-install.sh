@@ -80,16 +80,40 @@ echo "[3/6] Installing Node.js dependencies..."
 if [ "$SKIP_CS_HOST" -eq 0 ] && command -v java >/dev/null 2>&1; then
   if [ ! -f "$INSTALL_DIR/cs-host/lib/cs-app.jar" ] || [ ! -f "$INSTALL_DIR/cs-host/lib/android.jar" ]; then
     echo "[4/6] Downloading cs-host runtime dependencies..."
-    ZIP_TMP="$BAK_DIR/cs-host-deps.zip"
-    if ! curl -fL --retry 3 --retry-delay 2 -o "$ZIP_TMP" "$DEPS_URL"; then
-      echo "[4/6] Primary download failed, trying fallback release..."
-      rm -f "$ZIP_TMP"
-      curl -fL --retry 3 --retry-delay 2 -o "$ZIP_TMP" "$DEPS_FALLBACK_URL"
+    sha256_file() {
+      if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print tolower($1)}'
+      elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print tolower($1)}'
+      else
+        return 127
+      fi
+    }
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+      echo "[ERROR] Neither sha256sum nor shasum is installed; cannot verify cs-host-deps.zip." >&2
+      exit 1
     fi
-    if command -v sha256sum >/dev/null 2>&1; then
-      ACTUAL_SHA="$(sha256sum "$ZIP_TMP" | awk '{print tolower($1)}')"
+    ZIP_TMP="$BAK_DIR/cs-host-deps.zip"
+    SHA_TMP="$BAK_DIR/cs-host-deps.sha256"
+    DEPS_VERIFIED=0
+    PRIMARY_SHA_URL="${DEPS_URL%.zip}.sha256"
+    if curl -fsSL --retry 3 --retry-delay 2 -o "$ZIP_TMP" "$DEPS_URL" && curl -fsSL --retry 2 --retry-delay 1 -o "$SHA_TMP" "$PRIMARY_SHA_URL"; then
+      PRIMARY_EXPECTED="$(awk 'NR==1 {print tolower($1)}' "$SHA_TMP" | tr -d '\r\n ')"
+      ACTUAL_SHA="$(sha256_file "$ZIP_TMP")"
+      if printf '%s' "$PRIMARY_EXPECTED" | grep -Eq '^[a-f0-9]{64}$' && [ "$ACTUAL_SHA" = "$PRIMARY_EXPECTED" ]; then
+        DEPS_VERIFIED=1
+      else
+        echo "[WARN] Primary cs-host-deps.zip SHA-256 verification failed, trying pinned fallback release..." >&2
+      fi
+    else
+      echo "[4/6] Primary download or checksum failed, trying pinned fallback release..."
+    fi
+    if [ "$DEPS_VERIFIED" -eq 0 ]; then
+      rm -f "$ZIP_TMP" "$SHA_TMP"
+      curl -fsSL --retry 3 --retry-delay 2 -o "$ZIP_TMP" "$DEPS_FALLBACK_URL"
+      ACTUAL_SHA="$(sha256_file "$ZIP_TMP")"
       if [ "$ACTUAL_SHA" != "$EXPECTED_SHA256" ]; then
-        echo "[ERROR] cs-host-deps.zip SHA-256 mismatch!" >&2
+        echo "[ERROR] Fallback cs-host-deps.zip SHA-256 mismatch!" >&2
         exit 1
       fi
     fi
@@ -119,19 +143,24 @@ done
 
 if [ "$IS_TERMUX" -eq 1 ]; then
   mkdir -p "$HOME/.shortcuts"
-  cat > "$HOME/.shortcuts/Lanettirr-Start" <<EOF
-#!/usr/bin/env bash
-"$INSTALL_DIR/start.sh"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'INSTALL_DIR=%q\n' "$INSTALL_DIR"
+    cat <<'EOF'
+exec "$INSTALL_DIR/start.sh" "$@"
 EOF
-  cat > "$HOME/.shortcuts/Lanettirr-Stop" <<EOF
-#!/usr/bin/env bash
-"$INSTALL_DIR/stop.sh"
+  } > "$HOME/.shortcuts/Lanettirr-Start"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'INSTALL_DIR=%q\n' "$INSTALL_DIR"
+    cat <<'EOF'
+exec "$INSTALL_DIR/stop.sh" "$@"
 EOF
-  cat > "$HOME/.shortcuts/Lanettirr-Config" <<EOF
-#!/usr/bin/env bash
-INSTALL_DIR="$INSTALL_DIR"
-EOF
-  cat >> "$HOME/.shortcuts/Lanettirr-Config" <<'EOF'
+  } > "$HOME/.shortcuts/Lanettirr-Stop"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'INSTALL_DIR=%q\n' "$INSTALL_DIR"
+    cat <<'EOF'
 PORT_VAL=""
 if [ -f "$INSTALL_DIR/.env" ]; then
   PORT_VAL="$(grep -E '^[[:space:]]*MEGA_PORT[[:space:]]*=' "$INSTALL_DIR/.env" 2>/dev/null | tail -n 1 | cut -d= -f2- | sed 's/#.*//' | tr -d "\"'\r\t " || true)"
@@ -149,10 +178,14 @@ else
   echo "Open in browser: $URL"
 fi
 EOF
-  cat > "$HOME/.shortcuts/Lanettirr-Update" <<EOF
-#!/usr/bin/env bash
-"$INSTALL_DIR/update.sh"
+  } > "$HOME/.shortcuts/Lanettirr-Config"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'INSTALL_DIR=%q\n' "$INSTALL_DIR"
+    cat <<'EOF'
+exec "$INSTALL_DIR/update.sh" "$@"
 EOF
+  } > "$HOME/.shortcuts/Lanettirr-Update"
   chmod +x "$HOME/.shortcuts/Lanettirr-"*
   if command -v termux-fix-shebang >/dev/null 2>&1; then
     termux-fix-shebang "$HOME/.shortcuts/Lanettirr-"* >/dev/null 2>&1 || true

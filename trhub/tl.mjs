@@ -46,39 +46,140 @@ export function nuvioTorrentInfo() {
 const lastUse = new Map();
 const touch = (hash) => lastUse.set(hash.toLowerCase(), Date.now());
 function dirSize(p) { let n = 0; try { const st = fs.statSync(p); if (st.isFile()) return st.size; for (const f of fs.readdirSync(p)) n += dirSize(path.join(p, f)); } catch {} return n; }
-async function housekeeping() {
+function writeFileAtomicSync(file, data) {
+  const dir = path.dirname(file);
+  const base = path.basename(file);
+  const tmp = path.join(dir, '.' + base + '.' + process.pid + '.' + Math.random().toString(36).slice(2) + '.tmp');
+  fs.writeFileSync(tmp, data);
+  for (let i = 0; i < 5; i++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (e) {
+      if ((e.code === 'EPERM' || e.code === 'EBUSY' || e.code === 'EACCES') && i < 4) {
+        const until = Date.now() + 25 * (i + 1);
+        while (Date.now() < until) {}
+        continue;
+      }
+      try { fs.unlinkSync(tmp); } catch {}
+      throw e;
+    }
+  }
+}
+export async function housekeeping() {
   try {
     const cfg = nuvioTorrentInfo();
+    const now = Date.now();
     // acil durum: bos disk 8 GB altina inerse tum torrentleri kapat ve indirilenleri sil
-    try { const sf = fs.statfsSync(DIR); if (sf.bavail * sf.bsize < Number(process.env.TL_MIN_FREE_GB || 8) * 1024 ** 3) { log('DISK AZ: tum torrentler kapatildi'); for (const [h, p] of [...torrents]) { try { (await p).destroy({ destroyStore: true }); } catch {} torrents.delete(h); } sessions.clear(); fs.rmSync(path.join(DIR, 'dl'), { recursive: true, force: true }); return; } } catch {}
+    try {
+      const sf = fs.statfsSync(DIR);
+      if (sf.bavail * sf.bsize < Number(process.env.TL_MIN_FREE_GB || 8) * 1024 ** 3) {
+        log('DISK AZ: tum torrentler kapatildi');
+        for (const [h, p] of [...torrents]) { try { (await p).destroy({ destroyStore: true }); } catch {} torrents.delete(h); }
+        sessions.clear();
+        lastUse.clear();
+        fs.rmSync(path.join(DIR, 'dl'), { recursive: true, force: true });
+        fs.rmSync(path.join(DIR, 'seg'), { recursive: true, force: true });
+        fs.rmSync(path.join(DIR, 'meta'), { recursive: true, force: true });
+        return;
+      }
+    } catch {}
     for (const [hash, p] of [...torrents]) {
-      if (Date.now() - (lastUse.get(hash) || 0) < 5 * 60 * 1000) continue;
+      if (now - (lastUse.get(hash) || 0) < 5 * 60 * 1000) continue;
       try { const tor = await p; tor.destroy({ destroyStore: true }); } catch {}
       torrents.delete(hash); lastUse.delete(hash);
       for (const k of [...sessions.keys()]) if (k.startsWith(hash)) sessions.delete(k);
     }
-    const dl = path.join(DIR, 'dl'); if (!fs.existsSync(dl)) return;
-    const active = new Set(); for (const p of torrents.values()) { try { active.add((await p).infoHash); } catch {} }
-    const entries = fs.readdirSync(dl).filter((n) => !active.has(n)).map((n) => ({ n, p: path.join(dl, n), t: fs.statSync(path.join(dl, n)).mtimeMs, s: dirSize(path.join(dl, n)) })).sort((a, b) => a.t - b.t);
-    let total = entries.reduce((a, e) => a + e.s, 0);
-    for (const e of entries) { if (total <= cfg.capBytes) break; fs.rmSync(e.p, { recursive: true, force: true }); total -= e.s; log('onbellek temizlendi', e.n); }
+    // mx-* ve diger bosta kalan oturumlari temizle
+    for (const k of [...sessions.keys()]) {
+      const lk = k.toLowerCase();
+      const baseKey = lk.startsWith('mx-') ? lk : lk.split('-')[0];
+      if (now - (lastUse.get(lk) || lastUse.get(baseKey) || 0) >= 5 * 60 * 1000) {
+        sessions.delete(k);
+        lastUse.delete(lk);
+      }
+    }
+    const dl = path.join(DIR, 'dl');
+    if (fs.existsSync(dl)) {
+      const active = new Set(); for (const p of torrents.values()) { try { active.add((await p).infoHash); } catch {} }
+      const entries = fs.readdirSync(dl).filter((n) => !active.has(n)).map((n) => ({ n, p: path.join(dl, n), t: fs.statSync(path.join(dl, n)).mtimeMs, s: dirSize(path.join(dl, n)) })).sort((a, b) => a.t - b.t);
+      let total = entries.reduce((a, e) => a + e.s, 0);
+      for (const e of entries) { if (total <= cfg.capBytes) break; fs.rmSync(e.p, { recursive: true, force: true }); total -= e.s; log('onbellek temizlendi', e.n); }
+    }
+    const segDir = path.join(DIR, 'seg');
+    if (fs.existsSync(segDir)) {
+      const activeSessions = new Set([...sessions.keys()].map((k) => k.toLowerCase()));
+      const segEntries = fs.readdirSync(segDir)
+        .filter((n) => !activeSessions.has(n.toLowerCase()))
+        .map((n) => { const p = path.join(segDir, n); const st = fs.statSync(p); return { n, p, t: st.mtimeMs, s: dirSize(p) }; })
+        .sort((a, b) => a.t - b.t);
+      const segMaxBytes = Math.min(512 * 1024 * 1024, Math.max(64 * 1024 * 1024, Math.floor(cfg.capBytes / 4)));
+      let segTotal = segEntries.reduce((a, e) => a + e.s, 0);
+      for (const e of segEntries) {
+        if (now - e.t > 15 * 60 * 1000 || segTotal > segMaxBytes) {
+          fs.rmSync(e.p, { recursive: true, force: true });
+          segTotal -= e.s;
+        }
+      }
+    }
+    const metaDir = path.join(DIR, 'meta');
+    if (fs.existsSync(metaDir)) {
+      const metaEntries = fs.readdirSync(metaDir)
+        .map((n) => { const p = path.join(metaDir, n); const st = fs.statSync(p); return { n, p, t: st.mtimeMs, s: st.size }; })
+        .sort((a, b) => a.t - b.t);
+      let metaTotal = metaEntries.reduce((a, e) => a + e.s, 0);
+      for (const e of metaEntries) {
+        if (now - e.t > 24 * 3600 * 1000 || metaTotal > 64 * 1024 * 1024) {
+          fs.rmSync(e.p, { recursive: true, force: true });
+          metaTotal -= e.s;
+        }
+      }
+    }
   } catch (e) { log('housekeeping', e.message); }
 }
 
 
 // ---------- torrent ----------
 let client = null;
+let server = null;
+let engineP = null;
+function closeEngine() {
+  const sv = server; server = null;
+  const cl = client; client = null;
+  engineP = null;
+  try { sv?.close(); } catch {}
+  try { cl?.destroy(); } catch {}
+}
 async function engine() {
   if (client) return client;
-  ensureTlRuntime();
-  const { default: WebTorrent } = await import('webtorrent');
-  const nt = nuvioTorrentInfo();
-  client = new WebTorrent({ maxConns: nt.maxConns, uploadLimit: nt.upload ? -1 : 1 });
-  log('torrent ayarlari (Nuvio)', nt);
-  client.on('error', (e) => { log('client error', String(e && e.stack || e)); client = null; torrents.clear(); sessions.clear(); });
-  const sv = client.createServer();
-  await new Promise((r) => sv.listen(TL_PORT, '127.0.0.1', r));
-  return client;
+  if (engineP) return engineP;
+  engineP = (async () => {
+    ensureTlRuntime();
+    const { default: WebTorrent } = await import('webtorrent');
+    const nt = nuvioTorrentInfo();
+    const cl = new WebTorrent({ maxConns: nt.maxConns, uploadLimit: nt.upload ? -1 : 1 });
+    log('torrent ayarlari (Nuvio)', nt);
+    const sv = cl.createServer();
+    try {
+      await new Promise((res, rej) => {
+        const onErr = (err) => { sv.off('listening', onListen); rej(err); };
+        const onListen = () => { sv.off('error', onErr); res(); };
+        sv.once('error', onErr);
+        sv.once('listening', onListen);
+        sv.listen(TL_PORT, '127.0.0.1');
+      });
+    } catch (err) {
+      try { sv.close(); } catch {}
+      try { cl.destroy(); } catch {}
+      engineP = null;
+      throw err;
+    }
+    client = cl;
+    server = sv;
+    cl.on('error', (e) => { log('client error', String(e && e.stack || e)); closeEngine(); torrents.clear(); sessions.clear(); });
+    return cl;
+  })();
+  return engineP;
 }
 const PieceStore = makePieceStore(path.join(DIR, 'dl'));
 const torrents = new Map();
@@ -89,7 +190,7 @@ async function fetchTorrentFile(hash) {
   try { const b = fs.readFileSync(f); if (isTorrentFile(b)) return b; } catch {}
   const urls = ['https://itorrents.org/torrent/' + hash.toUpperCase() + '.torrent'];
   for (const u of urls) {
-    try { const r = await fetch(u, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'Mozilla/5.0' } }); if (!r.ok) continue; const b = Buffer.from(await r.arrayBuffer()); if (isTorrentFile(b)) { fs.writeFileSync(f, b); return b; } } catch {}
+    try { const r = await fetch(u, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'Mozilla/5.0' } }); if (!r.ok) continue; const b = Buffer.from(await r.arrayBuffer()); if (isTorrentFile(b)) { writeFileAtomicSync(f, b); return b; } } catch {}
   }
   return null;
 }
@@ -127,10 +228,24 @@ function run(cmd, args, { timeout = 120000, binary = false } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { windowsHide: true });
     const out = []; let err = '';
-    const t = setTimeout(() => { p.kill(); reject(new Error('timeout')); }, timeout);
+    let killTimer = null;
+    let timedOut = false;
+    const clearTimers = () => { clearTimeout(t); if (killTimer) { clearTimeout(killTimer); killTimer = null; } };
+    const t = setTimeout(() => {
+      timedOut = true;
+      try { p.kill(); } catch {}
+      killTimer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 2000);
+      killTimer.unref?.();
+      reject(new Error('timeout'));
+    }, timeout);
     p.stdout.on('data', (d) => out.push(d)); p.stderr.on('data', (d) => { err += d; if (err.length > 4000) err = err.slice(-2000); });
-    p.on('error', (e) => { clearTimeout(t); reject(e); });
-    p.on('close', (code) => { clearTimeout(t); const b = Buffer.concat(out); code === 0 || b.length > 1000 ? resolve(binary ? b : b.toString('utf8')) : reject(new Error('ffmpeg ' + code + ' ' + err.slice(-300))); });
+    p.on('error', (e) => { clearTimers(); if (!timedOut) reject(e); });
+    p.on('close', (code) => {
+      clearTimers();
+      if (timedOut) return;
+      const b = Buffer.concat(out);
+      code === 0 && b.length > 0 ? resolve(binary ? b : b.toString('utf8')) : reject(new Error('ffmpeg ' + code + ' ' + err.slice(-300)));
+    });
   });
 }
 async function probe(url) {
@@ -146,38 +261,42 @@ async function cached(file, make, kind = 'a') {
   if (pending.has(file)) return pending.get(file);
   const p = (async () => {
     const done = await slot(kind);
-    try { if (fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file); const b = await make(); fs.writeFileSync(file, b); return b; } finally { done(); }
+    try { if (fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file); const b = await make(); writeFileAtomicSync(file, b); return b; } finally { done(); }
   })();
   pending.set(file, p);
   p.finally(() => pending.delete(file)).catch(() => {});
   return p;
 }
 const ts = (n) => n.toFixed(3);
-export const videoSegment = (s, n) => { if (n >= 2) startMeasure(s); for (let k = 1; k <= 3; k++) if (n + k < count(s)) videoSegmentRaw(s, n + k).catch(() => {}); return videoSegmentRaw(s, n); };
+export const videoSegment = (s, n) => { if (s && s.key) touch(s.key); if (n >= 2) startMeasure(s); for (let k = 1; k <= 3; k++) if (n + k < count(s)) videoSegmentRaw(s, n + k).catch(() => {}); return videoSegmentRaw(s, n); };
 const videoSegmentRaw = (s, n) => cached(cachePath(s.key, 'v' + n + '.ts'), () => {
   const T = n * SEG;
   const LITE = process.env.TL_LITE === '1';
   const h = Math.min(LITE ? 720 : 1080, s.info.height);
   return run(FFMPEG, ['-v', 'error', ...(process.platform === 'win32' && (s.info.height > 1080 || s.info.hevc) ? ['-hwaccel', 'd3d11va'] : []), '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:v:0', '-an', '-vf', 'scale=-2:' + h + ',format=yuv420p', '-c:v', 'libx264', '-preset', LITE ? 'ultrafast' : 'veryfast', '-crf', LITE ? '26' : '21', '-maxrate', LITE ? '4M' : '9M', '-bufsize', LITE ? '8M' : '18M', '-g', '48', '-force_key_frames', 'expr:gte(t,0)', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 150000, binary: true });
 }, 'v');
-function audioArgs(src, T, shift, aidx) {
+export function audioArgs(src, T, shift, aidx) {
   const start = T - shift;           // kaynak zamani
   const lead = start < 0 ? Math.min(SEG, -start) : 0;
+  const dur = Math.max(0.05, SEG - lead);
   const pre = ['-protocol_whitelist', 'http,https,tcp,tls,crypto', '-ss', ts(Math.max(0, start))];
   const pad = lead > 0 ? ['-af', 'adelay=' + Math.round(lead * 1000) + ':all=1'] : [];
-  return [...pre, '-i', src, '-t', String(SEG - lead), '-map', '0:a:' + aidx, '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', ...pad, '-output_ts_offset', ts(T + lead), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'];
+  return [...pre, '-i', src, '-t', String(dur), '-map', '0:a:' + aidx, '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', ...pad, '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'];
 }
 async function dubAudioIndex(d) {
   if (d.aidx === undefined) d.aidx = run(FFPROBE, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-select_streams', 'a', '-show_entries', 'stream_tags=language', '-of', 'csv=p=0', '-i', d.probe], { timeout: 60000 }).then((o) => { const l = o.split(/\r?\n/).map((x) => x.trim().toLowerCase()).filter(Boolean); const i = l.findIndex((x) => /^(tur|tr)/.test(x)); return i >= 0 ? i : 0; }).catch(() => 0);
   return d.aidx;
 }
 const silence = (T) => run(FFMPEG, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', String(SEG), '-c:a', 'aac', '-b:a', '64k', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { binary: true });
-export const origAudioSegment = (s, k, n) => cached(cachePath(s.key, 'o' + k + '_' + n + '.ts'), async () => {
+export const origAudioSegment = (s, k, n) => { if (s && s.key) touch(s.key); return cached(cachePath(s.key, 'o' + k + '_' + n + '.ts'), async () => {
   const T = n * SEG;
   try { return await run(FFMPEG, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:a:' + k + '?', '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 120000, binary: true }); }
   catch { return silence(T); }
-});
+}); };
 export async function dubDelay(s, k) {
+  if (!s || !Array.isArray(s.dubs) || !Number.isInteger(k) || k < 0 || k >= s.dubs.length || !s.dubs[k]) {
+    throw Object.assign(new Error('dub track not found'), { status: 404 });
+  }
   const d = s.dubs[k];
   if (d.delay === undefined) {
     d.delay = (async () => {
@@ -189,10 +308,22 @@ export async function dubDelay(s, k) {
   }
   return d.delay;
 }
+const SILENT_SEGS_MAX = 32;
 const silentSegs = new Map();
-const silentSeg = (n) => { if (!silentSegs.has(n)) silentSegs.set(n, silence(n * SEG)); return silentSegs.get(n); };
+const silentSeg = (n) => {
+  if (!silentSegs.has(n)) {
+    const p = silence(n * SEG).catch((e) => { if (silentSegs.get(n) === p) silentSegs.delete(n); throw e; });
+    silentSegs.set(n, p);
+    while (silentSegs.size > SILENT_SEGS_MAX) silentSegs.delete(silentSegs.keys().next().value);
+  }
+  return silentSegs.get(n);
+};
 export function startMeasure(s) { if (s.measuring) return; s.measuring = true; s.dubs.forEach((_, k) => { dubDelay(s, k); }); }
 export async function dubSegment(s, k, n) {
+  if (!s || !Array.isArray(s.dubs) || !Number.isInteger(k) || k < 0 || k >= s.dubs.length || !s.dubs[k]) {
+    throw Object.assign(new Error('dub track not found'), { status: 404 });
+  }
+  if (s.key) touch(s.key);
   if (n >= 3) startMeasure(s);
   if (n <= 2) {   // oynatici acilista TUM ses listelerinin ilk parcasini ister: bekletme, sessiz don; gercek parca arkada hazirlanir
     const f0 = cachePath(s.key, 'd' + k + '_' + n + '.ts');
@@ -207,11 +338,13 @@ async function dubSegmentReal(s, k, n) {
   const file = cachePath(s.key, 'd' + k + '_' + n + '.ts');
   const known0 = d.delay !== undefined ? await Promise.race([d.delay, new Promise((r) => setTimeout(() => r(undefined), 50))]) : undefined;
   const delay = n === 0 ? known0 : await Promise.race([dubDelay(s, k), new Promise((r) => setTimeout(() => r(undefined), 20000))]);   // ilk parca (oynatici taramasi) beklemez
-  const make = async () => run(FFMPEG, ['-v', 'error', ...audioArgs(d.probe, T, (delay || 0) / 1000, await dubAudioIndex(d))], { timeout: 90000, binary: true });
+  const shift = (delay || 0) / 1000;
+  if (T - shift <= -SEG + 0.05) return silence(T);
+  const make = async () => run(FFMPEG, ['-v', 'error', ...audioArgs(d.probe, T, shift, await dubAudioIndex(d))], { timeout: 90000, binary: true });
   const known = delay !== undefined;   // olcum bitmediyse onbellege yazma
   if (known && fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file);
   const done = await slot();
-  try { const bf = await make(); if (known) fs.writeFileSync(file, bf); return bf; }
+  try { const bf = await make(); if (known) writeFileAtomicSync(file, bf); return bf; }
   catch (e) { log('dub segment hata', d.title, n, e.message); return silence(T); }
   finally { done(); }
 }
@@ -222,6 +355,7 @@ export async function session({ hash, idx, extraTrackers, dubsProvider, maxDubs 
   ensureTlRuntime();
   touch(hash);
   const key = hash.toLowerCase() + '-' + (idx ?? 'a');
+  touch(key);
   let p = sessions.get(key);
   if (!p) {
     p = (async () => {
@@ -240,6 +374,7 @@ export async function session({ hash, idx, extraTrackers, dubsProvider, maxDubs 
 
 export async function sessionUrl({ key, url, maxDubs = 8, dubsProvider }) {
   ensureTlRuntime();
+  touch(key);
   let p = sessions.get(key);
   if (!p) {
     p = (async () => {
@@ -253,7 +388,7 @@ export async function sessionUrl({ key, url, maxDubs = 8, dubsProvider }) {
   return p;
 }
 
-const count = (s) => Math.max(1, Math.ceil(s.info.duration / SEG));
+export const count = (s) => Math.max(1, Math.ceil(s.info.duration / SEG));
 const mediaPl = (s, prefix) => {
   const n = count(s), last = s.info.duration - (n - 1) * SEG;
   const l = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:' + Math.ceil(SEG), '#EXT-X-MEDIA-SEQUENCE:0', '#EXT-X-PLAYLIST-TYPE:VOD'];
@@ -262,14 +397,15 @@ const mediaPl = (s, prefix) => {
   return l.join('\n') + '\n';
 };
 // ffmpeg HLS adini 'comment' etiketine yazar, oynatici sadece dil kodunu gosterir: kaynak adini dil etiketine koyuyoruz
-const langTag = (t) => (String(t).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).slice(0, 40);
+const langTag = (t) => (String(t).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).slice(0, 40) || 'und';
 const clean = (t) => String(t).replace(/["\r\n,]/g, ' ');
 export async function masterPl(s) {
+  if (s && s.key) touch(s.key);
   // olcumu kesin basarisiz olanlari (eslesmeyen kaynak) listeye alma; bitmeyenleri yine de ekle
   const rows = ['#EXTM3U', '#EXT-X-VERSION:4'];
   s.info.audios.slice(0, 3).forEach((a, k) => rows.push('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="' + clean('Orijinal' + (a.lang ? ' (' + a.lang + ')' : '')) + '",LANGUAGE="' + (a.lang || 'und').slice(0, 3) + '",DEFAULT=' + (k === 0 ? 'YES' : 'NO') + ',AUTOSELECT=YES,URI="o' + k + '.m3u8"'));
   const okRank = (d) => (d.result && d.result.ok ? 0 : d.result ? 2 : 1);   // olculenler once, bekleyenler sonra
-  s.dubs.map((d, k) => [d, k]).sort((a, b) => okRank(a[0]) - okRank(b[0]) || a[1] - b[1]).forEach(([d, k]) => {
+  s.dubs.map((d, k) => [d, k]).filter(([d]) => !(d.result && d.result.ok === false)).sort((a, b) => okRank(a[0]) - okRank(b[0]) || a[1] - b[1]).forEach(([d, k]) => {
     rows.push('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="' + clean(d.title) + '",LANGUAGE="' + langTag(d.title) + '",DEFAULT=NO,AUTOSELECT=NO,URI="d' + k + '.m3u8"');
   });
   rows.push('#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=' + Math.round(s.info.width * Math.min(1, 1080 / s.info.height) / 2) * 2 + 'x' + Math.min(1080, s.info.height) + ',AUDIO="aud"', 'v.m3u8');
@@ -278,6 +414,6 @@ export async function masterPl(s) {
 export const videoPl = (s) => mediaPl(s, 'v');
 export const audioPl = (s, kind, k) => mediaPl(s, kind + k + '_');
 
-export function shutdown() { try { client?.destroy(); } catch {} }
+export function shutdown() { closeEngine(); }
 
 export async function status() { const out = []; for (const [h, p] of torrents) { try { const tor = await Promise.race([p, new Promise((r) => setTimeout(() => r(null), 500))]); out.push(tor ? { hash: h, name: tor.name, peers: tor.numPeers, mbps: +(tor.downloadSpeed * 8 / 1e6).toFixed(2), progress: +(tor.progress * 100).toFixed(2), size: tor.length } : { hash: h, state: 'metadata bekleniyor' }); } catch (e) { out.push({ hash: h, err: String(e.message) }); } } return out; }

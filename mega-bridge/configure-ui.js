@@ -124,10 +124,17 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   };
   if (!networkState.primaryIp && networkState.ips.length) networkState.primaryIp = networkState.ips[0].ip;
   const isRemoteTvAccess = Boolean(rawNet.tvLanAdmin && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(String(origin || '')));
-  const initUiLang = resolveUiLang((opts && (opts.uiLang || opts.acceptLanguage)) || '');
-  const initMeta = UI_LANG_META[initUiLang] || UI_LANG_META.en;
-  const initDict = I18N[initUiLang] || I18N.en;
-  const tr = (k) => (initDict && initDict[k]) || I18N.en[k] || k;
+  const rawExplicitUiLang = String((opts && opts.uiLang) || '').trim();
+  let explicitUiLang = '';
+  if (rawExplicitUiLang && rawExplicitUiLang.toLowerCase() !== 'auto') {
+    const probeA = resolveUiLang('tr', rawExplicitUiLang);
+    const probeB = resolveUiLang('de', rawExplicitUiLang);
+    if (probeA === probeB && Object.prototype.hasOwnProperty.call(I18N, probeA)) explicitUiLang = probeA;
+  }
+  const initUiLang = resolveUiLang(opts && opts.acceptLanguage, explicitUiLang || (opts && opts.uiLang));
+  const initMeta = Object.prototype.hasOwnProperty.call(UI_LANG_META, initUiLang) ? UI_LANG_META[initUiLang] : UI_LANG_META.en;
+  const initDict = Object.prototype.hasOwnProperty.call(I18N, initUiLang) ? I18N[initUiLang] : I18N.en;
+  const tr = (k) => (initDict && Object.prototype.hasOwnProperty.call(initDict, k) && initDict[k]) || (Object.prototype.hasOwnProperty.call(I18N.en, k) && I18N.en[k]) || k;
   const trf = (k, vars) => String(tr(k)).replace(/\{(\w+)\}/g, (_, n) => (vars && vars[n] !== undefined ? String(vars[n]) : ''));
   const htmlDir = initMeta && initMeta.rtl ? 'rtl' : 'ltr';
   const htmlLang = (initMeta && initMeta.bcp47) || 'en';
@@ -272,7 +279,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.hui-select--compact .hui-select__trigger{min-width:162px;max-width:218px}' +
     '.hui-select__trigger:hover{background:var(--surface-2);border-color:var(--primary)}' +
     '.hui-select__trigger:active{transform:scale(.99)}' +
-    '.hui-select__trigger[aria-expanded="true"],.hui-select__trigger:focus-visible{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-ring);outline:none}' +
+    '.hui-select__trigger[aria-expanded="true"]{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-ring);outline:none}' +
+    '.hui-select__trigger:focus-visible{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-ring);outline:none}' +
     '.hui-select__value{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
     '.hui-select__prefix,.hui-option__prefix{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:var(--fg-muted)}' +
     '.hui-select__prefix .flag svg,.hui-option__prefix .flag svg{width:18px;height:12px;display:block}' +
@@ -360,7 +368,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.inst-actions .inst-save:hover{background:#0891b2}' +
     '.inst-actions .inst-sub{background:#172554;color:#fff;border:1px solid #60a5fa;font-weight:700}' +
     '.inst-actions .inst-sub:hover{background:#1e3a8a;border-color:#93c5fd}' +
-    '.inst-actions .inst-sub:only-of-type,.inst-actions #copyBtn:has(+ #stremioBtn.hidden){grid-column:1/-1}' +
+    '.inst-actions .inst-sub:only-of-type{grid-column:1/-1}' +
+    '.inst-actions #copyBtn:has(+ #stremioBtn.hidden){grid-column:1/-1}' +
     '.inst-card .status{font-size:12px;color:#a7f3d0;font-weight:700;text-align:center}' +
     '.inst-card .status:empty{display:none}' +
     '.panel-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border);background:linear-gradient(180deg,var(--surface),var(--surface-2) 160%)}' +
@@ -586,7 +595,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.tel-inline-msg{font-size:12px;font-weight:600;color:var(--ok);min-height:0}' +
     '.tel-inline-msg.is-err{color:var(--danger)}' +
     '.tel-inline-msg:empty{display:none}' +
-    '.modal-backdrop{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,10,18,.74)}' +
+    '.modal-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,10,18,.74)}' +
     '.modal-card{width:100%;max-width:520px;max-height:calc(100vh - 32px);max-height:calc(100dvh - 32px);display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--r-lg);box-shadow:0 24px 60px -16px rgba(0,0,0,.65);overflow:hidden}' +
     '.modal-card.is-consent{max-width:480px}' +
     '.modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 18px;border-bottom:1px solid var(--border);background:var(--surface-2)}' +
@@ -876,7 +885,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.trcat-chips.hidden{display:none}' +
     '.trcat-chip{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;user-select:none;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--fg-muted);transition:background .15s,border-color .15s,color .15s}' +
     '.trcat-chip.is-on{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
-    'button:focus,a:focus,input:focus,select:focus,textarea:focus,[tabindex]:focus,.lang-item:focus-within,.q-item:focus-within,.switch-wrap:focus-within,.trcat-chip:focus-within{outline:2.5px solid var(--fg);outline-offset:2px;box-shadow:0 0 0 5px rgba(255,255,255,.16)}' +
+    'button:focus,a:focus,input:focus,select:focus,textarea:focus,[tabindex]:focus,.lang-item:focus-within,.qual-item:focus-within,.switch-wrap:focus-within,.trcat-chip:focus-within{outline:2.5px solid var(--fg);outline-offset:2px;box-shadow:0 0 0 5px rgba(255,255,255,.16)}' +
     'button:focus:not(:focus-visible),a:focus:not(:focus-visible),input:focus:not(:focus-visible),select:focus:not(:focus-visible),textarea:focus:not(:focus-visible),[tabindex]:focus:not(:focus-visible){outline:none;box-shadow:none}' +
     '.tv-remote-bar{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;border-radius:14px;background:rgba(124,92,255,.14);border:1px solid rgba(124,92,255,.45);color:var(--fg);font-size:12.5px;line-height:1.45}' +
     '.tv-remote-bar.is-show{display:flex}' +
@@ -997,6 +1006,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.pane.is-active{animation:none}' +
     '.nav-item,.nav-ico{transition:none}' +
     '}' +
+    '@supports not (inset:0){' +
+    '.hdr>*+*,.hdr-right>*+*,.hdr-ctrls>*+*,.brand-row>*+*,.topnav-in>*+*,.topnav-nav>*+*,.panel-head>*+*,.panel-actions>*+*,.lang-toolbar>*+*,.cr-form>*+*,.bk-actions>*+*,.upd-top>*+*,.upd-act>*+*,.trcat-chips>*+*,.sort-list>*+*,.hub-order-list>*+*,.preview-chips>*+*,.modal-actions>*+*,.seg>*+*{margin-left:8px}' +
+    '.col-main>*+*,.col-side>*+*,.inst-card>*+*,.repo-groups>*+*,.cr-list>*+*{margin-top:10px}' +
+    '}' +
     '</style></head><body><div class="app">' +
     '<div class="topnav">' +
     '<div class="topnav-in">' +
@@ -1014,8 +1027,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '<main class="shell">' +
     (isRemoteTvAccess
       ? ('<div class="tv-remote-bar is-show" role="status">' +
-          '<span><strong>📺 TV Uzaktan Yönetim:</strong> Yaptığın değişiklikler <em>Kaydet</em> dediğinde TV\'deki Lanettirr\'e anında uygulanır.</span>' +
-          '<span>TV Nuvio adresi: <code>http://127.0.0.1:' + esc(networkState.port || 17410) + '/saved/nuvio-repo/manifest.json</code></span>' +
+          '<span><strong data-i18n="tvRemoteTitle">' + esc(tr('tvRemoteTitle')) + '</strong> <span data-i18n="tvRemoteDesc">' + esc(tr('tvRemoteDesc')) + '</span></span>' +
+          '<span><span data-i18n="tvRemoteUrlLabel">' + esc(tr('tvRemoteUrlLabel')) + '</span> <code>http://127.0.0.1:' + esc(networkState.port || 17410) + '/saved/nuvio-repo/manifest.json</code></span>' +
         '</div>')
       : '') +
     '<header class="hdr">' +
@@ -1115,15 +1128,15 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
               '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>' +
-              '<span class="panel-title">Özel Depo Ekle (Nuvio / CS3)</span>' +
+              '<span class="panel-title" data-i18n="secCustomRepos">' + esc(tr('secCustomRepos')) + '</span>' +
             '</div>' +
             '<div class="panel-actions"><span class="count" id="crCount">0</span></div>' +
           '</div>' +
           '<div class="panel-body">' +
             '<div class="cr-form">' +
               '<div class="cr-seg" id="crTypeSeg"><button type="button" data-crtype="nuvio" class="is-active">Nuvio</button><button type="button" data-crtype="cs3">CS3</button></div>' +
-              '<input type="url" class="cr-inp" id="crUrlInp" placeholder="https://.../manifest.json veya repo.json" />' +
-              '<button type="button" class="btn btn-primary" id="crAddBtn" style="height:38px;padding:0 16px;font-size:12.5px">Ekle</button>' +
+              '<input type="url" class="cr-inp" id="crUrlInp" data-i18n-ph="crUrlPh" placeholder="' + esc(tr('crUrlPh')) + '" />' +
+              '<button type="button" class="btn btn-primary" id="crAddBtn" data-i18n="add" style="height:38px;padding:0 16px;font-size:12.5px">' + esc(tr('add')) + '</button>' +
             '</div>' +
             '<div class="cr-list" id="crList"></div>' +
             '<div class="cr-msg" id="crMsg"></div>' +
@@ -1133,16 +1146,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
               '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M8 21h8M12 19v2M10 9.5l4.5 2.5-4.5 2.5z"/></svg>' +
-              '<span class="panel-title">Özel M3U / Canlı TV Listesi</span>' +
+              '<span class="panel-title" data-i18n="secCustomM3u">' + esc(tr('secCustomM3u')) + '</span>' +
             '</div>' +
             '<div class="panel-actions"><span class="count" id="m3uCount">0</span></div>' +
           '</div>' +
           '<div class="panel-body">' +
             '<div class="cr-form">' +
-              '<input type="text" class="cr-inp" id="m3uNameInp" style="flex:0 1 160px" placeholder="Liste adı (ör. Kanallarım)" />' +
-              '<input type="url" class="cr-inp" id="m3uUrlInp" placeholder="https://.../liste.m3u veya .m3u8" />' +
-              '<button type="button" class="btn btn-primary" id="m3uAddBtn" style="height:38px;padding:0 16px;font-size:12.5px">Ekle</button>' +
-              '<button type="button" class="btn btn-flat" id="m3uFileBtn" style="height:38px;padding:0 12px;font-size:12px">.m3u Dosya</button>' +
+              '<input type="text" class="cr-inp" id="m3uNameInp" style="flex:0 1 160px" data-i18n-ph="m3uNamePh" placeholder="' + esc(tr('m3uNamePh')) + '" />' +
+              '<input type="url" class="cr-inp" id="m3uUrlInp" data-i18n-ph="m3uUrlPh" placeholder="' + esc(tr('m3uUrlPh')) + '" />' +
+              '<button type="button" class="btn btn-primary" id="m3uAddBtn" data-i18n="add" style="height:38px;padding:0 16px;font-size:12.5px">' + esc(tr('add')) + '</button>' +
+              '<button type="button" class="btn btn-flat" id="m3uFileBtn" data-i18n="m3uFileBtn" style="height:38px;padding:0 12px;font-size:12px">' + esc(tr('m3uFileBtn')) + '</button>' +
               '<input type="file" id="m3uFileInp" accept=".m3u,.m3u8,text/plain" style="display:none" />' +
             '</div>' +
             '<div class="cr-list" id="m3uList"></div>' +
@@ -1466,20 +1479,20 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
               '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>' +
-              '<span class="panel-title">Ayar Yedekle / Geri Yükle</span>' +
+              '<span class="panel-title" data-i18n="secBackup">' + esc(tr('secBackup')) + '</span>' +
             '</div>' +
           '</div>' +
           '<div class="panel-body">' +
             '<div class="bk-actions">' +
-              '<button type="button" class="btn btn-primary" id="bkExportBtn">Yedek İndir (.json)</button>' +
-              '<button type="button" class="btn btn-flat" id="bkCopyBtn">Yedeği Kopyala</button>' +
-              '<button type="button" class="btn btn-flat" id="bkFileBtn">Dosyadan Yükle</button>' +
-              '<button type="button" class="btn btn-flat" id="bkPasteToggleBtn">Yapıştırarak Yükle</button>' +
+              '<button type="button" class="btn btn-primary" id="bkExportBtn" data-i18n="bkExportBtn">' + esc(tr('bkExportBtn')) + '</button>' +
+              '<button type="button" class="btn btn-flat" id="bkCopyBtn" data-i18n="bkCopyBtn">' + esc(tr('bkCopyBtn')) + '</button>' +
+              '<button type="button" class="btn btn-flat" id="bkFileBtn" data-i18n="bkFileBtn">' + esc(tr('bkFileBtn')) + '</button>' +
+              '<button type="button" class="btn btn-flat" id="bkPasteToggleBtn" data-i18n="bkPasteToggleBtn">' + esc(tr('bkPasteToggleBtn')) + '</button>' +
               '<input type="file" id="bkFileInp" accept=".json,application/json" style="display:none" />' +
             '</div>' +
             '<div class="bk-paste hidden" id="bkPasteBox">' +
-              '<textarea class="bk-ta" id="bkPasteTa" placeholder="Yedek JSON içeriğini buraya yapıştırın..."></textarea>' +
-              '<div class="bk-actions"><button type="button" class="btn btn-primary" id="bkPasteApplyBtn">Yedeği Uygula</button></div>' +
+              '<textarea class="bk-ta" id="bkPasteTa" data-i18n-ph="bkPastePh" placeholder="' + esc(tr('bkPastePh')) + '"></textarea>' +
+              '<div class="bk-actions"><button type="button" class="btn btn-primary" id="bkPasteApplyBtn" data-i18n="bkPasteApplyBtn">' + esc(tr('bkPasteApplyBtn')) + '</button></div>' +
             '</div>' +
             '<div class="cr-msg" id="bkMsg"></div>' +
           '</div>' +
@@ -1761,6 +1774,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const HAS_URL_CFG = ' + safeScriptJson(hasUrlCfg) + ';' +
     'const HAS_SAVED_CFG = ' + safeScriptJson(Boolean(cfg && cfg.raw)) + ';' +
     'const INIT_UI_LANG = ' + safeScriptJson(initUiLang) + ';' +
+    'const EXPLICIT_UI_LANG = ' + safeScriptJson(explicitUiLang) + ';' +
     'const UI_LANG_META = ' + safeScriptJson(UI_LANG_META) + ';' +
     'const I18N = ' + safeScriptJson(I18N) + ';' +
     'const STORAGE_KEY = "nuvio_mega_cfg_v1";' +
@@ -1787,8 +1801,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'let lanBusy = false;' +
     'let lanErrMsg = "";' +
     'let activeLanIp = lanState.primaryIp || (lanState.ips && lanState.ips[0] && lanState.ips[0].ip) || "";' +
-    'function isLoopbackPageOrigin() { try { const h = (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); return h === "127.0.0.1" || h === "localhost" || h === "::1"; } catch (_e) { return true; } }' +
-    'function pageOriginHostname() { try { return (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); } catch (_e) { return ""; } }' +
+    'function isLoopbackPageOrigin() { try { const h = (new URL(ORIGIN)).hostname.replace(/^\\[|\\]$/g, "").toLowerCase(); return h === "127.0.0.1" || h === "localhost" || h === "::1"; } catch (_e) { return true; } }' +
+    'function pageOriginHostname() { try { return (new URL(ORIGIN)).hostname.replace(/^\\[|\\]$/g, "").toLowerCase(); } catch (_e) { return ""; } }' +
     'function isLanIpPageOrigin() { const h = pageOriginHostname(); return Boolean(h && Array.isArray(lanState.ips) && lanState.ips.some(x => x.ip === h)); }' +
     'let hostMode = (lanState.enabled && isLanIpPageOrigin()) ? "lan" : "local";' +
     'if (isLanIpPageOrigin()) activeLanIp = pageOriginHostname();' +
@@ -1799,7 +1813,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }' +
     '  return ORIGIN;' +
     '}' +
-    'let uiLangPref = "auto";' +
+    'function hasI18nLang(k) { return Boolean(k && Object.prototype.hasOwnProperty.call(I18N, k)); }' +
+    'let uiLangPref = hasI18nLang(EXPLICIT_UI_LANG) ? EXPLICIT_UI_LANG : "auto";' +
     'let activeUiLang = INIT_UI_LANG;' +
     'let lastBlItems = null;' +
     'let lastCfgStr = "";' +
@@ -1814,7 +1829,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const tag = String(raw || "").trim().toLowerCase().replace(/_/g, "-");' +
     '    if (!tag) continue;' +
     '    const exact = tag.replace(/-/g, "_");' +
-    '    if (I18N[exact]) return exact;' +
+    '    if (hasI18nLang(exact)) return exact;' +
     '    const parts = tag.split("-"); const base = parts[0]; const reg = parts[1] || ""; const reg2 = parts[2] || "";' +
     '    if (base === "zh") { if (reg === "hk" || reg === "mo") return "yue"; if (reg === "tw" || reg === "hant" || reg2 === "tw") return "zh_tw"; if (reg === "cn" || reg === "sg" || reg === "hans" || reg2 === "cn") return "zh_cn"; return "zh"; }' +
     '    if (base === "es") { if (reg === "es") return "es_es"; if (reg && reg !== "es") return "es_la"; return "es"; }' +
@@ -1824,7 +1839,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (base === "fil") return "tl";' +
     '    if (base === "nb" || base === "nn") return "no";' +
     '    if (base === "yue") return "yue";' +
-    '    if (I18N[base]) return base;' +
+    '    if (hasI18nLang(base)) return base;' +
     '  }' +
     '  return INIT_UI_LANG || "en";' +
     '}' +
@@ -1832,7 +1847,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  try { const nav = (Array.isArray(navigator.languages) && navigator.languages.length) ? navigator.languages : (navigator.language ? [navigator.language] : []); if (nav.length) return matchBrowserLang(nav); } catch (_e) {}' +
     '  return INIT_UI_LANG || "en";' +
     '}' +
-    'function t(k) { const d = I18N[activeUiLang] || I18N.en; return (d && d[k]) || I18N.en[k] || k; }' +
+    'function t(k) { const d = hasI18nLang(activeUiLang) ? I18N[activeUiLang] : I18N.en; return (d && Object.prototype.hasOwnProperty.call(d, k) && d[k]) || (Object.prototype.hasOwnProperty.call(I18N.en, k) && I18N.en[k]) || k; }' +
     'function tf(k, vars) { return String(t(k)).replace(/\\{(\\w+)\\}/g, (_, n) => (vars && vars[n] !== undefined ? String(vars[n]) : "")); }' +
     'function activeLocale() { return (UI_LANG_META[activeUiLang] && UI_LANG_META[activeUiLang].bcp47) || "en-US"; }' +
     'function locRepoName(r) { return r && r.id === "tr_nuvio" ? t("repoTrNuvio") : (r && r.name) || ""; }' +
@@ -1936,7 +1951,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ installMode, linkMode, hostMode, lanIp: activeLanIp, uiLang: uiLangPref, theme: themePref })); } catch (_e) {}' +
     '}' +
     'function applyUiLang(pref, rerender) {' +
-    '  uiLangPref = (pref && pref !== "auto" && I18N[pref]) ? pref : "auto";' +
+    '  uiLangPref = (pref && pref !== "auto" && hasI18nLang(pref)) ? pref : "auto";' +
     '  activeUiLang = uiLangPref === "auto" ? detectBrowserUiLang() : uiLangPref;' +
     '  const meta = UI_LANG_META[activeUiLang] || UI_LANG_META.en;' +
     '  document.documentElement.lang = (meta && meta.bcp47) || "en";' +
@@ -1963,6 +1978,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (typeof syncBugSubmitState === "function") syncBugSubmitState();' +
     '  if (typeof syncSuggestSubmitState === "function") syncSuggestSubmitState();' +
     '  if (typeof renderLanUi === "function") renderLanUi();' +
+    '  if (typeof renderQrIfOpen === "function") renderQrIfOpen();' +
+    '  if (typeof rerenderCustomLists === "function") rerenderCustomLists();' +
     '}' +
     'function getSortString() {' +
     '  const activeSort = sortState.filter(x => x.on);' +
@@ -2578,10 +2595,37 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '});' +
     'document.getElementById("reposAllOn").addEventListener("click", () => { disabledRepos.clear(); disabledProvs.clear(); renderRepoGroups(); syncOutputUrl(true); });' +
     'document.getElementById("reposAllOff").addEventListener("click", () => { const ls = langOrder.length ? langOrder : ["en", "tr"]; ls.forEach(c => (REPOS_BY_LANG[c] || []).forEach(r => disabledRepos.add(r.id))); renderRepoGroups(); syncOutputUrl(true); });' +
+    'async function copyText(str) {' +
+    '  const val = String(str == null ? "" : str);' +
+    '  try {' +
+    '    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {' +
+    '      await navigator.clipboard.writeText(val);' +
+    '      return true;' +
+    '    }' +
+    '  } catch (_e) {}' +
+    '  try {' +
+    '    const ta = document.createElement("textarea");' +
+    '    ta.value = val;' +
+    '    ta.setAttribute("readonly", "");' +
+    '    ta.style.position = "fixed";' +
+    '    ta.style.top = "-9999px";' +
+    '    ta.style.left = "-9999px";' +
+    '    ta.style.opacity = "0";' +
+    '    document.body.appendChild(ta);' +
+    '    ta.focus();' +
+    '    ta.select();' +
+    '    if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, val.length);' +
+    '    const ok = typeof document.execCommand === "function" && document.execCommand("copy");' +
+    '    ta.remove();' +
+    '    return Boolean(ok);' +
+    '  } catch (_e) {' +
+    '    return false;' +
+    '  }' +
+    '}' +
     'document.getElementById("copyBtn").addEventListener("click", async () => {' +
     '  if (linkMode === "saved") await saveToServer(true);' +
-    '  try { await navigator.clipboard.writeText(out.textContent); setStatus(linkMode === "saved" ? t("stSavedCopied") : t("stCopied"), 2500, false); }' +
-    '  catch (_e) { setStatus(t("stSelectCopy"), 3000, false); }' +
+    '  const copied = await copyText(out.textContent);' +
+    '  setStatus(copied ? (linkMode === "saved" ? t("stSavedCopied") : t("stCopied")) : t("stSelectCopy"), copied ? 2500 : 3000, false);' +
     '});' +
     'function encodeQrMatrix(str) {' +
     '  const bytes = Array.from(new TextEncoder().encode(String(str || "")));' +
@@ -2642,9 +2686,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const svg = makeQrSvg(u);' +
     '  if (qrSvgWrapEl) qrSvgWrapEl.innerHTML = svg || "";' +
     '  if (qrHintEl) {' +
-    '    if (!svg) qrHintEl.textContent = "Link QR için çok uzun (Sabit Link kullanın).";' +
-    '    else if (/127\.0\.0\.1|localhost/.test(u)) qrHintEl.textContent = "Başka cihaz/TV Box için yukarıdan Yerel Ağ (LAN) açın.";' +
-    '    else qrHintEl.textContent = "Telefon kamerası veya TV Box ile tarayıp linki hızlıca alın.";' +
+    '    if (!svg) qrHintEl.textContent = t("qrHintTooLong");' +
+    '    else if (/127\\.0\\.0\\.1|localhost/.test(u)) qrHintEl.textContent = t("qrHintLan");' +
+    '    else qrHintEl.textContent = t("qrHintScan");' +
     '  }' +
     '}' +
     'if (qrBtnEl && qrBoxEl) qrBtnEl.addEventListener("click", async () => {' +
@@ -2657,12 +2701,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'document.querySelectorAll(".don-copy[data-don-addr]").forEach(btn => btn.addEventListener("click", async () => {' +
     '  const addr = btn.dataset.donAddr || "";' +
     '  const ds = document.getElementById("donStatus");' +
-    '  try {' +
-    '    await navigator.clipboard.writeText(addr);' +
+    '  const copied = await copyText(addr);' +
+    '  if (copied) {' +
     '    btn.classList.add("is-done");' +
     '    setTimeout(() => btn.classList.remove("is-done"), 1400);' +
     '    if (ds) { ds.textContent = t("donateCopied"); ds.classList.add("is-show"); clearTimeout(donTimer); donTimer = setTimeout(() => { ds.classList.remove("is-show"); }, 2200); }' +
-    '  } catch (_e) {' +
+    '  } else {' +
     '    if (ds) { ds.textContent = t("stSelectCopy"); ds.classList.add("is-show"); clearTimeout(donTimer); donTimer = setTimeout(() => { ds.classList.remove("is-show"); }, 2800); }' +
     '  }' +
     '}));' +
@@ -2892,7 +2936,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (uiSrc.linkMode === "saved" || uiSrc.linkMode === "inline") { linkMode = uiSrc.linkMode; document.querySelectorAll(".seg button[data-linkmode]").forEach(x => x.classList.toggle("is-active", x.dataset.linkmode === linkMode)); }' +
     '    if (lanState.enabled && (uiSrc.hostMode === "lan" || uiSrc.hostMode === "local")) hostMode = uiSrc.hostMode;' +
     '    if (typeof uiSrc.lanIp === "string" && uiSrc.lanIp && lanState.ips && lanState.ips.some(x => x.ip === uiSrc.lanIp)) activeLanIp = uiSrc.lanIp;' +
-    '    if (typeof uiSrc.uiLang === "string") uiLangPref = uiSrc.uiLang;' +
+    '    if (!hasI18nLang(EXPLICIT_UI_LANG) && typeof uiSrc.uiLang === "string") uiLangPref = uiSrc.uiLang;' +
     '    if (uiSrc.theme === "dark" || uiSrc.theme === "light" || uiSrc.theme === "auto") themePref = uiSrc.theme;' +
     '  }' +
     '} catch (_e) {}' +
@@ -2931,7 +2975,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    }' +
     '  } catch (_e) {}' +
     '}' +
-    'const verPillEl = document.getElementById("verPill");' +
     'const updBarEl = document.getElementById("updBar");' +
     'const updMsgEl = document.getElementById("updMsg");' +
     'const updPctEl = document.getElementById("updPct");' +
@@ -2981,7 +3024,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}' +
     'function renderUpdateBar() {' +
     '  if (!updBarEl) return;' +
-    '  if (verPillEl) verPillEl.textContent = "v" + updState.currentVersion;' +
     '  updBarEl.classList.remove("is-ok", "is-avail", "is-busy", "is-done", "is-err");' +
     '  const pct = Math.max(0, Math.min(100, Math.round(Number(updState.percent) || 0)));' +
     '  const m = updState.mode;' +
@@ -3431,8 +3473,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'syncHeroSelects();' +
     'renderAll(false);' +
     'loadBlacklistUi();' +
+    'let rerenderCustomLists = null;' +
     '(function initCustomReposAndBackup(){' +
     '  let crType = "nuvio";' +
+    '  let lastCustomRepos = [];' +
+    '  let lastCustomM3u = [];' +
     '  const crList = document.getElementById("crList");' +
     '  const crCount = document.getElementById("crCount");' +
     '  const crMsg = document.getElementById("crMsg");' +
@@ -3445,10 +3490,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }));' +
     '  function renderCustomRepos(items) {' +
     '    const list = Array.isArray(items) ? items : [];' +
+    '    lastCustomRepos = list;' +
     '    if (crCount) crCount.textContent = String(list.length);' +
     '    if (!crList) return;' +
     '    crList.innerHTML = "";' +
-    '    if (!list.length) { const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = "Henüz özel depo eklenmedi."; crList.appendChild(sp); return; }' +
+    '    if (!list.length) { const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("crEmpty"); crList.appendChild(sp); return; }' +
     '    list.forEach(it => {' +
     '      const row = document.createElement("div"); row.className = "cr-item";' +
     '      const meta = document.createElement("div"); meta.className = "cr-meta";' +
@@ -3458,11 +3504,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      top.append(bdg, nm);' +
     '      const uEl = document.createElement("div"); uEl.className = "cr-url"; uEl.textContent = it.url;' +
     '      meta.append(top, uEl);' +
-    '      const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-flat"; del.style.height = "30px"; del.style.padding = "0 10px"; del.style.fontSize = "11.5px"; del.textContent = "Sil";' +
+    '      const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-flat"; del.style.height = "30px"; del.style.padding = "0 10px"; del.style.fontSize = "11.5px"; del.textContent = t("crRemoveBtn");' +
     '      del.addEventListener("click", async () => {' +
     '        del.disabled = true;' +
-    '        try { const r = await apiFetch("/api/custom-repos/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomRepos(j.items); setCrMsg("Depo kaldırıldı.", "is-ok"); } else setCrMsg((j && j.error) || "Silinemedi", "is-err"); }' +
-    '        catch (_e) { setCrMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
+    '        try { const r = await apiFetch("/api/custom-repos/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomRepos(j.items); setCrMsg(t("crRemoved"), "is-ok"); } else setCrMsg((j && j.error) || t("crRemoveErr"), "is-err"); }' +
+    '        catch (_e) { setCrMsg(t("crConnErr"), "is-err"); } finally { del.disabled = false; }' +
     '      });' +
     '      row.append(meta, del); crList.appendChild(row);' +
     '    });' +
@@ -3470,14 +3516,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  async function loadCustomRepos() { try { const r = await apiFetch("/api/custom-repos"); const j = await r.json(); if (r.ok && j.ok) renderCustomRepos(j.items); } catch (_e) {} }' +
     '  if (crAddBtn) crAddBtn.addEventListener("click", async () => {' +
     '    const url = crUrlInp ? crUrlInp.value.trim() : "";' +
-    '    if (!url) { setCrMsg("Lütfen bir HTTPS repo linki girin.", "is-err"); return; }' +
-    '    crAddBtn.disabled = true; setCrMsg("Ekleniyor...", "");' +
+    '    if (!url) { setCrMsg(t("crNeedUrl"), "is-err"); return; }' +
+    '    crAddBtn.disabled = true; setCrMsg(t("crAdding"), "");' +
     '    try {' +
     '      const r = await apiFetch("/api/custom-repos/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: crType, url }) });' +
     '      const j = await r.json();' +
-    '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; renderCustomRepos(j.items); setCrMsg("Özel depo eklendi ve aktifleştirildi.", "is-ok"); }' +
-    '      else setCrMsg((j && j.error) || "Eklenemedi", "is-err");' +
-    '    } catch (_e) { setCrMsg("Bağlantı hatası", "is-err"); } finally { crAddBtn.disabled = false; }' +
+    '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; renderCustomRepos(j.items); setCrMsg(t("crAdded"), "is-ok"); }' +
+    '      else setCrMsg((j && j.error) || t("crAddErr"), "is-err");' +
+    '    } catch (_e) { setCrMsg(t("crConnErr"), "is-err"); } finally { crAddBtn.disabled = false; }' +
     '  });' +
     '  loadCustomRepos();' +
     '  const bkMsg = document.getElementById("bkMsg");' +
@@ -3485,7 +3531,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  async function fetchBackupJson() {' +
     '    if (linkMode === "saved") await saveToServer(true);' +
     '    const r = await apiFetch("/api/backup/export"); const j = await r.json();' +
-    '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || "Yedek alınamadı");' +
+    '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || t("bkFetchErr"));' +
     '    return JSON.stringify(j.backup, null, 2);' +
     '  }' +
     '  const bkExportBtn = document.getElementById("bkExportBtn");' +
@@ -3494,24 +3540,24 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      const txt = await fetchBackupJson();' +
     '      const blob = new Blob([txt], { type: "application/json" });' +
     '      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "lanettirr-backup-v" + APP_VERSION + ".json"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 400);' +
-    '      try { await navigator.clipboard.writeText(txt); } catch (_e) {}' +
-    '      setBkMsg("Yedek indirildi (ve panoya kopyalandı).", "is-ok");' +
-    '    } catch (e) { setBkMsg(e.message || "Hata", "is-err"); }' +
+    '      const copied = await copyText(txt);' +
+    '      setBkMsg(copied ? t("bkExportDownloadedCopied") : t("bkExportDownloaded"), "is-ok");' +
+    '    } catch (e) { setBkMsg((e && e.message) || t("bkErrGeneric"), "is-err"); }' +
     '  });' +
     '  const bkCopyBtn = document.getElementById("bkCopyBtn");' +
     '  if (bkCopyBtn) bkCopyBtn.addEventListener("click", async () => {' +
-    '    try { const txt = await fetchBackupJson(); await navigator.clipboard.writeText(txt); setBkMsg("Yedek JSON panoya kopyalandı.", "is-ok"); } catch (e) { setBkMsg(e.message || "Kopyalanamadı", "is-err"); }' +
+    '    try { const txt = await fetchBackupJson(); const copied = await copyText(txt); if (copied) setBkMsg(t("bkCopied"), "is-ok"); else setBkMsg(t("bkCopyFail"), "is-err"); } catch (e) { setBkMsg((e && e.message) || t("bkCopyFail"), "is-err"); }' +
     '  });' +
     '  async function applyBackupText(rawTxt) {' +
     '    let parsed;' +
-    '    try { parsed = JSON.parse(String(rawTxt || "").trim()); } catch (_e) { setBkMsg("Geçersiz JSON formatı.", "is-err"); return; }' +
-    '    setBkMsg("Geri yükleniyor...", "");' +
+    '    try { parsed = JSON.parse(String(rawTxt || "").trim()); } catch (_e) { setBkMsg(t("bkInvalidJson"), "is-err"); return; }' +
+    '    setBkMsg(t("bkRestoring"), "");' +
     '    try {' +
     '      const r = await apiFetch("/api/backup/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ backup: parsed }) });' +
     '      const j = await r.json();' +
-    '      if (r.ok && j.ok) { setBkMsg("Yedek geri yüklendi! Sayfa yenileniyor...", "is-ok"); setTimeout(() => window.location.reload(), 900); }' +
-    '      else setBkMsg((j && j.error) || "Geri yüklenemedi", "is-err");' +
-    '    } catch (_e) { setBkMsg("Bağlantı hatası", "is-err"); }' +
+    '      if (r.ok && j.ok) { setBkMsg(t("bkRestored"), "is-ok"); setTimeout(() => window.location.reload(), 900); }' +
+    '      else setBkMsg((j && j.error) || t("bkRestoreErr"), "is-err");' +
+    '    } catch (_e) { setBkMsg(t("crConnErr"), "is-err"); }' +
     '  }' +
     '  const bkFileBtn = document.getElementById("bkFileBtn");' +
     '  const bkFileInp = document.getElementById("bkFileInp");' +
@@ -3536,48 +3582,50 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const setM3uMsg = (txt, cls) => { if (!m3uMsg) return; m3uMsg.textContent = txt || ""; m3uMsg.className = "cr-msg" + (cls ? (" " + cls) : ""); };' +
     '  function renderCustomM3u(items) {' +
     '    const list = Array.isArray(items) ? items : [];' +
+    '    lastCustomM3u = list;' +
     '    if (m3uCount) m3uCount.textContent = String(list.length);' +
     '    if (!m3uList) return;' +
     '    m3uList.innerHTML = "";' +
-    '    if (!list.length) { const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = "Henüz özel M3U listesi eklenmedi."; m3uList.appendChild(sp); return; }' +
+    '    if (!list.length) { const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("m3uEmpty"); m3uList.appendChild(sp); return; }' +
     '    list.forEach(it => {' +
     '      const row = document.createElement("div"); row.className = "cr-item";' +
     '      const meta = document.createElement("div"); meta.className = "cr-meta";' +
     '      const top = document.createElement("div"); top.className = "cr-top";' +
-    '      const bdg = document.createElement("span"); bdg.className = "cr-badge"; bdg.textContent = it.hasInline ? "DOSYA" : "M3U";' +
+    '      const bdg = document.createElement("span"); bdg.className = "cr-badge"; bdg.textContent = it.hasInline ? t("m3uBadgeFile") : "M3U";' +
     '      const nm = document.createElement("span"); nm.className = "cr-name"; nm.textContent = it.name || "M3U";' +
     '      top.append(bdg, nm);' +
-    '      const uEl = document.createElement("div"); uEl.className = "cr-url"; uEl.textContent = it.url || "Yerel yüklenmiş M3U listesi";' +
+    '      const uEl = document.createElement("div"); uEl.className = "cr-url"; uEl.textContent = it.url || t("m3uLocalLabel");' +
     '      meta.append(top, uEl);' +
-    '      const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-flat"; del.style.height = "30px"; del.style.padding = "0 10px"; del.style.fontSize = "11.5px"; del.textContent = "Sil";' +
+    '      const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-flat"; del.style.height = "30px"; del.style.padding = "0 10px"; del.style.fontSize = "11.5px"; del.textContent = t("crRemoveBtn");' +
     '      del.addEventListener("click", async () => {' +
     '        del.disabled = true;' +
-    '        try { const r = await apiFetch("/api/custom-m3u/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomM3u(j.items); setM3uMsg("M3U listesi kaldırıldı.", "is-ok"); } else setM3uMsg((j && j.error) || "Silinemedi", "is-err"); }' +
-    '        catch (_e) { setM3uMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
+    '        try { const r = await apiFetch("/api/custom-m3u/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomM3u(j.items); setM3uMsg(t("m3uRemoved"), "is-ok"); } else setM3uMsg((j && j.error) || t("crRemoveErr"), "is-err"); }' +
+    '        catch (_e) { setM3uMsg(t("crConnErr"), "is-err"); } finally { del.disabled = false; }' +
     '      });' +
     '      row.append(meta, del); m3uList.appendChild(row);' +
     '    });' +
     '  }' +
     '  async function loadCustomM3u() { try { const r = await apiFetch("/api/custom-m3u"); const j = await r.json(); if (r.ok && j.ok) renderCustomM3u(j.items); } catch (_e) {} }' +
     '  async function submitM3u(payload) {' +
-    '    setM3uMsg("Ekleniyor...", "");' +
+    '    setM3uMsg(t("crAdding"), "");' +
     '    try {' +
     '      const r = await apiFetch("/api/custom-m3u/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });' +
     '      const j = await r.json();' +
-    '      if (r.ok && j.ok) { if (m3uUrlInp) m3uUrlInp.value = ""; if (m3uNameInp) m3uNameInp.value = ""; renderCustomM3u(j.items); setM3uMsg("M3U listesi Canlı TV kataloğuna eklendi.", "is-ok"); }' +
-    '      else setM3uMsg((j && j.error) || "Eklenemedi", "is-err");' +
-    '    } catch (_e) { setM3uMsg("Bağlantı hatası", "is-err"); }' +
+    '      if (r.ok && j.ok) { if (m3uUrlInp) m3uUrlInp.value = ""; if (m3uNameInp) m3uNameInp.value = ""; renderCustomM3u(j.items); setM3uMsg(t("m3uAdded"), "is-ok"); }' +
+    '      else setM3uMsg((j && j.error) || t("crAddErr"), "is-err");' +
+    '    } catch (_e) { setM3uMsg(t("crConnErr"), "is-err"); }' +
     '  }' +
     '  if (m3uAddBtn) m3uAddBtn.addEventListener("click", async () => {' +
     '    const url = m3uUrlInp ? m3uUrlInp.value.trim() : "";' +
     '    const name = m3uNameInp ? m3uNameInp.value.trim() : "";' +
-    '    if (!url) { setM3uMsg("HTTPS M3U linki girin veya .m3u dosyası seçin.", "is-err"); return; }' +
+    '    if (!url) { setM3uMsg(t("m3uNeedUrl"), "is-err"); return; }' +
     '    m3uAddBtn.disabled = true; await submitM3u({ name, url }); m3uAddBtn.disabled = false;' +
     '  });' +
     '  if (m3uFileBtn && m3uFileInp) {' +
     '    m3uFileBtn.addEventListener("click", () => m3uFileInp.click());' +
     '    m3uFileInp.addEventListener("change", () => { const f = m3uFileInp.files && m3uFileInp.files[0]; if (!f) return; const nm = (m3uNameInp && m3uNameInp.value.trim()) || f.name.replace(/\\.m3u8?$/i, ""); const fr = new FileReader(); fr.onload = () => submitM3u({ name: nm, content: String(fr.result || "") }); fr.readAsText(f); m3uFileInp.value = ""; });' +
     '  }' +
+    '  rerenderCustomLists = () => { renderCustomRepos(lastCustomRepos); renderCustomM3u(lastCustomM3u); };' +
     '  loadCustomM3u();' +
     '  document.addEventListener("focusin", (e) => { try { if (e.target && typeof e.target.scrollIntoView === "function" && window.matchMedia && window.matchMedia("(hover: none)").matches) e.target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (_e) {} });' +
     '})();' +

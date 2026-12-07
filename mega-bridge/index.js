@@ -86,9 +86,20 @@ function combineAbortSignals(signals) {
     return AbortSignal.any(valid);
   }
   const ac = new AbortController();
+  const cleanups = [];
+  const cleanupAll = () => {
+    while (cleanups.length) {
+      try { cleanups.pop()(); } catch {}
+    }
+  };
   for (const s of valid) {
-    if (s.aborted) { ac.abort(s.reason || new Error('aborted')); return ac.signal; }
-    s.addEventListener('abort', () => { try { ac.abort(s.reason || new Error('aborted')); } catch {} }, { once: true });
+    if (s.aborted) { cleanupAll(); ac.abort(s.reason || new Error('aborted')); return ac.signal; }
+    const onAbort = () => {
+      cleanupAll();
+      try { ac.abort(s.reason || new Error('aborted')); } catch {}
+    };
+    s.addEventListener('abort', onAbort, { once: true });
+    cleanups.push(() => s.removeEventListener('abort', onAbort));
   }
   return ac.signal;
 }
@@ -228,19 +239,50 @@ function isPrivateOrLoopbackIpv4(ip) {
   if (a >= 224) return true;
   return false;
 }
+function parseIpv6Groups(host) {
+  let h = host;
+  const lastColon = h.lastIndexOf(':');
+  if (lastColon !== -1 && h.includes('.')) {
+    const v4 = h.slice(lastColon + 1);
+    const parts = v4.split('.');
+    if (parts.length !== 4) return null;
+    const nums = parts.map(x => Number(x));
+    if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((nums[0] << 8) | nums[1]).toString(16);
+    const lo = ((nums[2] << 8) | nums[3]).toString(16);
+    h = h.slice(0, lastColon + 1) + hi + ':' + lo;
+  }
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+  const all = [...left, ...new Array(Math.max(0, missing)).fill('0'), ...right];
+  if (all.length !== 8) return null;
+  const groups = all.map(g => (/^[0-9a-f]{1,4}$/i.test(g) ? parseInt(g, 16) : -1));
+  return groups.some(n => n < 0) ? null : groups;
+}
 function isPrivateOrLoopbackIpv6(rawHost) {
   const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
   if (!host) return true;
-  if (host === '::' || host === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
-  if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
-  const v4m = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-  if (v4m) return isPrivateOrLoopbackIpv4(v4m[1]);
-  const v4hex = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-  if (v4hex) {
-    const hi = parseInt(v4hex[1], 16), lo = parseInt(v4hex[2], 16);
-    const ip4 = [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.');
+  const g = parseIpv6Groups(host);
+  if (!g) return true;
+  const z0_3 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
+  if (z0_3 && g[4] === 0 && g[5] === 0) return true;
+  if (z0_3 && g[4] === 0 && g[5] === 0xffff) {
+    const ip4 = [(g[6] >> 8) & 255, g[6] & 255, (g[7] >> 8) & 255, g[7] & 255].join('.');
     return isPrivateOrLoopbackIpv4(ip4);
   }
+  if (z0_3 && g[4] === 0xffff && g[5] === 0) return true;
+  if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00) return true;
+  if (g[0] === 0x0064 && g[1] === 0xff9b) return true;
+  if (g[0] === 0x2002) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
   return false;
 }
 function isPrivateOrLoopbackIp(ip) {
@@ -328,19 +370,45 @@ function isAdminRemoteAllowed(req) {
   if (isLoopbackRemoteAddr(req)) return true;
   return TV_LAN_ADMIN_ENABLED && isPrivateLanRemoteAddr(req);
 }
+function stripSensitiveHeadersForCrossOrigin(headers, prevUrl, nextUrl) {
+  if (!headers) return headers;
+  try {
+    if (new URL(prevUrl).origin === new URL(nextUrl).origin) return headers;
+  } catch {}
+  if (headers instanceof Headers) {
+    const out = new Headers(headers);
+    out.delete('authorization');
+    out.delete('cookie');
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    return headers.filter(([k]) => !/^(authorization|cookie)$/i.test(String(k || '')));
+  }
+  if (typeof headers === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(headers)) {
+      if (!/^(authorization|cookie)$/i.test(k)) out[k] = v;
+    }
+    return out;
+  }
+  return headers;
+}
 async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
   let currentUrl = String(rawUrl || '').trim();
+  let curHeaders = init?.headers;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     if (!(await resolveAllowedProxyUrl(currentUrl))) {
       throw Object.assign(new Error('Forbidden proxy target'), { status: 403 });
     }
-    const r = await fetch(currentUrl, { ...init, redirect: 'manual' });
+    const reqInit = curHeaders !== undefined ? { ...init, headers: curHeaders, redirect: 'manual' } : { ...init, redirect: 'manual' };
+    const r = await fetch(currentUrl, reqInit);
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
       if (loc) {
         try { await r.body?.cancel(); } catch {}
         let nextUrl;
         try { nextUrl = new URL(loc, currentUrl).href; } catch { throw Object.assign(new Error('Invalid redirect target'), { status: 403 }); }
+        curHeaders = stripSensitiveHeadersForCrossOrigin(curHeaders, currentUrl, nextUrl);
         currentUrl = nextUrl;
         continue;
       }
@@ -354,8 +422,16 @@ function safeOrigin(req) {
   const rawProto = trustFwd ? String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() : '';
   const proto = (rawProto === 'https' || rawProto === 'http') ? rawProto : 'http';
   const rawHost = String(req.headers.host || '').trim();
-  const host = (rawHost && rawHost.length <= 255 && /^[a-z0-9.\-\[\]:]+$/i.test(rawHost)) ? rawHost : ('127.0.0.1:' + PORT);
-  return proto + '://' + host;
+  const fallback = proto + '://127.0.0.1:' + PORT;
+  if (!rawHost || rawHost.length > 255 || !/^[a-z0-9.\-\[\]:]+$/i.test(rawHost)) return fallback;
+  const candidate = proto + '://' + rawHost;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== proto + ':' || !parsed.host) return fallback;
+    return parsed.origin;
+  } catch {
+    return fallback;
+  }
 }
 function isLoopbackHostName(h) {
   const clean = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
@@ -404,7 +480,7 @@ function isSameOriginAdminRequest(req) {
   const hHost = hu.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const oPort = ou.port || (ou.protocol === 'https:' ? '443' : '80');
   const hPort = hu.port || (reqProto === 'https' ? '443' : '80');
-  if (oHost === hHost && (oPort === hPort || !hu.port)) return true;
+  if (oHost === hHost && oPort === hPort) return true;
   return isLoopbackHostName(oHost) && isLoopbackHostName(hHost) && oPort === hPort;
 }
 function canonicalizeStreamUrl(rawUrl) {
@@ -509,8 +585,17 @@ function validateCustomRepoUrl(rawUrl) {
   let u;
   try { u = new URL(s); } catch { return { ok: false, error: "Geçerli bir HTTPS URL girin" }; }
   if (u.protocol !== "https:") return { ok: false, error: "Yalnızca HTTPS bağlantıları desteklenir" };
-  const host = (u.hostname || "").toLowerCase();
-  if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || isPrivateOrLoopbackIp(host)) {
+  const cleanHost = (u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    !cleanHost ||
+    cleanHost === "localhost" ||
+    cleanHost.endsWith(".localhost") ||
+    cleanHost.endsWith(".local") ||
+    cleanHost.endsWith(".internal") ||
+    cleanHost === "metadata" ||
+    cleanHost.startsWith("metadata.") ||
+    (net.isIP(cleanHost) && isPrivateOrLoopbackIp(cleanHost))
+  ) {
     return { ok: false, error: "Yerel/özel ağ adreslerine izin verilmez" };
   }
   return { ok: true, url: u.toString() };
@@ -554,7 +639,9 @@ function syncCustomRepoToBackend(type, repoUrl, isAdd) {
       }
       st.nuvioRepos = list;
       writeJsonAtomic(TRHUB_SETTINGS_PATH, JSON.stringify(st, null, 2));
-    } catch {}
+    } catch (e) {
+      console.error("[CUSTOM-REPO-SYNC] nuvio:", e && e.message ? e.message : e);
+    }
   } else if (type === "cs3") {
     try {
       let lines = fs.existsSync(CS_REPOS_TXT_PATH) ? fs.readFileSync(CS_REPOS_TXT_PATH, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean) : [];
@@ -566,9 +653,11 @@ function syncCustomRepoToBackend(type, repoUrl, isAdd) {
       } else {
         lines = lines.filter(l => norm(l) !== repoUrl);
       }
-      fs.writeFileSync(CS_REPOS_TXT_PATH, lines.join("\n") + "\n", "utf8");
+      writeJsonAtomic(CS_REPOS_TXT_PATH, lines.join("\n") + "\n");
       triggerCsHostSync();
-    } catch {}
+    } catch (e) {
+      console.error("[CUSTOM-REPO-SYNC] cs3:", e && e.message ? e.message : e);
+    }
   }
 }
 function writeJsonAtomic(filePath, content) {
@@ -593,8 +682,13 @@ function writeJsonAtomic(filePath, content) {
             renamed = true;
             break;
           }
-          const waitUntil = Date.now() + 25 * (attempt + 1);
-          while (Date.now() < waitUntil) {}
+          const delayMs = 25 * (attempt + 1);
+          try {
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+          } catch {
+            const waitUntil = Date.now() + delayMs;
+            while (Date.now() < waitUntil) {}
+          }
           } else if (err && (err.code === "EXDEV" || err.code === "EACCES" || err.code === "EINVAL" || err.code === "ENOSYS")) {
             fs.writeFileSync(filePath, content, "utf8");
             try { fs.unlinkSync(tmpPath); } catch {}
@@ -668,6 +762,15 @@ function saveLanAccessPref(enabled) {
   return val;
 }
 let currentBindHost = ENV_FORCED_HOST || (loadLanAccessPref() ? '0.0.0.0' : '127.0.0.1');
+function getLocalSelfOrigin() {
+  const raw = String(currentBindHost || '').trim();
+  const clean = raw.replace(/^\[|\]$/g, '');
+  if (!clean || clean === '0.0.0.0' || clean === '::' || isLoopbackBindTarget(clean)) {
+    return 'http://127.0.0.1:' + PORT;
+  }
+  const hostPart = clean.includes(':') ? `[${clean}]` : clean;
+  return `http://${hostPart}:${PORT}`;
+}
 function isUiManagedLanOnly() {
   if (ENV_FORCED_HOST) return false;
   if (String(process.env.LANETTIRR_PUBLIC_HOST || '').trim()) return false;
@@ -1322,6 +1425,7 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
   const ctx = useScraperPermit ? scrapeCtx.getStore() : null;
   const fullResponse = !!opts?.fullResponse;
   const method = opts?.method ? String(opts.method).toUpperCase() : 'GET';
+  const maxBytes = Number.isInteger(opts?.maxBytes) && opts.maxBytes > 0 ? opts.maxBytes : (8 * 1024 * 1024);
 
   let attemptTimeout = timeoutMs;
   const signals = [];
@@ -1347,13 +1451,15 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
     }
     let settled = false;
     let onAbort = null;
+    let wallTimer = null;
     const finish = (fn, val) => {
       if (settled) return;
       settled = true;
+      if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
       if (signal && onAbort) signal.removeEventListener('abort', onAbort);
       fn(val);
     };
-    const lib  = url.startsWith('https') ? https : http;
+    const lib  = /^https:/i.test(url) ? https : http;
     const req  = lib.request(url, { method, headers, timeout: attemptTimeout }, (res) => {
       if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location) {
         res.resume();
@@ -1368,9 +1474,30 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
         }
         return finish(resolve, { _redirect: nextUrl });
       }
+      const ce = String(res.headers['content-encoding'] || '').trim().toLowerCase();
+      let stream = res;
+      if (ce === 'gzip' || ce === 'x-gzip') {
+        stream = res.pipe(zlib.createGunzip());
+      } else if (ce === 'deflate') {
+        stream = res.pipe(zlib.createInflate());
+      } else if (ce === 'br' && typeof zlib.createBrotliDecompress === 'function') {
+        stream = res.pipe(zlib.createBrotliDecompress());
+      }
       const buf = [];
-      res.on('data',  c => buf.push(c));
-      res.on('end',   () => {
+      let totalBytes = 0;
+      stream.on('data', c => {
+        if (settled) return;
+        totalBytes += c.length;
+        if (totalBytes > maxBytes) {
+          const err = Object.assign(new Error(`Response too large (>${maxBytes} bytes) — ${url}`), { status: 413 });
+          try { if (stream !== res) stream.destroy(); } catch {}
+          try { res.destroy(); } catch {}
+          try { req.destroy(err); } catch {}
+          return finish(reject, err);
+        }
+        buf.push(c);
+      });
+      stream.on('end', () => {
         const body = Buffer.concat(buf).toString('utf-8');
         if (fullResponse) {
           return finish(resolve, { _value: { body, status: res.statusCode, statusText: res.statusMessage || '', headers: res.headers || {}, finalUrl: url } });
@@ -1383,7 +1510,13 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
         finish(resolve, { _value: body });
       });
       res.on('error', (err) => finish(reject, err));
+      if (stream !== res) stream.on('error', (err) => finish(reject, err));
     });
+    wallTimer = setTimeout(() => {
+      const err = new Error(`Timeout — ${url}`);
+      try { req.destroy(err); } catch {}
+      finish(reject, err);
+    }, attemptTimeout);
     onAbort = () => {
       const abortErr = signal.reason instanceof Error ? signal.reason : new Error(`Aborted — ${url}`);
       req.destroy(abortErr);
@@ -1505,10 +1638,13 @@ const CRYPTOJS_SHIM = (() => {
     AES: {
       decrypt: (ciphertext, key, opts = {}) => {
         try {
-          const algo    = 'aes-256-cbc';
-          const keyBuf  = toBuffer(key).slice(0,32).length < 32
-                          ? Buffer.concat([toBuffer(key), Buffer.alloc(32)]).slice(0,32)
-                          : toBuffer(key).slice(0,32);
+          const rawKey  = toBuffer(key);
+          let algo      = 'aes-256-cbc';
+          let keyBuf;
+          if (rawKey.length === 16) { algo = 'aes-128-cbc'; keyBuf = rawKey; }
+          else if (rawKey.length === 24) { algo = 'aes-192-cbc'; keyBuf = rawKey; }
+          else if (rawKey.length === 32) { algo = 'aes-256-cbc'; keyBuf = rawKey; }
+          else { keyBuf = rawKey.length < 32 ? Buffer.concat([rawKey, Buffer.alloc(32)]).slice(0, 32) : rawKey.slice(0, 32); }
           const ivBuf   = opts.iv ? toBuffer(opts.iv).slice(0,16) : Buffer.alloc(16);
           const rawData = typeof ciphertext === 'string'
                           ? Buffer.from(ciphertext,'base64')
@@ -1519,9 +1655,15 @@ const CRYPTOJS_SHIM = (() => {
       },
       encrypt: (msg, key, opts = {}) => {
         try {
-          const keyBuf  = Buffer.concat([toBuffer(key), Buffer.alloc(32)]).slice(0,32);
+          const rawKey  = toBuffer(key);
+          let algo      = 'aes-256-cbc';
+          let keyBuf;
+          if (rawKey.length === 16) { algo = 'aes-128-cbc'; keyBuf = rawKey; }
+          else if (rawKey.length === 24) { algo = 'aes-192-cbc'; keyBuf = rawKey; }
+          else if (rawKey.length === 32) { algo = 'aes-256-cbc'; keyBuf = rawKey; }
+          else { keyBuf = rawKey.length < 32 ? Buffer.concat([rawKey, Buffer.alloc(32)]).slice(0, 32) : rawKey.slice(0, 32); }
           const ivBuf   = opts.iv ? toBuffer(opts.iv).slice(0,16) : nodeCrypto.randomBytes(16);
-          const result  = tryAes('aes-256-cbc', keyBuf, ivBuf, toBuffer(msg), false);
+          const result  = tryAes(algo, keyBuf, ivBuf, toBuffer(msg), false);
           return { ciphertext: result, toString: () => result.toString(enc.Base64) };
         } catch (_) { return { toString: () => '' }; }
       },
@@ -1627,11 +1769,14 @@ const AXIOS_SHIM = (() => {
       if (mergedSignal && mergedSignal.aborted) {
         return reject(mergedSignal.reason instanceof Error ? mergedSignal.reason : new Error('aborted'));
       }
+      const maxBytes = Number.isInteger(cfgObj.maxBytes) && cfgObj.maxBytes > 0 ? cfgObj.maxBytes : (8 * 1024 * 1024);
       let settled = false;
       let onAbort = null;
+      let wallTimer = null;
       const finish = (fn, val) => {
         if (settled) return;
         settled = true;
+        if (wallTimer) { clearTimeout(wallTimer); wallTimer = null; }
         if (mergedSignal && onAbort) mergedSignal.removeEventListener('abort', onAbort);
         fn(val);
       };
@@ -1653,11 +1798,38 @@ const AXIOS_SHIM = (() => {
         timeout: effTout,
       };
       const req = lib.request(opts, (res) => {
+        const ce = String(res.headers['content-encoding'] || '').trim().toLowerCase();
+        let stream = res;
+        if (ce === 'gzip' || ce === 'x-gzip') {
+          stream = res.pipe(zlib.createGunzip());
+        } else if (ce === 'deflate') {
+          stream = res.pipe(zlib.createInflate());
+        } else if (ce === 'br' && typeof zlib.createBrotliDecompress === 'function') {
+          stream = res.pipe(zlib.createBrotliDecompress());
+        }
         const buf = [];
-        res.on('data', c => buf.push(c));
-        res.on('end', () => finish(resolve, { body: Buffer.concat(buf).toString('utf-8'), status: res.statusCode, headers: res.headers || {}, statusText: res.statusMessage || '' }));
+        let totalBytes = 0;
+        stream.on('data', c => {
+          if (settled) return;
+          totalBytes += c.length;
+          if (totalBytes > maxBytes) {
+            const err = Object.assign(new Error(`Response too large (>${maxBytes} bytes) — ${url}`), { status: 413 });
+            try { if (stream !== res) stream.destroy(); } catch {}
+            try { res.destroy(); } catch {}
+            try { req.destroy(err); } catch {}
+            return finish(reject, err);
+          }
+          buf.push(c);
+        });
+        stream.on('end', () => finish(resolve, { body: Buffer.concat(buf).toString('utf-8'), status: res.statusCode, headers: res.headers || {}, statusText: res.statusMessage || '' }));
         res.on('error', (err) => finish(reject, err));
+        if (stream !== res) stream.on('error', (err) => finish(reject, err));
       });
+      wallTimer = setTimeout(() => {
+        const err = new Error('timeout');
+        try { req.destroy(err); } catch {}
+        finish(reject, err);
+      }, effTout);
       onAbort = () => {
         const abortErr = mergedSignal.reason instanceof Error ? mergedSignal.reason : new Error('aborted');
         req.destroy(abortErr);
@@ -1688,15 +1860,38 @@ const AXIOS_SHIM = (() => {
   ax.delete  = (url, cfg) => request({ url, method:'DELETE', ...(cfg||{}) });
   ax.patch   = (url, data, cfg) => request({ url, method:'PATCH',  data, ...(cfg||{}) });
   ax.head    = (url, cfg) => request({ url, method:'HEAD',   ...(cfg||{}) });
+  const mergeParams = (a, b) => {
+    if (!a && !b) return undefined;
+    if (!a) return b;
+    if (!b) return a;
+    const out = new URLSearchParams();
+    const appendAll = (p) => {
+      if (p instanceof URLSearchParams) {
+        for (const [k, v] of p.entries()) out.append(k, v);
+      } else if (p && typeof p === 'object') {
+        for (const [k, v] of Object.entries(p)) {
+          if (v === undefined || v === null) continue;
+          if (Array.isArray(v)) { for (const item of v) if (item !== undefined && item !== null) out.append(k, String(item)); }
+          else out.set(k, String(v));
+        }
+      }
+    };
+    appendAll(a);
+    appendAll(b);
+    return out;
+  };
+  const cloneDefaultHeaders = (baseH, extraH) => {
+    const out = { ...(baseH || {}), ...(extraH || {}) };
+    out.common = { ...((baseH && baseH.common) || {}), ...((extraH && extraH.common) || {}) };
+    return out;
+  };
   ax.create  = (defaults) => {
     const def = defaults || {};
     const inst = (cfg) => {
       const c = typeof cfg === 'string' ? { url: cfg } : (cfg || {});
       const method = (c.method || def.method || 'GET').toUpperCase();
       const headers = mergeHeaders(inst.defaults.headers, c.headers, method);
-      const mergedParams = (inst.defaults.params || c.params)
-        ? { ...(inst.defaults.params || {}), ...(c.params || {}) }
-        : undefined;
+      const mergedParams = mergeParams(inst.defaults.params, c.params);
       return request({
         ...inst.defaults,
         ...c,
@@ -1714,7 +1909,7 @@ const AXIOS_SHIM = (() => {
     inst.patch   = (url, data, cfg) => inst({ ...(cfg||{}), url, method:'PATCH', data });
     inst.head    = (url, cfg) => inst({ ...(cfg||{}), url, method:'HEAD' });
     inst.create  = (sub) => ax.create({ ...inst.defaults, ...(sub||{}), headers: mergeHeaders(inst.defaults.headers, sub?.headers, 'get') });
-    inst.defaults = { ...ax.defaults, ...def, headers: { ...(ax.defaults.headers || {}), ...(def.headers || {}) } };
+    inst.defaults = { ...ax.defaults, ...def, headers: cloneDefaultHeaders(ax.defaults.headers, def.headers) };
     inst.interceptors = { request:{ use:()=>{} }, response:{ use:()=>{} } };
     inst.isAxiosError = ax.isAxiosError;
     inst.CanceledError = ax.CanceledError;
@@ -1747,20 +1942,29 @@ const SANDBOX_PROCESS = Object.freeze(Object.assign(Object.create(null), {
   versions: Object.freeze(Object.assign(Object.create(null), { node: process.versions.node })),
   argv: Object.freeze([]),
   platform: process.platform,
-  nextTick: (...a) => process.nextTick(...a),
-  exit: () => {},
 }));
 
 async function safeScraperFetch(input, init) {
   let currentUrl = typeof input === 'string' ? input : (input instanceof URL ? input.href : String(input?.url || ''));
   const manualRedirect = String(init?.redirect || '').toLowerCase() === 'manual';
   let firstHop = true;
+  let curHeaders = init?.headers;
+  let curMethod = init?.method || (typeof input === 'object' && input && !(input instanceof URL) ? input.method : undefined);
+  let curBody = init?.body;
   for (let hop = 0; hop <= 5; hop++) {
     if (!(await resolvePublicScraperUrl(currentUrl))) {
       throw Object.assign(new Error('Forbidden scraper target'), { status: 403 });
     }
     const reqInput = (firstHop && typeof input === 'object' && input && !(input instanceof URL)) ? input : currentUrl;
-    const reqInit = firstHop ? { ...(init || {}), redirect: 'manual' } : { method: 'GET', headers: init?.headers, signal: init?.signal, redirect: 'manual' };
+    const reqInit = firstHop
+      ? { ...(init || {}), redirect: 'manual' }
+      : {
+          method: curMethod || 'GET',
+          ...(curHeaders !== undefined ? { headers: curHeaders } : {}),
+          ...(curBody !== undefined ? { body: curBody } : {}),
+          signal: init?.signal,
+          redirect: 'manual',
+        };
     firstHop = false;
     const r = await fetch(reqInput, reqInit);
     if (!manualRedirect && r.status >= 300 && r.status < 400) {
@@ -1769,6 +1973,11 @@ async function safeScraperFetch(input, init) {
         try { await r.body?.cancel(); } catch {}
         let nextUrl;
         try { nextUrl = new URL(loc, currentUrl).href; } catch { throw Object.assign(new Error('Invalid redirect target'), { status: 403 }); }
+        curHeaders = stripSensitiveHeadersForCrossOrigin(curHeaders, currentUrl, nextUrl);
+        if (r.status !== 307 && r.status !== 308) {
+          curMethod = 'GET';
+          curBody = undefined;
+        }
         currentUrl = nextUrl;
         continue;
       }
@@ -1857,15 +2066,15 @@ function loadProvider(code, id) {
   const exports = {};
   const module_ = { exports };
 
-  vm.runInContext(code, vm.createContext({
+  const sandboxCtx = vm.createContext({
     require: fakeRequire,
     module:  module_,
     exports,
     console,
     fetch: sandboxFetch,
-    Promise,
     setTimeout, clearTimeout, setInterval, clearInterval,
-    Buffer, process: SANDBOX_PROCESS,
+    Buffer,
+    __sandboxProcessData: SANDBOX_PROCESS,
     URL, URLSearchParams,
     AbortController, AbortSignal,
     Headers, Request, Response, FormData, Blob,
@@ -1873,7 +2082,28 @@ function loadProvider(code, id) {
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),
     btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
     global: {},
-  }), { filename: `${id}.js`, timeout: 8000 });
+  });
+  vm.runInContext(`
+    (function () {
+      var d = __sandboxProcessData;
+      var p = Object.create(null);
+      p.env = d.env;
+      p.version = d.version;
+      p.versions = d.versions;
+      p.argv = d.argv;
+      p.platform = d.platform;
+      p.nextTick = function nextTick(fn) {
+        if (typeof fn !== 'function') return;
+        var args = Array.prototype.slice.call(arguments, 1);
+        Promise.resolve().then(function () { fn.apply(undefined, args); });
+      };
+      p.exit = function exit() {};
+      Object.freeze(p);
+      globalThis.process = p;
+      delete globalThis.__sandboxProcessData;
+    })();
+  `, sandboxCtx, { filename: 'sandbox-bootstrap.js', timeout: 1000 });
+  vm.runInContext(code, sandboxCtx, { filename: `${id}.js`, timeout: 8000 });
 
   return module_.exports;
 }
@@ -2088,6 +2318,7 @@ function isQualAllowed(res, cfg) {
   const allowed = (cfg && cfg.qualSet && cfg.qualSet.size) ? cfg.qualSet : ((cfg && cfg.quals && cfg.quals.length) ? new Set(cfg.quals) : ALL_QUALS_SET);
   if (!res) return false;
   if (!ALLOWED_RES.has(res)) return false;
+  if (res === "4320p") return allowed.has("2160p");
   if (res === "576p") return allowed.has("480p") || allowed.has("720p");
   return allowed.has(res);
 }
@@ -2266,6 +2497,7 @@ let lastDynCs3Sig = "{}";
 let lastDynCs3Desired = {};
 let pendingDynCs3Desired = null;
 let lastDynCs3At = 0;
+let lastDynCs3Ttl = 600000;
 let csHostOfflineUntil = 0;
 let csHostProvCache = { t: 0, v: [] };
 const dynCs3SyncInflight = new Map();
@@ -2293,10 +2525,10 @@ async function syncDynamicCs3(langs, disabledRepos = [], opts = {}) {
   const desired = buildDesiredDynCs3(langs, disabledRepos);
   const sig = JSON.stringify(desired);
   if (sig === "{}" && lastDynCs3Sig === "{}" && !opts.force) return { ok: true, skipped: true };
-  if (sig === lastDynCs3Sig && Date.now() - lastDynCs3At < 10 * 60 * 1000 && !opts.force) return { ok: true, cached: true };
+  if (sig === lastDynCs3Sig && Date.now() - lastDynCs3At < lastDynCs3Ttl && !opts.force) return { ok: true, cached: true };
   const desiredKeys = Object.keys(desired);
   if (!opts.force && desiredKeys.length > 0) {
-    const activeMap = pendingDynCs3Desired || (Date.now() - lastDynCs3At < 10 * 60 * 1000 ? lastDynCs3Desired : null);
+    const activeMap = pendingDynCs3Desired || (Date.now() - lastDynCs3At < lastDynCs3Ttl ? lastDynCs3Desired : null);
     const isCoveredSubset = !!activeMap && desiredKeys.every(k => Array.isArray(activeMap[k]) && JSON.stringify(activeMap[k]) === JSON.stringify(desired[k]));
     if (isCoveredSubset) return { ok: true, cached: true, subset: true };
   }
@@ -2320,6 +2552,7 @@ async function syncDynamicCs3(langs, disabledRepos = [], opts = {}) {
       lastDynCs3Sig = sig;
       lastDynCs3Desired = desired;
       lastDynCs3At = Date.now();
+      lastDynCs3Ttl = 600000;
       csHostOfflineUntil = 0;
       csHostProvCache.t = 0;
       return j;
@@ -2328,6 +2561,7 @@ async function syncDynamicCs3(langs, disabledRepos = [], opts = {}) {
         lastDynCs3Sig = sig;
         lastDynCs3Desired = desired;
         lastDynCs3At = Date.now();
+        lastDynCs3Ttl = 30000;
         return { ok: true, pending: true };
       }
       csHostOfflineUntil = Date.now() + 60000;
@@ -2547,6 +2781,7 @@ function orderHubLangs(cfg) {
   return langs;
 }
 function qualBucket(res) {
+  if (res === "4320p") return "2160p";
   if (res === "2160p" || res === "1440p" || res === "1080p" || res === "720p" || res === "480p") return res;
   if (res === "576p") return "480p";
   return "other";
@@ -2990,7 +3225,7 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
   addSubs(videoStream.subtitles);
   for (const g of donorGroups) addSubs(g.primary?.subtitles);
 
-  const localOrigin = "http://127.0.0.1:" + PORT;
+  const localOrigin = getLocalSelfOrigin();
   const wrapMuxSrc = (st, langHint) => {
     const rawUrl = String(st?.url || "");
     const reqHdrs = st?.behaviorHints?.proxyHeaders?.request || {};
@@ -3288,7 +3523,7 @@ async function verifyStreamReady(cand, timeoutMs) {
       mediaBase = new URL(subLine, mediaBase).href;
       const f2 = await safeFetch(mediaBase, { headers, signal: AbortSignal.timeout(rem()) });
       const r2 = f2.res;
-      if (!r2.ok) return { ok: false, reason: "sub_http_" + r2.status };
+      if (!r2.ok) { try { await r2.body?.cancel(); } catch {} return { ok: false, reason: "sub_http_" + r2.status }; }
       mediaBase = f2.finalUrl || mediaBase;
       mediaTxt = (await readResponseBuf(r2, 2 * 1024 * 1024)).toString("utf8").replace(/^\uFEFF/, "");
       if (!/^#EXTM3U/i.test(mediaTxt.trim())) return { ok: false, reason: "sub_not_m3u8" };
@@ -3304,15 +3539,19 @@ async function verifyStreamReady(cand, timeoutMs) {
     let got = 0;
     let firstChunk = null;
     if (reader) {
-      while (true) {
-        rem();
-        const ch = await reader.read();
-        if (ch.done) break;
-        if (ch.value && ch.value.length) {
-          if (!firstChunk) firstChunk = Buffer.from(ch.value.subarray(0, 256));
-          got += ch.value.length;
+      try {
+        while (true) {
+          rem();
+          const ch = await reader.read();
+          if (ch.done) break;
+          if (ch.value && ch.value.length) {
+            if (!firstChunk) firstChunk = Buffer.from(ch.value.subarray(0, 256));
+            got += ch.value.length;
+          }
+          if (got >= 131072) break;
         }
-        if (got >= 131072) { try { await reader.cancel(); } catch {} break; }
+      } finally {
+        try { await reader.cancel(); } catch {}
       }
     }
     if (ct3.includes("text/html") || looksLikeHtmlBuf(firstChunk)) return { ok: false, reason: "seg_html" };
@@ -3323,7 +3562,7 @@ async function verifyStreamReady(cand, timeoutMs) {
     if (isHls) {
       const f1 = await safeFetch(cand.url, { headers, signal: AbortSignal.timeout(rem()) });
       const r1 = f1.res;
-      if (!r1.ok) return { ok: false, reason: "http_" + r1.status };
+      if (!r1.ok) { try { await r1.body?.cancel(); } catch {} return { ok: false, reason: "http_" + r1.status }; }
       const t1 = (await readResponseBuf(r1, 2 * 1024 * 1024)).toString("utf8").replace(/^\uFEFF/, "");
       if (!/^#EXTM3U/i.test(t1.trim())) return { ok: false, reason: "not_m3u8" };
       return await verifyHlsText(t1, f1.finalUrl || cand.url);
@@ -3342,19 +3581,23 @@ async function verifyStreamReady(cand, timeoutMs) {
       const sampleChunks = [];
       let sampleLen = 0;
       if (reader) {
-        while (true) {
-          rem();
-          const ch = await reader.read();
-          if (ch.done) break;
-          if (ch.value && ch.value.length) {
-            got += ch.value.length;
-            if (sampleLen < 65536) {
-              const take = Buffer.from(ch.value.subarray(0, 65536 - sampleLen));
-              sampleChunks.push(take);
-              sampleLen += take.length;
+        try {
+          while (true) {
+            rem();
+            const ch = await reader.read();
+            if (ch.done) break;
+            if (ch.value && ch.value.length) {
+              got += ch.value.length;
+              if (sampleLen < 65536) {
+                const take = Buffer.from(ch.value.subarray(0, 65536 - sampleLen));
+                sampleChunks.push(take);
+                sampleLen += take.length;
+              }
             }
+            if (got >= 131072) break;
           }
-          if (got >= 131072) { try { await reader.cancel(); } catch {} break; }
+        } finally {
+          try { await reader.cancel(); } catch {}
         }
       }
       const sampleBuf = sampleChunks.length ? Buffer.concat(sampleChunks) : Buffer.alloc(0);
@@ -3888,27 +4131,22 @@ function buildVerifiedStreamDisplay(s, fallbackLabel) {
 function probeStreamVideoInfo(s) {
   const u = String(s?.url || "");
   if (!u) return Promise.resolve({ res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null });
-  if (!isAllowedProxyUrl(u)) return Promise.resolve({ res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null });
+  const selfSpec = parseSelfProxyUrl(u);
+  if (!selfSpec && !isAllowedProxyUrl(u)) return Promise.resolve({ res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null });
   const hit = videoInfoCache.get(u);
   if (hit && Date.now() - hit.t < (hit.v?.res ? 600000 : 60000)) return Promise.resolve(hit.v);
   return singleflight(videoInfoInflight, u, () => withFfprobeSlot(async () => {
     const hit2 = videoInfoCache.get(u);
     if (hit2 && Date.now() - hit2.t < (hit2.v?.res ? 600000 : 60000)) return Promise.resolve(hit2.v);
-    if (!(await resolveAllowedProxyUrl(u))) return { res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null };
+    const targetToCheck = selfSpec ? selfSpec.u : u;
+    if (!(await resolveAllowedProxyUrl(targetToCheck))) return { res: null, kbps: null, audioLangs: [], subLangs: [], mediaMeta: null };
     const rawHeaders = s?.behaviorHints?.proxyHeaders?.request || {};
     const hasUa = Object.keys(rawHeaders).some(k => k.toLowerCase() === "user-agent");
     const headers = hasUa ? { ...rawHeaders } : { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", ...rawHeaders };
-    const isHls = !!s?._needsProxy || isLikelyHlsUrl(u);
-    const needsLocalHttp = process.env.FFMPEG_HTTP_PROXY === "1" && /^https:\/\//i.test(u);
-    const target = (isHls || needsLocalHttp) ? proxyUrl("http://127.0.0.1:" + PORT, u, headers, isHls ? "s.m3u8" : "s.mp4") : u;
+    const isHls = !!s?._needsProxy || isLikelyHlsUrl(targetToCheck);
+    const localOrigin = getLocalSelfOrigin();
+    const target = selfSpec ? u : proxyUrl(localOrigin, u, headers, isHls ? "s.m3u8" : "s.mp4");
     const args = ["-v", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-rw_timeout", "3400000", ...(isHls ? ["-allowed_extensions", "ALL", "-allowed_segment_extensions", "ALL", "-extension_picky", "0"] : []), "-analyzeduration", "2500000", "-probesize", "2500000"];
-    if (!isHls && !needsLocalHttp) {
-      const hdrLines = Object.entries(headers)
-        .filter(([k]) => /^[!#$%&'*+\-.^_\x60|~0-9a-z]+$/i.test(String(k || "")))
-        .map(([k, v]) => String(k).replace(/[\r\n]+/g, "") + ": " + String(v).replace(/[\r\n]+/g, " "))
-        .join("\r\n");
-      if (hdrLines) args.push("-headers", hdrLines + "\r\n");
-    }
     args.push("-show_entries", "stream=codec_type,codec_name,codec_tag_string,profile,width,height,bit_rate,pix_fmt,color_transfer,field_order,avg_frame_rate,r_frame_rate,channels,channel_layout:stream_disposition=default,comment,visual_impaired,hearing_impaired,attached_pic:stream_tags=language,title:stream_side_data=side_data_type,dv_profile,el_present_flag,dv_bl_signal_compatibility_id:format=bit_rate,format_name", "-of", "json", "-i", target);
     return new Promise(resolve => {
       require("child_process").execFile(FFPROBE, args, { timeout: 4200, windowsHide: true }, (err, out) => {
@@ -3972,9 +4210,7 @@ async function probeOneStreamMetric(s, isTv) {
   return singleflight(streamMetricsInflight, u, async () => {
     const hit2 = streamMetricsCache.get(u);
     if (hit2 && Date.now() - hit2.t < (hit2.v?.latencyMs ? 600000 : 25000)) return hit2.v;
-    const rawHeaders = s?.behaviorHints?.proxyHeaders?.request || {};
-    const hasUa = Object.keys(rawHeaders).some(k => k.toLowerCase() === "user-agent");
-    const headers = hasUa ? { ...rawHeaders } : { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36", ...rawHeaders };
+    const headers = ensureBrowserHeaders(s?.behaviorHints?.proxyHeaders?.request || {});
     let kbps = parseHintBitrate((s.name || "") + " " + (s.title || ""), isTv);
     let latencyMs = null;
     let res = null;
@@ -4047,27 +4283,41 @@ async function probeOneStreamMetric(s, isTv) {
         if (ok && r.body) {
           try {
             const rd = r.body.getReader();
-            const ch = await rd.read();
-            if (ch && ch.value && ch.value.length) {
-              headBuf = Buffer.from(ch.value.subarray(0, 512));
-              const peekStr = headBuf.toString("utf8").replace(/^\uFEFF/, "").trimStart();
-              if (r.status !== 206 && (peekStr.startsWith("#EXTM3U") || /mpegurl/i.test(ct))) {
-                const maxHlsBytes = 2 * 1024 * 1024;
-                const chunks = [Buffer.from(ch.value.subarray(0, Math.min(ch.value.byteLength, maxHlsBytes)))];
-                let total = chunks[0].byteLength;
-                while (!ch.done && total < maxHlsBytes) {
-                  const nxt = await rd.read();
-                  if (nxt.done) break;
-                  if (nxt.value && nxt.value.length) {
-                    const take = Math.min(nxt.value.byteLength, maxHlsBytes - total);
-                    chunks.push(Buffer.from(nxt.value.subarray(0, take)));
-                    total += take;
-                  }
+            try {
+              const initChunks = [];
+              let initLen = 0;
+              let eof = false;
+              while (initLen < 7) {
+                const ch = await rd.read();
+                if (!ch || ch.done) { eof = true; break; }
+                if (ch.value && ch.value.length) {
+                  initChunks.push(Buffer.from(ch.value));
+                  initLen += ch.value.length;
                 }
-                fullHlsTxt = Buffer.concat(chunks, total).toString("utf8");
               }
+              if (initLen > 0) {
+                const combinedInit = Buffer.concat(initChunks, initLen);
+                headBuf = combinedInit.subarray(0, Math.min(512, combinedInit.length));
+                const peekStr = headBuf.toString("utf8").replace(/^\uFEFF/, "").trimStart();
+                if (r.status !== 206 && (peekStr.startsWith("#EXTM3U") || /mpegurl/i.test(ct))) {
+                  const maxHlsBytes = 2 * 1024 * 1024;
+                  const chunks = [combinedInit.subarray(0, Math.min(combinedInit.byteLength, maxHlsBytes))];
+                  let total = chunks[0].byteLength;
+                  while (!eof && total < maxHlsBytes) {
+                    const nxt = await rd.read();
+                    if (!nxt || nxt.done) break;
+                    if (nxt.value && nxt.value.length) {
+                      const take = Math.min(nxt.value.byteLength, maxHlsBytes - total);
+                      chunks.push(Buffer.from(nxt.value.subarray(0, take)));
+                      total += take;
+                    }
+                  }
+                  fullHlsTxt = Buffer.concat(chunks, total).toString("utf8");
+                }
+              }
+            } finally {
+              try { await rd.cancel(); } catch {}
             }
-            try { await rd.cancel(); } catch {}
           } catch {}
         }
         try { await r.body?.cancel(); } catch {}
@@ -4262,9 +4512,10 @@ async function probeHlsPlayableForMix(s) {
     const ok3 = r3.ok || r3.status === 206;
     const ct3 = String(r3.headers.get("content-type") || "").toLowerCase();
     let segHead = null;
+    let rd = null;
     if (ok3 && !/#EXT-X-KEY:\s*METHOD=(?!NONE)/i.test(txt)) {
       try {
-        const rd = r3.body?.getReader();
+        rd = r3.body?.getReader() || null;
         if (rd) {
           const parts = [];
           let got = 0;
@@ -4276,9 +4527,11 @@ async function probeHlsPlayableForMix(s) {
           }
           segHead = Buffer.concat(parts);
         }
-      } catch {}
+      } catch {} finally {
+        if (rd) { try { await rd.cancel(); } catch {} }
+      }
     }
-    try { await r3.body?.cancel(); } catch {}
+    if (!rd) { try { await r3.body?.cancel(); } catch {} }
     if (!ok3 || ct3.includes("text/html")) return { ok: false, dead: true };
     if (segHead && segHead.length >= 512 && !looksLikeMediaSegment(segHead)) return { ok: false, dead: true };
     return { ok: true };
@@ -4916,16 +5169,17 @@ function buildNuvioScraperJs(origin, prefix, slug) {
 function parseId(type, id) {
   const parts = id.split(':');
   let tmdbId, season = null, episode = null;
+  const parseNum = (v) => { const n = parseInt(v, 10); return Number.isFinite(n) ? n : null; };
 
   if (type === 'series') {
     if (parts[0] === 'tmdb') {
       tmdbId  = parts[1];
-      season  = parseInt(parts[2], 10);
-      episode = parseInt(parts[3], 10);
+      season  = parseNum(parts[2]);
+      episode = parseNum(parts[3]);
     } else {
       tmdbId  = parts[0];
-      season  = parseInt(parts[1], 10);
-      episode = parseInt(parts[2], 10);
+      season  = parseNum(parts[1]);
+      episode = parseNum(parts[2]);
     }
   } else {
     tmdbId = parts[0] === 'tmdb' ? parts[1] : parts[0];
@@ -5640,37 +5894,46 @@ async function buildMaster(type, id, base, want, langs = ["en", "tr"], wantLang 
 
 function setHlsAttr(line, key, val) {
   const upperKey = key.toUpperCase();
-  let out = '';
-  let inQuotes = false;
-  let segStart = 0;
+  const colonIdx = line.indexOf(':');
+  if (colonIdx === -1) return line + ',' + upperKey + '=' + val;
+  let out = line.slice(0, colonIdx + 1);
+  let i = colonIdx + 1;
   let replaced = false;
-  const flush = (seg) => {
-    if (replaced || !seg) return seg;
-    const re = new RegExp('(^|,|\\:)(' + upperKey + ')=([^,]*)', 'i');
-    if (re.test(seg)) {
-      replaced = true;
-      return seg.replace(re, '$1' + upperKey + '=' + val);
-    }
-    return seg;
-  };
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (!inQuotes) {
-        out += flush(line.slice(segStart, i));
-        segStart = i;
-        inQuotes = true;
+  let first = true;
+  while (i < line.length) {
+    while (i < line.length && line[i] === ',') i++;
+    if (i >= line.length) break;
+    const kStart = i;
+    while (i < line.length && line[i] !== '=' && line[i] !== ',') i++;
+    const kName = line.slice(kStart, i);
+    const hasEq = i < line.length && line[i] === '=';
+    let vStr = '';
+    if (hasEq) {
+      i++;
+      const vStart = i;
+      if (i < line.length && line[i] === '"') {
+        i++;
+        while (i < line.length && line[i] !== '"') {
+          if (line[i] === '\\' && i + 1 < line.length) i++;
+          i++;
+        }
+        if (i < line.length && line[i] === '"') i++;
+        vStr = line.slice(vStart, i);
       } else {
-        out += line.slice(segStart, i + 1);
-        segStart = i + 1;
-        inQuotes = false;
+        while (i < line.length && line[i] !== ',') i++;
+        vStr = line.slice(vStart, i);
       }
     }
+    const sep = first ? '' : ',';
+    first = false;
+    if (!replaced && kName.trim().toUpperCase() === upperKey) {
+      out += sep + upperKey + '=' + val;
+      replaced = true;
+    } else {
+      out += sep + kName + (hasEq ? ('=' + vStr) : '');
+    }
   }
-  if (segStart < line.length) {
-    out += inQuotes ? line.slice(segStart) : flush(line.slice(segStart));
-  }
-  return replaced ? out : (out + ',' + upperKey + '=' + val);
+  return replaced ? out : (out + (first ? '' : ',') + upperKey + '=' + val);
 }
 
 function rewritePlaylist(text, srcUrl, h, base, prefLang = '') {
@@ -5825,11 +6088,30 @@ function cleanAudioLabels(list, fallbackName) {
   }
   return out;
 }
+function parseSelfProxyUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const localOrigin = new URL(getLocalSelfOrigin());
+    const hostA = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const hostB = localOrigin.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const portA = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    const portB = localOrigin.port || (localOrigin.protocol === 'https:' ? '443' : '80');
+    if (parsed.protocol !== localOrigin.protocol || portA !== portB) return null;
+    if (hostA !== hostB && !(isLoopbackHostName(hostA) && isLoopbackHostName(hostB))) return null;
+    const m = parsed.pathname.match(/^\/p\/([^/]+)(?:\/|$)/);
+    if (!m) return null;
+    return verifyProxyToken(m[1]);
+  } catch {
+    return null;
+  }
+}
 function probeWidth(u) {
-  if (!isAllowedProxyUrl(u)) return Promise.resolve(null);
+  const selfSpec = parseSelfProxyUrl(u);
+  if (!selfSpec && !isAllowedProxyUrl(u)) return Promise.resolve(null);
   return withFfprobeSlot(async () => {
-    if (!(await resolveAllowedProxyUrl(u))) return null;
-    const target = (process.env.FFMPEG_HTTP_PROXY === '1' && /^https:\/\//i.test(u)) ? proxyUrl('http://127.0.0.1:' + PORT, u, {}, 's.mp4') : u;
+    const targetToCheck = selfSpec ? selfSpec.u : u;
+    if (!(await resolveAllowedProxyUrl(targetToCheck))) return null;
+    const target = selfSpec ? u : proxyUrl(getLocalSelfOrigin(), u, {}, 's.mp4');
     return new Promise(resolve => {
       require('child_process').execFile(FFPROBE, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-rw_timeout', '4500000', '-allowed_extensions', 'ALL', '-extension_picky', '0', '-select_streams', 'v:0',
         '-show_entries', 'stream=width', '-of', 'csv=p=0', '-i', target], { timeout: 15000, windowsHide: true }, (err, out) => {
@@ -5940,7 +6222,7 @@ async function probeAll(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_TIM
   }
   await runPool(verify, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 6, async p => {
     if (p.measured) return;
-    const w = await probeWidth(proxyUrl('http://127.0.0.1:' + PORT, p.s.url, p.h));
+    const w = await probeWidth(proxyUrl(getLocalSelfOrigin(), p.s.url, p.h));
     if (w) p.res = [widthToRes(w)];
   });
   v.sort(betterStream);
@@ -6086,19 +6368,27 @@ async function fetchBody(u, h, extSignal) {
   const cacheKey = u + '|' + stableHeaderKey(effH);
   const hit = bodyCache.get(cacheKey);
   if (hit && Date.now() - hit.t < 120000) return hit;
-  return singleflight(inflightBodies, cacheKey, async () => {
+  if (extSignal && extSignal.aborted) {
+    throw (extSignal.reason instanceof Error ? extSignal.reason : Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  }
+  const sharedPromise = singleflight(inflightBodies, cacheKey, async () => {
     const reHit = bodyCache.get(cacheKey);
     if (reHit && Date.now() - reHit.t < 120000) return reHit;
-    const sig = combineSignals(30000, extSignal);
-    try {
-      const { res: r, finalUrl } = await safeFetch(u, { headers: effH, signal: sig.signal });
-      if (!r.ok) throw Object.assign(new Error('upstream ' + r.status), { status: r.status });
-      const v = { t: Date.now(), buf: await readResponseBuf(r, 16 * 1024 * 1024), ct: r.headers.get('content-type'), finalUrl: finalUrl || u };
-      if (v.buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, v);
-      return v;
-    } finally {
-      sig.cleanup();
-    }
+    const { res: r, finalUrl } = await safeFetch(u, { headers: effH, signal: AbortSignal.timeout(30000) });
+    if (!r.ok) throw Object.assign(new Error('upstream ' + r.status), { status: r.status });
+    const v = { t: Date.now(), buf: await readResponseBuf(r, 16 * 1024 * 1024), ct: r.headers.get('content-type'), finalUrl: finalUrl || u };
+    if (v.buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, v);
+    return v;
+  });
+  if (!extSignal) return sharedPromise;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(extSignal.reason instanceof Error ? extSignal.reason : Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    if (extSignal.aborted) return onAbort();
+    extSignal.addEventListener('abort', onAbort, { once: true });
+    sharedPromise.then(
+      (v) => { extSignal.removeEventListener('abort', onAbort); resolve(v); },
+      (e) => { extSignal.removeEventListener('abort', onAbort); reject(e); }
+    );
   });
 }
 
@@ -6136,7 +6426,7 @@ async function handleProxy(req, res, token) {
       } finally {
         sig.cleanup();
       }
-      if (!up.ok && up.status !== 206) {
+      if (!up.ok && up.status !== 206 && up.status !== 416) {
         markPlayCandidateFailed(spec, 'proxy_http_' + up.status, false);
       }
       const outH = { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes' };
@@ -6226,7 +6516,12 @@ const hubSeqGates = new Map();
 const HUB_SEQ_GRACE_MS = 300;
 function getHubSeqGate(key, slug) {
   const now = Date.now();
-  for (const [k, g] of hubSeqGates) if (now - g.t > 45000) hubSeqGates.delete(k);
+  for (const [k, g] of hubSeqGates) {
+    if (now - g.t > 45000) {
+      if (g.cleanupTimer) { clearTimeout(g.cleanupTimer); g.cleanupTimer = null; }
+      hubSeqGates.delete(k);
+    }
+  }
   let g = hubSeqGates.get(key);
   if (g && ((slug && g.done.has(slug)) || (g.seen.size > 0 && g.seen.size === g.done.size && (now - g.createdAt) >= HUB_SEQ_GRACE_MS))) {
     if (g.cleanupTimer) { clearTimeout(g.cleanupTimer); g.cleanupTimer = null; }
@@ -6290,37 +6585,52 @@ function readJsonBody(req, maxBytes = 65536) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
-    let rejected = false;
+    let settled = false;
+    const done = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      fn(val);
+    };
     req.on("data", (chunk) => {
-      if (rejected) return;
+      if (settled) return;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       total += buf.length;
       if (total > maxBytes) {
-        rejected = true;
         const err = new Error("Payload too large");
         err.status = 413;
-        reject(err);
+        done(reject, err);
+        try { req.resume(); } catch {}
         return;
       }
       chunks.push(buf);
     });
     req.on("end", () => {
-      if (rejected) return;
+      if (settled) return;
       const raw = Buffer.concat(chunks).toString("utf8");
       try {
-        resolve(JSON.parse(raw));
+        done(resolve, JSON.parse(raw));
       } catch {
         const err = new Error("Invalid JSON");
         err.status = 400;
-        reject(err);
+        done(reject, err);
       }
     });
     req.on("error", (e) => {
-      if (rejected) return;
-      rejected = true;
       const err = new Error(e?.message || "Request read error");
       err.status = 400;
-      reject(err);
+      done(reject, err);
+    });
+    req.once("aborted", () => {
+      const err = new Error("Request aborted");
+      err.status = 400;
+      done(reject, err);
+    });
+    req.once("close", () => {
+      if (!req.complete && !settled) {
+        const err = new Error("Request closed prematurely");
+        err.status = 400;
+        done(reject, err);
+      }
     });
   });
 }
@@ -6344,7 +6654,7 @@ function getLocalVersion() {
     const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
     if (pkg && pkg.version) return String(pkg.version).trim().replace(/^v/i, "");
   } catch {}
-  return "1.2.0";
+  return "2.1.30";
 }
 
 function compareSemver(a, b) {
@@ -6957,6 +7267,7 @@ async function handleHttpRequest(req, res) {
   if (adminApiPath === "/api/blacklist/add" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 65536);
+      if (!p || typeof p !== "object") { adminJson(res, 400, { ok: false, error: "Invalid JSON object" }); return; }
       const items = addBlacklistEntry({ mediaKey: p.mediaKey || "*", mediaLabel: p.mediaLabel || p.mediaKey || "*", provider: p.provider || "", url: p.url || "", reason: "manual" });
       enrichedHubCache.clear();
       adminJson(res, 200, { ok: true, items });
@@ -6968,6 +7279,7 @@ async function handleHttpRequest(req, res) {
   if (adminApiPath === "/api/blacklist/remove" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 65536);
+      if (!p || typeof p !== "object") { adminJson(res, 400, { ok: false, error: "Invalid JSON object" }); return; }
       const items = removeBlacklistEntry(p.id);
       enrichedHubCache.clear();
       adminJson(res, 200, { ok: true, items });
@@ -7078,16 +7390,21 @@ async function handleHttpRequest(req, res) {
   }
   if (adminApiPath === "/api/backup/import" && req.method === "POST") {
     try {
-      const body = await readJsonBody(req, 262144);
+      const body = await readJsonBody(req, 16 * 1024 * 1024);
       const bk = (body && body.backup && typeof body.backup === "object") ? body.backup : body;
       if (!bk || bk.format !== "lanettirr-backup-v1") {
         adminJson(res, 400, { ok: false, error: "Geçersiz yedek dosyası (lanettirr-backup-v1 bekleniyor)" });
         return;
       }
+      let restartRequired = false;
       if (bk.savedPrefs && typeof bk.savedPrefs === "object") {
         if (typeof bk.savedPrefs.cfg === "string") saveConfigStr(bk.savedPrefs.cfg);
         if (typeof bk.savedPrefs.autoUpdate === "boolean") saveAutoUpdatePref(bk.savedPrefs.autoUpdate);
-        if (typeof bk.savedPrefs.lanAccess === "boolean" && !ENV_FORCED_HOST) saveLanAccessPref(bk.savedPrefs.lanAccess);
+        if (typeof bk.savedPrefs.lanAccess === "boolean" && !ENV_FORCED_HOST) {
+          const prevLan = loadLanAccessPref();
+          saveLanAccessPref(bk.savedPrefs.lanAccess);
+          if (prevLan !== bk.savedPrefs.lanAccess) restartRequired = true;
+        }
       }
       if (Array.isArray(bk.blacklist)) {
         clearBlacklist();
@@ -7104,7 +7421,9 @@ async function handleHttpRequest(req, res) {
           if (!r || (r.type !== "nuvio" && r.type !== "cs3")) continue;
           const chk = validateCustomRepoUrl(r.url);
           if (!chk.ok) continue;
-          if (!existing.some(x => x.type === r.type && x.url === chk.url) && existing.length < 50) {
+          const already = existing.some(x => x.type === r.type && x.url === chk.url);
+          if (!already) {
+            if (existing.length >= 50) continue;
             existing.push({ id: crypto.randomBytes(6).toString("hex"), type: r.type, name: String(r.name || "").slice(0, 60) || chk.url.slice(0, 40), url: chk.url, addedAt: Date.now() });
           }
           syncCustomRepoToBackend(r.type, chk.url, true);
@@ -7113,12 +7432,25 @@ async function handleHttpRequest(req, res) {
         saveCustomRepos(existing);
       }
       if (Array.isArray(bk.customM3u)) {
+        const existingM3u = liveTv.loadCustomM3uLists();
+        const seenIds = new Set(existingM3u.map(x => x && x.id).filter(Boolean));
+        const seenUrls = new Set(existingM3u.map(x => x && x.url ? String(x.url).trim() : "").filter(Boolean));
         for (const m of bk.customM3u.slice(0, 20)) {
           if (!m || typeof m !== "object") continue;
-          try { await liveTv.addCustomM3uList({ name: m.name, url: m.url, content: m.content }); } catch {}
+          const mUrl = m.url ? String(m.url).trim() : "";
+          if ((m.id && seenIds.has(m.id)) || (mUrl && seenUrls.has(mUrl))) continue;
+          try {
+            await liveTv.addCustomM3uList({ name: m.name, url: m.url, content: m.content });
+            if (m.id) seenIds.add(m.id);
+            if (mUrl) seenUrls.add(mUrl);
+          } catch {}
         }
       }
-      adminJson(res, 200, { ok: true, restoredRepos });
+      enrichedHubCache.clear();
+      streamCache.clear();
+      const nextCfg = parseConfig(loadSavedConfigStr());
+      syncDynamicCs3(nextCfg.langs, nextCfg.disabledRepos, { async: true, force: true }).catch(() => {});
+      adminJson(res, 200, { ok: true, restoredRepos, restartRequired });
     } catch (e) {
       adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Yedek yüklenemedi" });
     }
@@ -7139,24 +7471,36 @@ async function handleHttpRequest(req, res) {
     return;
   }
   if (adminApiPath === "/api/update/auto" && req.method === "POST") {
-    let enabled = true;
     try {
       const p = await readJsonBody(req, 4096);
-      if (p && typeof p === "object" && typeof p.enabled === "boolean") enabled = p.enabled;
-    } catch {}
-    const saved = saveAutoUpdatePref(enabled);
-    if (saved) { setTimeout(() => { runAutoUpdateCheck("enabled").catch(() => {}); }, 300); }
-    adminJson(res, 200, { ok: true, autoUpdate: saved });
+      if (!p || typeof p !== "object" || typeof p.enabled !== "boolean") {
+        adminJson(res, 400, { ok: false, error: "Boolean enabled is required" });
+        return;
+      }
+      const saved = saveAutoUpdatePref(p.enabled);
+      if (saved) { setTimeout(() => { runAutoUpdateCheck("enabled").catch(() => {}); }, 300); }
+      adminJson(res, 200, { ok: true, autoUpdate: saved });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
     return;
   }
   if (adminApiPath === "/api/update/start" && req.method === "POST") {
-    let targetVersion = "";
     try {
-      const p = await readJsonBody(req, 8192);
-      if (p && typeof p === "object" && typeof p.targetVersion === "string") targetVersion = p.targetVersion;
-    } catch {}
-    const r = startSelfUpdate(targetVersion);
-    adminJson(res, r.status || 200, r);
+      let targetVersion = "";
+      const cl = req.headers["content-length"];
+      const hasBody = (cl !== undefined && cl !== "0") || Boolean(req.headers["transfer-encoding"]);
+      if (hasBody) {
+        const p = await readJsonBody(req, 8192);
+        if (p && typeof p === "object" && typeof p.targetVersion === "string") targetVersion = p.targetVersion;
+      } else {
+        req.resume();
+      }
+      const r = startSelfUpdate(targetVersion);
+      adminJson(res, r.status || 200, r);
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
     return;
   }
   if (adminApiPath === "/api/network/status" && req.method === "GET") {
@@ -7297,7 +7641,7 @@ async function handleHttpRequest(req, res) {
     await MUXER.handleMuxRequest(req, res, muxM[1], muxM[2]);
     return;
   }
-  if (url === "/api/mux/status") {
+  if (adminApiPath === "/api/mux/status") {
     const q = new URL(req.url, origin).searchParams;
     const id = (q.get("id") || "").trim();
     adminJson(res, 200, { ok: true, session: id ? MUXER.getMuxSessionStatus(id) : null });
@@ -7580,12 +7924,14 @@ async function handleHttpRequest(req, res) {
     const hubStartMs = Date.now();
     let seqGate = null;
     let slug = nrh[1].toLowerCase();
+    let stType = "movie";
+    let mediaKey = "";
     await ensureProviders({ needEn: langsNeedEnRepos(slug === "mix" ? orderHubLangs(cfg) : slug) });
     try {
       const q = new URL(req.url, origin).searchParams;
       const tmdbId = (q.get("tmdbId") || "").trim();
       const mt = (q.get("mediaType") || "movie").toLowerCase();
-      const stType = (mt === "tv" || mt === "series") ? "series" : "movie";
+      stType = (mt === "tv" || mt === "series") ? "series" : "movie";
       const se = parseInt(q.get("season") || "1", 10) || 1;
       const ep = parseInt(q.get("episode") || "1", 10) || 1;
       if (!tmdbId) { json(res, 200, []); return; }
@@ -7624,7 +7970,7 @@ async function handleHttpRequest(req, res) {
         }
         json(res, 200, payload);
       };
-      const mediaKey = stType + "|" + sid;
+      mediaKey = stType + "|" + sid;
       let picked = [];
       let allVerPool = [];
 
@@ -8104,11 +8450,38 @@ const onListen = async () => {
   console.log(`  ✅  CloudStream  : http://${dispHost}:${PORT}/saved/cs3/repo.json`);
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n');
 };
-createBoundServer(currentBindHost).then((srv) => {
-  activeServer = srv;
-  onListen();
-}).catch((e) => {
-  if (e && e.code === 'EADDRINUSE') console.error(`❌  Port ${PORT} in use`);
-  else console.error('Server error:', e);
-  process.exit(1);
-});
+if (require.main === module && process.env.LANETTIRR_NO_AUTOSTART !== '1') {
+  createBoundServer(currentBindHost).then((srv) => {
+    activeServer = srv;
+    onListen();
+  }).catch((e) => {
+    if (e && e.code === 'EADDRINUSE') console.error(`❌  Port ${PORT} in use`);
+    else console.error('Server error:', e);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  handleHttpRequest,
+  handleRequest: handleHttpRequest,
+  createBoundServer,
+  get server() { return activeServer; },
+  validateCustomRepoUrl,
+  isQualAllowed,
+  qualBucket,
+  safeOrigin,
+  isPrivateOrLoopbackIpv6,
+  isPrivateOrLoopbackIp,
+  isSameOriginAdminRequest,
+  getLocalSelfOrigin,
+  combineAbortSignals,
+  parseId,
+  setHlsAttr,
+  readJsonBody,
+  getLocalVersion,
+  loadProvider,
+  proxyUrl,
+  verifyProxyToken,
+  parseSelfProxyUrl,
+  CRYPTOJS_SHIM,
+};

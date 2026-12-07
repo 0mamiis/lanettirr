@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { canPlayDirect, fixTargetDuration, createMediaCache } from './playback-compat.mjs';
 import { rankStreams } from './smart-rank.mjs';
 import { nativeRepoResponse } from './native-repo-gateway.mjs';
+import { assertSafeHttpUrlSync, assertPublicUrlAsync } from './safe-curl.mjs';
 const TXDIR = process.env.BRIDGE_TXDIR || pathMod.join(pathMod.dirname(fileURLToPath(import.meta.url)), "tx");
 fs.mkdirSync(TXDIR, { recursive: true });
 function resolveFfmpeg() {
@@ -95,10 +96,26 @@ async function txStart(u, copy = false) {
 }
 function dropTxJob(job) {
 	if (!job) return;
-	try { if (job.p && !job.exited) job.p.kill(); } catch {}
 	if (txJobs.get(job.id) === job) txJobs.delete(job.id);
 	if (txBySource.get(job.sourceKey) === job.id) txBySource.delete(job.sourceKey);
-	try { fs.rmSync(job.dir, { recursive: true, force: true }); } catch (e) { log("tx cleanup failed", job.id, e.message); }
+	let cleaned = false;
+	const removeDir = () => {
+		if (cleaned) return;
+		cleaned = true;
+		try {
+			fs.rmSync(job.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		} catch (e) {
+			log("tx cleanup failed", job.id, e.message);
+		}
+	};
+	if (job.p && !job.exited) {
+		const p = job.p;
+		p.once("close", removeDir);
+		p.once("exit", () => setTimeout(removeDir, 150).unref?.());
+		try { p.kill(); } catch { removeDir(); }
+	} else {
+		removeDir();
+	}
 }
 function cleanupTxJobs() {
 	const now = Date.now();
@@ -110,8 +127,9 @@ function cleanupTxJobs() {
 const txCleanupTimer = setInterval(cleanupTxJobs, 60_000);
 txCleanupTimer.unref();
 function shutdownTxJobs() { for (const job of [...txJobs.values()]) dropTxJob(job); }
-process.once("SIGTERM", () => { shutdownTxJobs(); process.exit(0); });
-process.once("SIGINT", () => { shutdownTxJobs(); process.exit(0); });
+function shutdownAll() { shutdownTxJobs(); shutdownPluginChild(); }
+process.once("SIGTERM", () => { shutdownAll(); process.exit(0); });
+process.once("SIGINT", () => { shutdownAll(); process.exit(0); });
 const segName = (job, i) => pathMod.join(job.dir, "s" + String(i).padStart(5, "0") + ".ts");
 function readTxPlaylist(job) {
 	try {
@@ -145,7 +163,6 @@ async function txSegment(job, k) {
 
 import { execFile } from "node:child_process";
 import * as fhd from "./fhd.mjs";
-import * as dm from "./dizimom.mjs";
 import * as dy from "./diziyou.mjs";
 import * as dp from "./dizipal.mjs";
 import { fork } from "node:child_process";
@@ -154,6 +171,16 @@ let child = null, rseq = 0, lastChildActivity = 0, childIdleTimer = null;
 const waiters = new Map();
 function stopChildIdleTimer() {
 	if (childIdleTimer) { clearInterval(childIdleTimer); childIdleTimer = null; }
+}
+function shutdownPluginChild() {
+	stopChildIdleTimer();
+	for (const w of [...waiters.values()]) w.finish();
+	waiters.clear();
+	if (child) {
+		const c = child;
+		child = null;
+		try { c.kill(); } catch {}
+	}
 }
 function ensureChildIdleTimer() {
 	if (childIdleTimer) return;
@@ -188,9 +215,9 @@ function getChild() {
 	lastChildActivity = Date.now();
 	ensureChildIdleTimer();
 	c.on("message", (m) => {
-		lastChildActivity = Date.now();
 		const w = waiters.get(m.rid);
 		if (!w) return;
+		lastChildActivity = Date.now();
 		w.sink.length = 0;
 		w.sink.push(...m.snap);
 		if (m.done) w.finish();
@@ -217,7 +244,10 @@ function pluginStreams(type, id, sink) {
 			waiters.delete(rid);
 			res(val);
 		};
-		const timer = setTimeout(() => finish(), 60000);
+		const timer = setTimeout(() => {
+			try { if (c.connected) c.send({ cancel: true, rid }, () => {}); } catch {}
+			finish();
+		}, 60000);
 		timer.unref?.();
 		waiters.set(rid, { sink, finish });
 		lastChildActivity = Date.now();
@@ -251,7 +281,19 @@ const MANIFEST = {
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const norm = (s) => String(s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
 	.replace(/ı/g, "i").replace(/[^a-z0-9]+/g, " ").trim();
-const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout " + label)), ms))]);
+const IMDB_RE = /^tt\d{5,12}$/;
+function parseSeason(se) {
+	if (se === undefined || se === null || String(se).trim() === "") return 1;
+	const n = Number(se);
+	return Number.isInteger(n) && n >= 0 ? n : 1;
+}
+function withTimeout(p, ms, label) {
+	let timer;
+	return Promise.race([
+		p,
+		new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timeout " + label)), ms); }),
+	]).finally(() => clearTimeout(timer));
+}
 function capMap(m, max) { while (m.size > max) m.delete(m.keys().next().value); }
 const cache = new Map();
 
@@ -262,6 +304,7 @@ async function j(url, opts) {
 }
 
 async function wikidataTr(imdb) {
+	if (!IMDB_RE.test(String(imdb || ""))) return null;
 	const q = 'SELECT ?l WHERE { ?i wdt:P345 "' + imdb + '" . ?i rdfs:label ?l . FILTER(lang(?l)="tr") } LIMIT 1';
 	const d = await j("https://query.wikidata.org/sparql?format=json&query=" + encodeURIComponent(q), {
 		headers: { accept: "application/sparql-results+json", "user-agent": "kraptor-js/1.0 (local)" },
@@ -270,7 +313,8 @@ async function wikidataTr(imdb) {
 }
 
 async function meta(type, imdb) {
-	const d = await j("https://v3-cinemeta.strem.io/meta/" + type + "/" + imdb + ".json");
+	if (!IMDB_RE.test(String(imdb || ""))) return { name: null, year: null, tr: null };
+	const d = await j("https://v3-cinemeta.strem.io/meta/" + encodeURIComponent(type) + "/" + encodeURIComponent(imdb) + ".json");
 	const m = d.meta || {};
 	const year = parseInt(String(m.year || m.releaseInfo || "").slice(0, 4), 10) || null;
 	const tr = await withTimeout(wikidataTr(imdb), 8000, "wikidata").catch(() => null);
@@ -297,67 +341,11 @@ function pick(results, titles, year) {
 
 const PROXY_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const CURL_MAX_BYTES = Math.max(8, Math.min(128, Number(process.env.CURL_MAX_MB || 48) || 48)) * 1024 * 1024;
-function isPriv4(ip) {
-	const p = String(ip || "").split(".").map(Number);
-	if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-	const [a, b, c] = p;
-	if (a === 0 || a === 10 || a === 127) return true;
-	if (a === 100 && b >= 64 && b <= 127) return true;
-	if (a === 169 && b === 254) return true;
-	if (a === 172 && b >= 16 && b <= 31) return true;
-	if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
-	if (a === 192 && b === 168) return true;
-	if (a === 198 && (b === 18 || b === 19)) return true;
-	if (a === 198 && b === 51 && c === 100) return true;
-	if (a === 203 && b === 0 && c === 113) return true;
-	if (a >= 224) return true;
-	return false;
-}
-function isPriv6(rawHost) {
-	const host = String(rawHost || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
-	if (!host) return true;
-	if (host === "::" || host === "::1" || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
-	if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
-	const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-	if (m4) return isPriv4(m4[1]);
-	const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-	if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return isPriv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join(".")); }
-	return false;
-}
-function isPrivIp(ip) {
-	const v = netCP.isIP(ip);
-	if (v === 4) return isPriv4(ip);
-	if (v === 6) return isPriv6(ip);
-	return true;
-}
 function isSafeProxyTarget(raw) {
-	let u; try { u = new URL(String(raw || "")); } catch { return false; }
-	if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-	const host = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
-	if (!host || host === "localhost" || host.endsWith(".localhost") || host === "metadata.google.internal" || host === "metadata") return false;
-	const ver = netCP.isIP(host);
-	if (ver === 4) return !isPriv4(host);
-	if (ver === 6) return !isPriv6(host);
-	return true;
+	try { assertSafeHttpUrlSync(raw); return true; } catch { return false; }
 }
-const proxyDnsCache = new Map();
 async function isSafeProxyTargetAsync(raw) {
-	if (!isSafeProxyTarget(raw)) return false;
-	let u; try { u = new URL(String(raw || "")); } catch { return false; }
-	const host = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
-	if (netCP.isIP(host)) return !isPrivIp(host);
-	const now = Date.now();
-	const hit = proxyDnsCache.get(host);
-	if (hit && now - hit.t < 60000) return hit.ok;
-	try {
-		const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
-		const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIp(a.address));
-		proxyDnsCache.set(host, { ok, t: now });
-		while (proxyDnsCache.size > 512) proxyDnsCache.delete(proxyDnsCache.keys().next().value);
-		return ok;
-	} catch {
-		return false;
-	}
+	try { await assertPublicUrlAsync(raw); return true; } catch { return false; }
 }
 function curlBufOnce(url, referer, origin) {
 	const cleanRef = String(referer || "").replace(/[\r\n\0]+/g, "").trim();
@@ -399,14 +387,14 @@ function sendBody(req, res, body, contentType, status, baseHeaders) {
 	const headers = { ...baseHeaders, "content-type": contentType, "accept-ranges": "bytes" };
 	const range = req.headers.range;
 	const total = body.length;
-	if (range) {
+	if (range && status === 200) {
 		const match = /bytes=(\d*)-(\d*)/.exec(range);
-		if (match) {
+		if (match && (match[1] !== "" || match[2] !== "")) {
 			let start;
 			let end;
 			if (match[1] === "") { start = Math.max(0, total - Number(match[2] || 0)); end = total - 1; }
 			else { start = Number(match[1]); end = match[2] === "" ? total - 1 : Math.min(Number(match[2]), total - 1); }
-			if (start >= total) {
+			if (total === 0 || Number.isNaN(start) || Number.isNaN(end) || start >= total || start > end) {
 				res.writeHead(416, { ...headers, "content-range": "bytes */" + total });
 				return res.end();
 			}
@@ -421,7 +409,8 @@ function sendBody(req, res, body, contentType, status, baseHeaders) {
 function muxFix(text) {
 	if (!/#EXT-X-STREAM-INF/.test(text) || !/#EXT-X-MEDIA:TYPE=AUDIO/.test(text)) return text;
 	const vs = text.split("\n").filter((l) => l && !l.startsWith("#"));
-	if (!vs.length || !vs.every((l) => /-v\d+-a\d+\.m3u8/i.test(decodeURIComponent(l)))) return text;
+	const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+	if (!vs.length || !vs.every((l) => /-v\d+-a\d+\.m3u8/i.test(safeDecode(l)))) return text;
 	return text.split("\n").filter((l) => !/^#EXT-X-MEDIA:TYPE=AUDIO/.test(l) && !/^#EXT-X-I-FRAME-STREAM-INF/.test(l)).map((l) => l.replace(/,AUDIO="[^"]*"/, "")).join("\n");
 }
 function rewritePlaylist(text, base, r, o) {
@@ -432,9 +421,13 @@ function rewritePlaylist(text, base, r, o) {
 		if (t.startsWith("#")) {
 			nextIsPlaylist = /^#EXT-X-STREAM-INF/.test(t);
 			const ext = /^#EXT-X-KEY|^#EXT-X-SESSION-KEY/.test(t) ? "/k.key" : /^#EXT-X-MAP/.test(t) ? "/i.mp4" : "/p.m3u8";
-			return line.replace(/URI="([^"]+)"/g, (mm, u) => 'URI="' + pxUrl(new URL(u, base).toString(), r, o, ext) + '"');
+			return line.replace(/URI="([^"]+)"/g, (mm, u) => {
+				try { return 'URI="' + pxUrl(new URL(u, base).toString(), r, o, ext) + '"'; }
+				catch { return mm; }
+			});
 		}
-		const abs = new URL(t, base).toString();
+		let abs;
+		try { abs = new URL(t, base).toString(); } catch { nextIsPlaylist = false; return line; }
 		const ext = nextIsPlaylist || /\.m3u8(\?|$)/i.test(abs) ? "/p.m3u8" : "/s.ts";
 		nextIsPlaylist = false;
 		return pxUrl(abs, r, o, ext);
@@ -489,16 +482,17 @@ async function seriesStreams(m, id, titles, sink = []) {
 	return out;
 }
 
-async function baseStreams(type, id) {
-	const hit = cache.get("b"+id);
+async function baseStreams(type, id, metaPromise) {
+	const cacheKey = "b:" + type + ":" + id;
+	const hit = cache.get(cacheKey);
 	if (hit && Date.now() - hit.t < CACHE_MS) return hit.v;
-	const m = await meta(type, id.split(":")[0]);
+	const m = await (metaPromise || meta(type, id.split(":")[0]));
 	if (!m.name) return [];
 	log("stream", id, "->", m.name, m.year || "", "tr:", m.tr || "-");
 	const titles = [...new Set([m.tr, m.name].filter(Boolean))];
 	if (type === "series") {
 		const sink = [];
-		const job = withTimeout(seriesStreams(m, id, titles, sink), 90000, "series").catch((e) => { log("series error", e.message); return sink; }).then((r) => { if (r.length) { cache.set("b"+id, { t: Date.now(), v: r }); capMap(cache, CACHE_MAX); } log("streams (final):", r.length); return r; });
+		const job = withTimeout(seriesStreams(m, id, titles, sink), 90000, "series").catch((e) => { log("series error", e.message); return sink; }).then((r) => { if (r.length) { cache.set(cacheKey, { t: Date.now(), v: r }); capMap(cache, CACHE_MAX); } log("streams (final):", r.length); return r; });
 		const ss = await Promise.race([job, new Promise((res) => setTimeout(() => res(null), 12000))]);
 		if (ss) return ss;
 		const rank = (n) => (/DiziYou/.test(n) ? 0 : /DiziPal/.test(n) ? 1 : 2);
@@ -521,7 +515,7 @@ async function baseStreams(type, id) {
 		subtitles: (s.subs || []).map((x, i) => ({ id: "fhd" + i, url: x.url, lang: x.lang })),
 	}));
 	log("streams:", streams.length);
-	if (streams.length) { cache.set("b"+id, { t: Date.now(), v: streams }); capMap(cache, CACHE_MAX); }
+	if (streams.length) { cache.set(cacheKey, { t: Date.now(), v: streams }); capMap(cache, CACHE_MAX); }
 	return streams;
 }
 
@@ -534,27 +528,28 @@ function merge(base, plug) {
 import * as jet from "./prov_jetfilmizle.mjs";
 import * as cm from "./prov_cizgimax.mjs";
 import * as bb from "./bigbull.mjs";
-import netCP from "node:net";
 const NEXT_SEG = new Map();   // parca sorgusu -> sonraki 3 parca (on-indirme icin)
 function rememberSegs(pl) { const q = []; for (const l of pl.split(/\r?\n/)) { const i = l.indexOf("/px/s.ts?"); if (i >= 0 && !l.startsWith("#")) q.push(l.slice(i + 9).trim()); } for (let k = 0; k < q.length; k++) NEXT_SEG.set(q[k], q.slice(k + 1, k + 4)); while (NEXT_SEG.size > NEXT_SEG_MAX) NEXT_SEG.delete(NEXT_SEG.keys().next().value); }
 const EGRESS_PORT = Number(process.env.EGRESS_PORT || 7301);
 const CLIENT_PX = Object.fromEntries(["127.0.0.1", ...String(process.env.CLIENT_PX_IPS || "").split(",").map((s) => s.trim()).filter(Boolean)].map((ip) => [ip, 1]));
 const cpState = new Map();
-function clientUp(ip) { const x = cpState.get(ip); if (x && Date.now() - x.t < 20000) return Promise.resolve(x.ok); return new Promise((ok) => { const so = netCP.connect(EGRESS_PORT, ip); const done = (v) => { so.destroy(); cpState.set(ip, { ok: v, t: Date.now() }); capMap(cpState, 64); ok(v); }; so.setTimeout(800, () => done(false)); so.once("connect", () => done(true)); so.once("error", () => done(false)); }); }
+function clientUp(ip) { const x = cpState.get(ip); if (x && Date.now() - x.t < 20000) return Promise.resolve(x.ok); return new Promise((ok) => { const so = net.connect(EGRESS_PORT, ip); const done = (v) => { so.destroy(); cpState.set(ip, { ok: v, t: Date.now() }); capMap(cpState, 64); ok(v); }; so.setTimeout(800, () => done(false)); so.once("connect", () => done(true)); so.once("error", () => done(false)); }); }
 
 const inflight = new Map();
 async function streamsFor(type, id) {
-	const hit = mcache.get(id);
+	const key = type + ":" + id;
+	const hit = mcache.get(key);
 	if (hit && Date.now() - hit.t < CACHE_MS) return hit.v;
-	let st = inflight.get(id);
+	let st = inflight.get(key);
 	if (!st) {
 		st = { psink: [], base: [], extra: [], bsink: [] };
-		inflight.set(id, st);
-		const bbj = (async () => { const m = await meta(type, id.split(':')[0]); const titles = [...new Set([m.tr, m.name].filter(Boolean))]; const [, se, ep] = id.split(':'); await bb.get({ type, titles, year: m.year, season: +se || 1, episode: +ep || 1, out: st.bsink, pxUrl, log }); })().catch((e) => log('bigbull error', e.message));
-		const bj = baseStreams(type, id).then((r) => { st.base = r; }).catch(() => {});
+		inflight.set(key, st);
+		const metaPromise = meta(type, id.split(":")[0]).catch(() => ({ name: null, year: null, tr: null }));
+		const bbj = (async () => { const m = await metaPromise; const titles = [...new Set([m.tr, m.name].filter(Boolean))]; const [, se, ep] = id.split(":"); await bb.get({ type, titles, year: m.year, season: parseSeason(se), episode: +ep || 1, out: st.bsink, pxUrl, log }); })().catch((e) => log("bigbull error", e.message));
+		const bj = baseStreams(type, id, metaPromise).then((r) => { st.base = r; }).catch(() => {});
 		const pj = pluginStreams(type, id, st.psink, log).catch((e) => log("plugins", e.message));
-		const ej = (async () => { const m = await meta(type, id.split(':')[0]); const titles = [...new Set([m.tr, m.name].filter(Boolean))]; if (type === 'movie') { const rs = await withTimeout(jet.get({ type: 'movie', titles, year: m.year, season: 0, episode: 0 }), 40000, 'jet'); for (const x of rs) st.extra.push({ name: 'Feroxx · JetFilmizle', title: m.name + '\n' + (x.label || 'JetFilmizle'), url: (x.referer ? pxUrl(x.url, x.referer, x.origin) : x.url) + (/\.m3u8/i.test(x.url) ? '' : '#.m3u8'), subtitles: (x.subs || []).map((s, i) => ({ id: 'jt' + i, url: s.url, lang: s.lang })) }); } else { const [, se, ep] = id.split(':'); const rs = await withTimeout(cm.get({ type: 'series', titles, season: +se, episode: +ep, strict: true }), 40000, 'cm'); for (const x of rs) st.extra.push({ name: 'Feroxx · ÇizgiMax Dublaj', title: m.name + ' S' + se + 'E' + ep + '\nTürkçe dublaj (' + (x.label || 'ÇizgiMax') + ')', url: pxUrl(x.url, x.referer, x.origin) + (/\.m3u8/i.test(x.url) ? '' : '#.m3u8') }); } })().catch((e) => log('jet/cm error', e.message));
-		st.all = Promise.all([bj, pj, ej, bbj]).then(async () => { const v = await rankStreams(merge([...st.base, ...st.extra, ...st.bsink], st.psink)); if (v.length) { mcache.set(id, { t: Date.now(), v }); capMap(mcache, MCACHE_MAX); } log("merged final:", v.length); }).finally(() => inflight.delete(id));
+		const ej = (async () => { const m = await metaPromise; const titles = [...new Set([m.tr, m.name].filter(Boolean))]; if (type === "movie") { const rs = await withTimeout(jet.get({ type: "movie", titles, year: m.year, season: 0, episode: 0 }), 40000, "jet"); for (const x of rs) st.extra.push({ name: "Feroxx · JetFilmizle", title: m.name + "\n" + (x.label || "JetFilmizle"), url: (x.referer ? pxUrl(x.url, x.referer, x.origin) : x.url) + (/\.m3u8/i.test(x.url) ? "" : "#.m3u8"), subtitles: (x.subs || []).map((s, i) => ({ id: "jt" + i, url: s.url, lang: s.lang })) }); } else { const [, se, ep] = id.split(":"); const rs = await withTimeout(cm.get({ type: "series", titles, season: +se, episode: +ep, strict: true }), 40000, "cm"); for (const x of rs) st.extra.push({ name: "Feroxx · ÇizgiMax Dublaj", title: m.name + " S" + se + "E" + ep + "\nTürkçe dublaj (" + (x.label || "ÇizgiMax") + ")", url: pxUrl(x.url, x.referer, x.origin) + (/\.m3u8/i.test(x.url) ? "" : "#.m3u8") }); } })().catch((e) => log("jet/cm error", e.message));
+		st.all = Promise.all([bj, pj, ej, bbj]).then(async () => { const v = await rankStreams(merge([...st.base, ...st.extra, ...st.bsink], st.psink)); if (v.length) { mcache.set(key, { t: Date.now(), v }); capMap(mcache, MCACHE_MAX); } log("merged final:", v.length); }).finally(() => inflight.delete(key));
 	}
 	const t0 = Date.now();
 	await Promise.race([st.all, new Promise((r) => { const iv = setInterval(() => { const n = merge([...st.base, ...st.extra, ...st.bsink], st.psink).length; const el = Date.now() - t0; if ((n >= 4 && el >= 4000) || el >= 9000) { clearInterval(iv); r(); } }, 300); st.all.finally(() => { clearInterval(iv); r(); }); })]);
@@ -565,8 +560,8 @@ async function streamsFor(type, id) {
 const server = http.createServer(async (req, res) => {
 	const h = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "content-type": "application/json; charset=utf-8" };
 	if (req.method === "OPTIONS") { res.writeHead(204, h); return res.end(); }
+	let path = "";
 	try {
-		let path;
 		try { path = decodeURIComponent(new URL(req.url, "http://x").pathname); } catch { res.writeHead(400, h); return res.end(JSON.stringify({ error: "bad url" })); }
 		log("REQ", req.method, path.startsWith("/px") ? "/px " + (new URL(req.url, "http://x").searchParams.get("u") || "").slice(0, 70) : path, (req.headers["user-agent"] || "").slice(0, 50), req.headers.range || "");
 		if (await nativeRepoResponse(path, req, res)) return;
@@ -593,7 +588,8 @@ const server = http.createServer(async (req, res) => {
 				log('direct compatible VOD; transcoding bypassed');
 				res.writeHead(302, {location:parsedInput.href, 'access-control-allow-origin':'*', 'cache-control':'no-store'}); return res.end();
 			}
-			const job = await txStart(u, false);
+			const txInput = localProxy ? parsedInput.href : ("http://127.0.0.1:" + PORT + "/px?u=" + encodeURIComponent(parsedInput.href));
+			const job = await txStart(txInput, false);
 			job.lastAccess = Date.now();
 			for (let i = 0; i < 80; i++) {
 				const pl = readTxPlaylist(job) || "";
@@ -626,7 +622,7 @@ const server = http.createServer(async (req, res) => {
 			if (!pxTarget || !/^https?:\/\//.test(pxTarget)) { res.writeHead(400, h); return res.end("{}"); }
 			if (!(await isSafeProxyTargetAsync(pxTarget))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
 			const ip = String(req.socket.remoteAddress || "").trim().replace(/^::ffff:/, "").replace(/^::1$/, "127.0.0.1");
-			if (net.isIP(ip) && CLIENT_PX[ip] && await clientUp(ip)) { const qs = req.url.slice(req.url.indexOf("?") + 1); const nx = NEXT_SEG.get(qs); res.writeHead(302, { location: "http://" + ip + ":" + EGRESS_PORT + "/px/s.ts?" + qs + (nx && nx.length ? "&nx=" + encodeURIComponent(JSON.stringify(nx)) : ""), "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end(); }
+			if (net.isIP(ip) && CLIENT_PX[ip] && await clientUp(ip)) { const qs = req.url.slice(req.url.indexOf("?") + 1); const nx = NEXT_SEG.get(qs); const hostPort = net.isIP(ip) === 6 ? "[" + ip + "]:" + EGRESS_PORT : ip + ":" + EGRESS_PORT; res.writeHead(302, { location: "http://" + hostPort + "/px/s.ts?" + qs + (nx && nx.length ? "&nx=" + encodeURIComponent(JSON.stringify(nx)) : ""), "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end(); }
 		}
 		if (path === "/px" || path.startsWith("/px/")) {
 			if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") { res.writeHead(403, { "content-type": "application/json; charset=utf-8" }); return res.end(JSON.stringify({ error: "cross-site request blocked" })); }
@@ -652,11 +648,27 @@ const server = http.createServer(async (req, res) => {
 				if (/#EXT-X-STREAM-INF/.test(pl)) { // drop absurdly heavy (remux-size) variants so playback does not stall
 					const ls = pl.split(/\r?\n/), keep = []; let cnt = 0;
 					for (let i = 0; i < ls.length; i++) if (ls[i].startsWith("#EXT-X-STREAM-INF")) cnt++;
+					let skipNextUri = false;
 					for (let i = 0; i < ls.length; i++) {
-						const bw = +((ls[i].match(/[:,]BANDWIDTH=(\d+)/) || [])[1] || 0);
-						if (ls[i].startsWith("#EXT-X-STREAM-INF") && bw > 12000000 && cnt > 1) { cnt--; i++; continue; }
-						if (ls[i].startsWith("#EXT-X-I-FRAME-STREAM-INF")) continue;
-						keep.push(ls[i]);
+						const line = ls[i];
+						const trimmed = line.trim();
+						if (skipNextUri) {
+							if (!trimmed || trimmed.startsWith("#")) {
+								if (trimmed.startsWith("#EXT-X-STREAM-INF")) {
+									skipNextUri = false;
+								} else {
+									if (!trimmed.startsWith("#EXT-X-I-FRAME-STREAM-INF")) keep.push(line);
+									continue;
+								}
+							} else {
+								skipNextUri = false;
+								continue;
+							}
+						}
+						const bw = +((line.match(/[:,]BANDWIDTH=(\d+)/) || [])[1] || 0);
+						if (line.startsWith("#EXT-X-STREAM-INF") && bw > 12000000 && cnt > 1) { cnt--; skipNextUri = true; continue; }
+						if (line.startsWith("#EXT-X-I-FRAME-STREAM-INF")) continue;
+						keep.push(line);
 					}
 					pl = keep.join("\n");
 				}
@@ -669,7 +681,7 @@ const server = http.createServer(async (req, res) => {
 		if (tvm) {
 			// Live TV channels from the Anthology Canlı TV addon use type "tv"; Nuvio Web asks for "movie", so bridge them.
 			const u = "https://falsisdev.github.io/anthology/stremio/" + tvm[1] + "/tv/" + encodeURIComponent(tvm[2]) + ".json";
-			const j = await fetch(u).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+			const j = await fetch(u, { signal: AbortSignal.timeout(15000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
 			if (tvm[1] === "meta" && j?.meta) j.meta.type = "movie";
 			res.writeHead(200, h); return res.end(JSON.stringify(j || (tvm[1] === "meta" ? {} : { streams: [] })));
 		}
@@ -680,13 +692,16 @@ const server = http.createServer(async (req, res) => {
 		const bbm = path.match(/^\/bigbull\/stream\/(movie|series)\/(.+)\.json$/);
 		if (bbm) {
 			const [bt, bid] = [bbm[1], bbm[2]];
+			const bbImdb = bid.split(":")[0];
+			if (!IMDB_RE.test(bbImdb)) { res.writeHead(200, h); return res.end(JSON.stringify({ streams: [] })); }
 			const bbRaw = (globalThis.__bbRaw ??= new Map());
-			let e = bbRaw.get(bid);
+			const bbKey = bt + ":" + bid;
+			let e = bbRaw.get(bbKey);
 			if (!e || Date.now() - e.t > 600000) {
 				e = { t: Date.now(), out: [], done: null };
-				bbRaw.set(bid, e);
+				bbRaw.set(bbKey, e);
 				capMap(bbRaw, BB_RAW_MAX);
-				e.done = (async () => { const m = await meta(bt, bid.split(":")[0]); const titles = [...new Set([m.tr, m.name].filter(Boolean))]; const [, se, ep] = bid.split(":"); await bb.get({ type: bt, titles, year: m.year, season: +se || 1, episode: +ep || 1, out: e.out, pxUrl, log }); })().catch((er) => log("bigbull raw error", er.message));
+				e.done = (async () => { const m = await meta(bt, bbImdb); const titles = [...new Set([m.tr, m.name].filter(Boolean))]; const [, se, ep] = bid.split(":"); await bb.get({ type: bt, titles, year: m.year, season: parseSeason(se), episode: +ep || 1, out: e.out, pxUrl, log }); })().catch((er) => log("bigbull raw error", er.message));
 			}
 			await Promise.race([e.done, new Promise((r) => setTimeout(r, 50000))]);
 			const list = e.out.map((s) => ({ name: s.name, title: s.title, url: s.url, subtitles: s.subtitles })).sort((a, b) => a.name.localeCompare(b.name, "tr"));
@@ -694,13 +709,23 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (path === "/manifest.json") { res.writeHead(200, h); return res.end(JSON.stringify(MANIFEST)); }
 		const m = path.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
-		if (m) { const wantBB = new URL(req.url, "http://x").searchParams.get("bb") === "1"; const s = (await streamsFor(m[1], m[2])).filter((x) => wantBB || !x._bb).map(({ _bb, ...r }) => r); res.writeHead(200, h); return res.end(JSON.stringify({ streams: s })); }
+		if (m) {
+			if (!IMDB_RE.test(m[2].split(":")[0])) { res.writeHead(200, h); return res.end(JSON.stringify({ streams: [] })); }
+			const wantBB = new URL(req.url, "http://x").searchParams.get("bb") === "1";
+			const s = (await streamsFor(m[1], m[2])).filter((x) => wantBB || !x._bb).map(({ _bb, ...r }) => r);
+			res.writeHead(200, h); return res.end(JSON.stringify({ streams: s }));
+		}
 		res.writeHead(m ? 200 : 404, h); res.end(JSON.stringify(m ? { streams: [] } : { error: "not found" }));
 	} catch (err) {
-		log("error", err.message);
+		log("error", err?.message || String(err));
+		if (res.headersSent || res.writableEnded) { try { res.end(); } catch {} return; }
 		if (path === "/tx/start") { res.writeHead(err.code === "busy" ? 429 : 502, h); return res.end(JSON.stringify({ error: err.message })); }
 		if (path === "/px" || path.startsWith("/px/")) { res.writeHead(err?.status === 403 ? 403 : 502, h); return res.end(JSON.stringify({ error: err?.status === 403 ? "forbidden target" : "upstream proxy request failed", detail: err.message })); }
 		res.writeHead(200, h); res.end(JSON.stringify({ streams: [] }));
 	}
 });
-server.listen(PORT, process.env.BRIDGE_HOST || "127.0.0.1", () => log("Kraptor addon on http://127.0.0.1:" + PORT + "/manifest.json"));
+const isMain = process.argv[1] && pathMod.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain && process.env.LANETTIRR_NO_AUTOSTART !== "1") {
+	server.listen(PORT, process.env.BRIDGE_HOST || "127.0.0.1", () => log("Kraptor addon on http://127.0.0.1:" + PORT + "/manifest.json"));
+}
+export { server, sendBody, muxFix, rewritePlaylist, isSafeProxyTarget, isSafeProxyTargetAsync, withTimeout, parseSeason };

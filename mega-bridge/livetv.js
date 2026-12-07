@@ -7,6 +7,7 @@ const crypto = require("crypto");
 
 const SOURCES_PATH = path.join(__dirname, "livetv-sources.json");
 const PLAYLIST_TTL_MS = 30 * 60 * 1000;
+const EMPTY_PLAYLIST_TTL_MS = 30 * 1000;
 const MAX_PLAYLIST_BYTES = 4 * 1024 * 1024;
 const MAX_CHANNELS_PER_LANG = 300;
 const MAX_CUSTOM_M3U_LISTS = 20;
@@ -21,17 +22,72 @@ const GENRES = [
 
 const BLOCKED_CHANNEL_RE = /\b(xxx|porn|adult|erotic|hentai|sex|18\+|nsfw|onlyfans|playboy|brazzers|vavoo\.to|bein\s*sports?\s*\d|exxen\s*spor|s\s*sport\s*plus|tivibu\s*spor\s*\d)\b/i;
 
+function expandIpv6Groups(raw) {
+  let s = String(raw || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
+  if (!s) return null;
+  const lastColon = s.lastIndexOf(":");
+  if (lastColon >= 0 && s.slice(lastColon + 1).includes(".")) {
+    const v4 = s.slice(lastColon + 1);
+    if (!net.isIPv4(v4)) return null;
+    const p = v4.split(".").map(Number);
+    const hi = ((p[0] << 8) | p[1]).toString(16);
+    const lo = ((p[2] << 8) | p[3]).toString(16);
+    s = s.slice(0, lastColon + 1) + hi + ":" + lo;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const parts = left.concat(Array(missing).fill("0"), right);
+  if (parts.length !== 8) return null;
+  const groups = [];
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    groups.push(parseInt(part, 16));
+  }
+  return groups;
+}
+
+function ipv4FromGroups(hi, lo) {
+  return [(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join(".");
+}
+
 function isPrivateIp(ip) {
   if (!ip) return true;
   if (net.isIPv4(ip)) {
     const [a, b, c] = ip.split(".").map(Number);
     return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
   }
-  const s = String(ip).replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
-  if (!s || s === "::" || s === "::1") return true;
-  if (/^(fe[89ab]|fc|fd|ff)/i.test(s)) return true;
-  const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(s);
-  return m4 ? isPrivateIp(m4[1]) : false;
+  const g = expandIpv6Groups(ip);
+  if (!g) return true;
+  const allZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
+  if (allZeroPrefix && g[4] === 0 && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
+  if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff00) === 0xff00) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), SIIT (::ffff:0:0:0/96)
+  if (allZeroPrefix && ((g[4] === 0 && (g[5] === 0xffff || g[5] === 0)) || (g[4] === 0xffff && g[5] === 0))) {
+    return isPrivateIp(ipv4FromGroups(g[6], g[7]));
+  }
+  // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+  if (g[0] === 0x0064 && g[1] === 0xff9b) {
+    if (g[2] === 0x0001) return true;
+    if (g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      return isPrivateIp(ipv4FromGroups(g[6], g[7]));
+    }
+  }
+  // 6to4 (2002::/16)
+  if (g[0] === 0x2002) {
+    return isPrivateIp(ipv4FromGroups(g[1], g[2]));
+  }
+  // Teredo (2001:0000::/32) - client IPv4 is XORed with 0xffffffff in g[6..7]
+  if (g[0] === 0x2001 && g[1] === 0x0000) {
+    const clientV4 = ipv4FromGroups(g[6] ^ 0xffff, g[7] ^ 0xffff);
+    const serverV4 = ipv4FromGroups(g[2], g[3]);
+    return isPrivateIp(clientV4) || isPrivateIp(serverV4);
+  }
+  return false;
 }
 
 async function isPublicHttpUrl(rawUrl) {
@@ -102,9 +158,16 @@ function parseM3u(text) {
     const line = raw.trim();
     if (!line) continue;
     if (line.startsWith("#EXTINF:")) {
+      let comma = -1;
+      let inQuotes = false;
+      for (let i = "#EXTINF:".length; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') inQuotes = !inQuotes;
+        else if (ch === "," && !inQuotes) { comma = i; break; }
+      }
+      const attrPart = comma >= 0 ? line.slice("#EXTINF:".length, comma) : line.slice("#EXTINF:".length);
       const attrs = {};
-      for (const m of line.matchAll(/([a-zA-Z0-9_-]+)="([^"]*)"/g)) attrs[m[1].toLowerCase()] = m[2];
-      const comma = line.lastIndexOf(",");
+      for (const m of attrPart.matchAll(/([a-zA-Z0-9_-]+)="([^"]*)"/g)) attrs[m[1].toLowerCase()] = m[2];
       const title = comma >= 0 ? line.slice(comma + 1).trim() : "";
       cur = { tvgId: attrs["tvg-id"] || "", logo: attrs["tvg-logo"] || "", group: attrs["group-title"] || "", title, headers: {} };
     } else if (line.startsWith("#EXTVLCOPT:") && cur) {
@@ -139,6 +202,7 @@ function createLiveTvManager(opts = {}) {
   const langCache = new Map();
   const langInflight = new Map();
   const customM3uCache = new Map();
+  const customM3uInflight = new Map();
 
   function loadCustomM3uLists() {
     try {
@@ -151,7 +215,8 @@ function createLiveTvManager(opts = {}) {
 
   function saveCustomM3uLists(list) {
     const clean = Array.isArray(list) ? list.slice(0, MAX_CUSTOM_M3U_LISTS) : [];
-    const tmp = customM3uPath + ".tmp";
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmp = path.join(dataDir, "custom-m3u.json." + process.pid + "." + crypto.randomBytes(4).toString("hex") + ".tmp");
     fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), "utf8");
     fs.renameSync(tmp, customM3uPath);
     customM3uCache.clear();
@@ -203,42 +268,47 @@ function createLiveTvManager(opts = {}) {
     const list = loadCustomM3uLists().find(x => x.id.toLowerCase() === cleanId);
     if (!list) return [];
     const hit = customM3uCache.get(cleanId);
-    if (hit && Date.now() - hit.t < PLAYLIST_TTL_MS) return hit.channels;
-    let raw = list.content || "";
-    if (!raw && list.url) {
-      raw = await fetchPlaylistSafe(list.url, 12000).catch(() => "");
-    }
-    const parsed = parseM3u(raw);
-    const bySlug = new Map();
-    const channels = [];
-    for (const item of parsed) {
-      if (channels.length >= MAX_CUSTOM_M3U_CHANNELS) break;
-      if (!item || !item.url || (!item.url.startsWith("http://") && !item.url.startsWith("https://"))) continue;
-      const disp = cleanDisplayName(item.title) || "Kanal";
-      const baseSlug = (normChannelKey(disp) || ("ch" + (channels.length + 1))).slice(0, 48);
-      let slug = baseSlug;
-      let n = 2;
-      while (bySlug.has(slug)) { slug = baseSlug + "_" + n++; }
-      const ch = {
-        id: "ltv:m3u_" + list.id + ":" + slug,
-        slug,
-        lang: "m3u_" + list.id,
-        name: disp,
-        category: normalizeCategory(item.group, disp),
-        logo: item.logo && (item.logo.startsWith("http://") || item.logo.startsWith("https://")) ? item.logo : "",
-        streams: [{
-          url: item.url,
-          label: list.name,
-          res: parseRes(item.title) || 0,
-          curated: false,
-          headers: item.headers || {},
-        }],
-      };
-      bySlug.set(slug, ch);
-      channels.push(ch);
-    }
-    customM3uCache.set(cleanId, { t: Date.now(), channels });
-    return channels;
+    if (hit && Date.now() - hit.t < (hit.ttl || PLAYLIST_TTL_MS)) return hit.channels;
+    if (customM3uInflight.has(cleanId)) return customM3uInflight.get(cleanId);
+    const prom = (async () => {
+      let raw = list.content || "";
+      if (!raw && list.url) {
+        raw = await fetchPlaylistSafe(list.url, 12000).catch(() => "");
+      }
+      const parsed = parseM3u(raw);
+      const bySlug = new Map();
+      const channels = [];
+      for (const item of parsed) {
+        if (channels.length >= MAX_CUSTOM_M3U_CHANNELS) break;
+        if (!item || !item.url || (!item.url.startsWith("http://") && !item.url.startsWith("https://"))) continue;
+        const disp = cleanDisplayName(item.title) || "Kanal";
+        const baseSlug = (normChannelKey(disp) || ("ch" + (channels.length + 1))).slice(0, 48);
+        let slug = baseSlug;
+        let n = 2;
+        while (bySlug.has(slug)) { slug = baseSlug + "_" + n++; }
+        const ch = {
+          id: "ltv:m3u_" + list.id + ":" + slug,
+          slug,
+          lang: "m3u_" + list.id,
+          name: disp,
+          category: normalizeCategory(item.group, disp),
+          logo: item.logo && (item.logo.startsWith("http://") || item.logo.startsWith("https://")) ? item.logo : "",
+          streams: [{
+            url: item.url,
+            label: list.name,
+            res: parseRes(item.title) || 0,
+            curated: false,
+            headers: item.headers || {},
+          }],
+        };
+        bySlug.set(slug, ch);
+        channels.push(ch);
+      }
+      customM3uCache.set(cleanId, { t: Date.now(), ttl: channels.length ? PLAYLIST_TTL_MS : EMPTY_PLAYLIST_TTL_MS, channels });
+      return channels;
+    })().finally(() => customM3uInflight.delete(cleanId));
+    customM3uInflight.set(cleanId, prom);
+    return prom;
   }
 
   function loadSources() {
@@ -262,14 +332,53 @@ function createLiveTvManager(opts = {}) {
   }
 
   async function fetchPlaylistSafe(url, timeoutMs = 9000) {
-    if (!(await checkPublic(url))) return "";
-    const r = await fetch(url, {
-      headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!r.ok) return "";
-    const txt = await r.text();
-    return txt.length > MAX_PLAYLIST_BYTES ? txt.slice(0, MAX_PLAYLIST_BYTES) : txt;
+    let cur = String(url || "").trim();
+    for (let hop = 0; hop <= 5; hop++) {
+      if (!(await checkPublic(cur))) return "";
+      const r = await fetch(cur, {
+        headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get("location");
+        try { await r.body?.cancel(); } catch {}
+        if (!loc || hop === 5) return "";
+        try { cur = new URL(loc, cur).href; } catch { return ""; }
+        continue;
+      }
+      if (!r.ok) {
+        try { await r.body?.cancel(); } catch {}
+        return "";
+      }
+      if (r.body && typeof r.body.getReader === "function") {
+        const reader = r.body.getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || !value.byteLength) continue;
+            const remaining = MAX_PLAYLIST_BYTES - total;
+            if (value.byteLength >= remaining) {
+              chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining));
+              total += remaining;
+              try { await reader.cancel(); } catch {}
+              break;
+            }
+            chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+            total += value.byteLength;
+          }
+        } finally {
+          try { reader.releaseLock(); } catch {}
+        }
+        return Buffer.concat(chunks, total).toString("utf8");
+      }
+      const txt = await r.text();
+      return txt.length > MAX_PLAYLIST_BYTES ? txt.slice(0, MAX_PLAYLIST_BYTES) : txt;
+    }
+    return "";
   }
 
   function hasLangSupport(code) {
@@ -326,8 +435,9 @@ function createLiveTvManager(opts = {}) {
     if (!c) return [];
     if (c.startsWith("m3u_")) return getChannelsForCustomM3u(c.slice(4));
     loadSources();
+    if (!hasLangSupport(c)) return [];
     const hit = langCache.get(c);
-    if (hit && Date.now() - hit.t < PLAYLIST_TTL_MS) return hit.list;
+    if (hit && Date.now() - hit.t < (hit.ttl || PLAYLIST_TTL_MS)) return hit.list;
     if (langInflight.has(c)) return langInflight.get(c);
 
     const prom = (async () => {
@@ -431,7 +541,7 @@ function createLiveTvManager(opts = {}) {
         return a.name.localeCompare(b.name, c === "tr" ? "tr" : "en");
       });
       const finalList = curatedPart.concat(playlistPart).slice(0, MAX_CHANNELS_PER_LANG);
-      langCache.set(c, { t: Date.now(), list: finalList });
+      langCache.set(c, { t: Date.now(), ttl: finalList.length ? PLAYLIST_TTL_MS : EMPTY_PLAYLIST_TTL_MS, list: finalList });
       return finalList;
     })().finally(() => langInflight.delete(c));
     langInflight.set(c, prom);
@@ -547,4 +657,4 @@ function createLiveTvManager(opts = {}) {
   return { GENRES, getSupportedLangs, getCatalogDefs, getChannelsForLang, getCatalogMetas, getChannelMeta, getChannelStreams, buildNuvioLiveTvJs, getStats, loadCustomM3uLists, saveCustomM3uLists, addCustomM3uList, removeCustomM3uList, getCustomM3uSummaries };
 }
 
-module.exports = { createLiveTvManager, parseM3u, normChannelKey };
+module.exports = { createLiveTvManager, parseM3u, normChannelKey, isPrivateIp };

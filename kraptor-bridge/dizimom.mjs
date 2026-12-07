@@ -1,44 +1,30 @@
 // DiziMom (now dizidad.com) + PeaceMakerst/HDStreamAble/HDPlayerSystem extractors, ported from
 // nikyokki/nik-cloudstream (Kekik lineage). Series provider.
-import { execFile } from "node:child_process";
-import net from "node:net";
-import dns from "node:dns";
+import { safeCurlBuffer } from "./safe-curl.mjs";
 
 const UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Mobile Safari/537.36";
 
-function isPrivAddr(ip) {
-	const s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().replace(/^::ffff:/, "");
-	const v = net.isIP(s);
-	if (v === 4) { const p = s.split(".").map(Number); return p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224; }
-	if (v === 6) return s === "::" || s === "::1" || /^(fe[89ab]|fc|fd|ff)/i.test(s);
-	return true;
-}
-async function assertPublicCurlUrl(raw) {
-	let u; try { u = new URL(String(raw || "").trim()); } catch { throw new Error("invalid url"); }
-	if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("forbidden protocol");
-	const h = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
-	if (!h || h === "localhost" || h.endsWith(".localhost") || h === "metadata.google.internal" || h === "metadata") throw new Error("forbidden host");
-	if (net.isIP(h)) { if (isPrivAddr(h)) throw new Error("forbidden ip"); return u.href; }
-	const addrs = await dns.promises.lookup(h, { all: true, verbatim: true });
-	if (!addrs.length || addrs.some(a => isPrivAddr(a.address))) throw new Error("forbidden ip");
-	return u.href;
-}
 async function req(url, { form, referer, headers = {} } = {}) {
-	const safeUrl = await assertPublicCurlUrl(url);
-	const clean = (x) => String(x || "").replace(/[\r\n\0]+/g, "").trim();
-	const args = ["-s", "-L", "--max-redirs", "5", "-m", "30", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-A", UA, "-w", "\n__STATUS__%{http_code}__URL__%{url_effective}"];
-	if (referer) args.push("-e", clean(referer));
-	for (const [k, v] of Object.entries(headers)) args.push("-H", clean(k) + ": " + clean(v));
-	if (form) for (const [k, v] of Object.entries(form)) args.push("--data-urlencode", k + "=" + v);
-	args.push("--", safeUrl);
-	return new Promise((resolve, reject) => {
-		execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 20 * 1024 * 1024, encoding: "buffer", windowsHide: true }, (err, stdout) => {
-			if (err && !stdout?.length) return reject(err);
-			const s = stdout.toString("utf8");
-			const m = s.match(/\n__STATUS__(\d+)__URL__([\s\S]*)$/);
-			resolve({ status: m ? Number(m[1]) : 0, text: m ? s.slice(0, m.index) : s, url: m ? m[2] : url });
-		});
+	const hdrs = { ...headers };
+	let method = "GET";
+	let body;
+	if (form) {
+		method = "POST";
+		body = new URLSearchParams(form).toString();
+		if (!Object.keys(hdrs).some((k) => k.toLowerCase() === "content-type")) {
+			hdrs["Content-Type"] = "application/x-www-form-urlencoded";
+		}
+	}
+	const r = await safeCurlBuffer(url, {
+		userAgent: UA,
+		referer,
+		headers: hdrs,
+		method,
+		body,
+		maxTime: 30,
+		maxBytes: 20 * 1024 * 1024,
 	});
+	return { status: r.status, text: r.body.toString("utf8"), url: r.finalUrl || url };
 }
 
 let BASE = null;
@@ -70,15 +56,16 @@ export async function episodes(seriesUrl) {
 	for (const m of r.text.matchAll(/bolumust[\s\S]{0,500}?href="([^"]+)"[\s\S]{0,400}?baslik">([^<]+)/g)) {
 		const name = decode(m[2]);
 		const ep = parseInt(name.match(/(\d+)\.\s*B[öo]l[üu]m/i)?.[1], 10);
-		const se = parseInt(name.match(/(\d+)\.\s*Sezon/i)?.[1], 10) || 1;
+		const parsedSe = parseInt(name.match(/(\d+)\.\s*Sezon/i)?.[1], 10);
+		const se = Number.isNaN(parsedSe) ? 1 : parsedSe;
 		if (ep) out.push({ season: se, episode: ep, url: m[1] });
 	}
 	return out;
 }
 
 async function peaceMakerst(iframe, referer) {
-	const hash = iframe.split("video/")[1] || "";
-	const r = await req(iframe.split("?")[0] + "?do=getVideo", {
+	const hash = (iframe.split("video/")[1] || "").split(/[?#]/)[0];
+	const r = await req(iframe.split(/[?#]/)[0] + "?do=getVideo", {
 		form: { hash, r: referer, s: "" }, referer,
 		headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest" },
 	});
@@ -90,8 +77,9 @@ async function peaceMakerst(iframe, referer) {
 
 async function hdPlayerSystem(iframe, referer) {
 	const o = new URL(iframe).origin;
-	const id = iframe.includes("video/") ? iframe.split("video/")[1] : (iframe.split("?data=")[1] || "");
-	const r = await req(o + "/player/index.php?data=" + id + "&do=getVideo", {
+	const rawId = iframe.includes("video/") ? (iframe.split("video/")[1] || "") : (iframe.split("?data=")[1] || "");
+	const id = rawId.split(/[?&#]/)[0];
+	const r = await req(o + "/player/index.php?data=" + encodeURIComponent(id) + "&do=getVideo", {
 		form: { hash: id, r: referer }, referer,
 		headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Requested-With": "XMLHttpRequest" },
 	});
@@ -114,12 +102,13 @@ export async function streams(episodeUrl) {
 	if (main) iframes.push(main);
 	for (const m of page.text.matchAll(/<div class="sources">([\s\S]*?)<\/div>/g)) {
 		for (const a of m[1].matchAll(/href="([^"]+)"/g)) {
-			try { const p = await req(a[1]); const f = p.text.match(/<iframe[^>]*src="([^"]+)"/)?.[1]; if (f && !iframes.includes(f)) iframes.push(f); } catch {}
+			try { const srcUrl = new URL(a[1], episodeUrl).href; const p = await req(srcUrl); const f = p.text.match(/<iframe[^>]*src="([^"]+)"/)?.[1]; if (f && !iframes.includes(f)) iframes.push(f); } catch {}
 		}
 	}
 	const out = [];
 	for (const f of iframes) {
-		const iframe = f.startsWith("//") ? "https:" + f : f;
+		let iframe;
+		try { iframe = new URL(f, episodeUrl).href; } catch { continue; }
 		try {
 			const r = await extract(iframe, b + "/");
 			if (r) out.push({ host: new URL(iframe).hostname, ...r });

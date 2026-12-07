@@ -18,7 +18,7 @@ public class Context {
   public java.io.File getCacheDir() { return ctxDir("ctx-cache"); }
   public static class MemPrefs implements SharedPreferences {
     final Map<String, Object> m = Collections.synchronizedMap(new HashMap<>());
-    public Map<String, ?> getAll() { return new HashMap<>(m); }
+    public Map<String, ?> getAll() { synchronized (m) { return new HashMap<>(m); } }
     public String getString(String k, String d) { Object v = m.get(k); return v instanceof String ? (String) v : d; }
     public Set<String> getStringSet(String k, Set<String> d) { Object v = m.get(k); return v instanceof Set ? (Set<String>) v : d; }
     public int getInt(String k, int d) { Object v = m.get(k); return v instanceof Integer ? (Integer) v : d; }

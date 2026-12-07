@@ -20,10 +20,20 @@ export async function canPlayDirect(url, ffprobe) {
         if (codecs.every(c => c && c.split(',').every(x => /^(avc[13]\.|mp4a\.)/i.test(x.trim())))) return true;
       }
       return await new Promise(resolve => {
-        execFile(ffprobe, ['-v','error','-protocol_whitelist','http,https,tcp,tls,crypto','-analyzeduration','1000000','-probesize','1000000','-select_streams','v:0','-show_entries','stream=codec_name','-of','json','-i',safeUrl],
+        execFile(ffprobe, ['-v','error','-protocol_whitelist','http,https,tcp,tls,crypto','-analyzeduration','1000000','-probesize','1000000','-show_entries','stream=codec_type,codec_name','-of','json','-i',safeUrl],
           {windowsHide:true, timeout:18000, maxBuffer:1048576}, (error,out) => {
             if(error) return resolve(false);
-            try { const streams=JSON.parse(out).streams; resolve(streams.length>0 && streams.every(s => s.codec_name==='h264')); }
+            try {
+              const streams = JSON.parse(out).streams || [];
+              const video = streams.filter(s => s.codec_type === 'video');
+              const audio = streams.filter(s => s.codec_type === 'audio');
+              const compatAudio = new Set(['aac', 'mp3', 'mp2', 'opus']);
+              resolve(
+                video.length > 0
+                && video.every(s => String(s.codec_name || '').toLowerCase() === 'h264')
+                && audio.every(s => compatAudio.has(String(s.codec_name || '').toLowerCase()))
+              );
+            }
             catch { resolve(false); }
           });
       });

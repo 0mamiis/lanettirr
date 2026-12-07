@@ -270,6 +270,7 @@ if ((-not $depsReady) -or (-not [string]::IsNullOrWhiteSpace($DepsZip))) {
         }
         if (-not $zipSource) {
             $zipSource = Join-Path $env:TEMP ('lanettirr-cs-host-deps-' + [Guid]::NewGuid().ToString('N') + '.zip')
+            $shaSource = Join-Path $env:TEMP ('lanettirr-cs-host-deps-' + [Guid]::NewGuid().ToString('N') + '.sha256')
             $tempDownload = $true
             $fallbackDepsUrl = 'https://github.com/0mamiis/lanettirr/releases/download/v2.1.6/cs-host-deps.zip'
             $urlsToTry = @($DepsUrl)
@@ -277,42 +278,82 @@ if ((-not $depsReady) -or (-not [string]::IsNullOrWhiteSpace($DepsZip))) {
             $downloaded = $false
             $lastErr = ''
             $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
-            foreach ($tryUrl in $urlsToTry) {
-                Write-Host ('[indir] cs-host-deps.zip indiriliyor: ' + $tryUrl) -ForegroundColor Cyan
-                Remove-Item -LiteralPath $zipSource -Force -ErrorAction SilentlyContinue
+            $downloadFile = {
+                param([string]$Url, [string]$OutFile)
+                Remove-Item -LiteralPath $OutFile -Force -ErrorAction SilentlyContinue
                 if ($curl) {
                     $prevEap = $ErrorActionPreference
                     $ErrorActionPreference = 'Continue'
                     try {
-                        & $curl.Source -fL --retry 3 --retry-delay 2 -o $zipSource $tryUrl
-                        $curlCode = $LASTEXITCODE
+                        & $curl.Source -fsSL --retry 3 --retry-delay 2 -o $OutFile $Url
+                        $cCode = $LASTEXITCODE
                     } finally {
                         $ErrorActionPreference = $prevEap
                     }
-                    if ($curlCode -eq 0 -and (Test-Path -LiteralPath $zipSource)) {
-                        $downloaded = $true
-                        break
-                    }
-                    $lastErr = 'curl cikis kodu: ' + $curlCode
+                    return ($cCode -eq 0 -and (Test-Path -LiteralPath $OutFile))
                 } else {
                     try {
-                        Invoke-WebRequest -UseBasicParsing -Uri $tryUrl -OutFile $zipSource
-                        $downloaded = $true
-                        break
+                        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $OutFile
+                        return (Test-Path -LiteralPath $OutFile)
                     } catch {
-                        $lastErr = $_.Exception.Message
+                        return $false
                     }
                 }
             }
+            $verifiedDownload = $false
+            foreach ($tryUrl in $urlsToTry) {
+                Write-Host ('[indir] cs-host-deps.zip indiriliyor: ' + $tryUrl) -ForegroundColor Cyan
+                if (-not (& $downloadFile $tryUrl $zipSource)) {
+                    $lastErr = 'indirme basarisiz: ' + $tryUrl
+                    continue
+                }
+                if ($SkipHashCheck) {
+                    $downloaded = $true
+                    $verifiedDownload = $true
+                    break
+                }
+                $expectedForUrl = ''
+                if ($tryUrl -eq $fallbackDepsUrl) {
+                    $expectedForUrl = $ExpectedSha256
+                } else {
+                    $tryShaUrl = $tryUrl -replace '\.zip$', '.sha256'
+                    if ((& $downloadFile $tryShaUrl $shaSource)) {
+                        $shaRaw = (Get-Content -LiteralPath $shaSource -Raw -ErrorAction SilentlyContinue).Trim()
+                        if ($shaRaw -match '^([A-Fa-f0-9]{64})') {
+                            $expectedForUrl = $Matches[1].ToUpperInvariant()
+                        }
+                    }
+                    Remove-Item -LiteralPath $shaSource -Force -ErrorAction SilentlyContinue
+                }
+                if (-not $expectedForUrl) {
+                    $lastErr = 'SHA-256 dosyasi indirilemedi: ' + $tryUrl
+                    Write-Warning ('[UYARI] ' + $lastErr + '; yedek surume geciliyor...')
+                    Remove-Item -LiteralPath $zipSource -Force -ErrorAction SilentlyContinue
+                    continue
+                }
+                Write-Host '[dogrula] cs-host-deps.zip SHA-256 kontrol ediliyor...' -ForegroundColor Cyan
+                $actualHash = (Get-FileHash -LiteralPath $zipSource -Algorithm SHA256).Hash.ToUpperInvariant()
+                if ($actualHash -ne $expectedForUrl) {
+                    $lastErr = 'SHA-256 uyusmadi (' + $tryUrl + ')! Beklenen: ' + $expectedForUrl + ' | Bulunan: ' + $actualHash
+                    Write-Warning ('[UYARI] ' + $lastErr)
+                    Remove-Item -LiteralPath $zipSource -Force -ErrorAction SilentlyContinue
+                    continue
+                }
+                Write-Host '[OK] SHA-256 dogrulandi.' -ForegroundColor Green
+                $downloaded = $true
+                $verifiedDownload = $true
+                break
+            }
             if (-not $downloaded) {
                 Remove-Item -LiteralPath $zipSource -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $shaSource -Force -ErrorAction SilentlyContinue
                 throw ('cs-host-deps.zip indirilemedi (' + $lastErr + ').')
             }
         }
     }
 
     try {
-        if (-not $SkipHashCheck) {
+        if ((-not $SkipHashCheck) -and (-not $verifiedDownload)) {
             Write-Host '[dogrula] cs-host-deps.zip SHA-256 kontrol ediliyor...' -ForegroundColor Cyan
             $actualHash = (Get-FileHash -LiteralPath $zipSource -Algorithm SHA256).Hash.ToUpperInvariant()
             if ($actualHash -ne $ExpectedSha256) {

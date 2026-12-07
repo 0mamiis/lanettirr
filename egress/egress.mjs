@@ -2,10 +2,13 @@
 //  - EGRESS_UPSTREAMS empty  -> plain forward proxy (run locally, e.g. 127.0.0.1:7301)
 //  - EGRESS_UPSTREAMS set    -> chooser: sends traffic through the first reachable upstream, falls back to direct
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
 function detectLowMem() {
@@ -34,10 +37,23 @@ const IS_LOW_MEM = detectLowMem();
 
 const HOST = process.env.EGRESS_HOST || '127.0.0.1';
 const PORT = Number(process.env.EGRESS_PORT || 7301);
-const ups = (process.env.EGRESS_UPSTREAMS || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
-  const i = s.lastIndexOf(':');
-  return { host: s.slice(0, i), port: Number(s.slice(i + 1)), ok: false, at: 0 };
-});
+export function parseUpstreams(raw = '') {
+  const out = [];
+  for (const item of String(raw || '').split(',')) {
+    const s = item.trim();
+    if (!s) continue;
+    try {
+      const u = new URL('http://' + s);
+      const host = u.hostname.replace(/^\[|\]$/g, '');
+      const port = Number(u.port);
+      if (!host || !u.port || !Number.isInteger(port) || port < 1 || port > 65535) continue;
+      if (u.pathname !== '/' || u.search || u.hash || u.username || u.password) continue;
+      out.push({ host, port, ok: false, at: 0, probing: null });
+    } catch {}
+  }
+  return out;
+}
+const ups = parseUpstreams(process.env.EGRESS_UPSTREAMS || '');
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 const probe = (u) => new Promise((res) => {
@@ -49,7 +65,17 @@ const probe = (u) => new Promise((res) => {
 });
 async function pick() {
   for (const u of ups) {
-    if (Date.now() - u.at > 8000) { u.ok = await probe(u); u.at = Date.now(); log('upstream', u.host + ':' + u.port, u.ok ? 'UP' : 'DOWN'); }
+    if (Date.now() - u.at > 8000) {
+      if (!u.probing) {
+        u.probing = probe(u).then((ok) => {
+          u.ok = ok;
+          u.at = Date.now();
+          log('upstream', u.host + ':' + u.port, u.ok ? 'UP' : 'DOWN');
+          return ok;
+        }).finally(() => { u.probing = null; });
+      }
+      await u.probing;
+    }
     if (u.ok) return u;
   }
   return null;
@@ -65,7 +91,9 @@ const PX_TTL_MS = Math.max(15000, Number(process.env.EGRESS_CACHE_TTL_MS || 9000
 const DEFAULT_PREFETCH = (IS_TERMUX || IS_LOW_MEM) ? 0 : 2;
 const RAW_PREFETCH = (process.env.EGRESS_PREFETCH === undefined || process.env.EGRESS_PREFETCH === '') ? DEFAULT_PREFETCH : Number(process.env.EGRESS_PREFETCH);
 const PX_PREFETCH = Math.max(0, Math.min(3, Number.isFinite(RAW_PREFETCH) ? RAW_PREFETCH : DEFAULT_PREFETCH));
-const pxCache = new Map(); let pxBytes = 0;
+const MAX_INFLIGHT_PX = IS_LOW_MEM ? 4 : 6;
+const MAX_PROXY_REQ_BYTES = 16 * 1024 * 1024;
+const pxCache = new Map(); let pxBytes = 0; let inflightPx = 0;
 function isPriv4(ip) {
   const p = String(ip || '').split('.').map(Number);
   if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
@@ -82,15 +110,54 @@ function isPriv4(ip) {
   if (a >= 224) return true;
   return false;
 }
+function parseIpv6Groups(raw) {
+  let s = String(raw || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!s) return null;
+  const lastColon = s.lastIndexOf(':');
+  if (lastColon >= 0 && s.slice(lastColon + 1).includes('.')) {
+    const v4 = s.slice(lastColon + 1).split('.').map(Number);
+    if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    s = s.slice(0, lastColon + 1) + hi + ':' + lo;
+  }
+  const parts = s.split('::');
+  if (parts.length > 2) return null;
+  const left = parts[0] ? parts[0].split(':') : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (parts.length === 1 ? missing !== 0 : missing < 0) return null;
+  const full = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups = [];
+  for (const h of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(h)) return null;
+    groups.push(parseInt(h, 16));
+  }
+  return groups;
+}
 function isPriv6(rawHost) {
-  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
-  if (!host) return true;
-  if (host === '::' || host === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
-  if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
-  const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-  if (m4) return isPriv4(m4[1]);
-  const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-  if (m4h) { const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16); return isPriv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.')); }
+  const g = parseIpv6Groups(rawHost);
+  if (!g) return true;
+  // ::/96 (unspecified, ::1 loopback, IPv4-compatible)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true;
+  // ::ffff:0:0/96 (IPv4-mapped)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) return true;
+  // ::ffff:0:0:0/96 (SIIT)
+  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return true;
+  // 64:ff9b::/96 (NAT64 well-known) and 64:ff9b:1::/48 (NAT64 local)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 0x0001)) return true;
+  // 2002::/16 (6to4)
+  if (g[0] === 0x2002) return true;
+  // 2001::/32 (Teredo)
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
+  // 2001:2::/48 (benchmarking) and 2001:db8::/32 (documentation)
+  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  // 100::/64 (discard-only)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+  // fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast)
+  if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00) return true;
   return false;
 }
 function isPrivIp(ip) {
@@ -175,29 +242,35 @@ function pxFull(q) {
   const k = pxKey(q); const e0 = pxCache.get(k);
   if (e0 && Date.now() - e0.t < PX_TTL_MS) return e0.p;
   if (e0) { pxCache.delete(k); pxBytes = Math.max(0, pxBytes - (e0.n || 0)); }
+  if (inflightPx >= MAX_INFLIGHT_PX) return Promise.resolve({ tooLarge: true });
+  inflightPx++;
   const e = { t: Date.now(), n: 0 };
   e.p = (async () => {
-    const u = q.get('u');
-    let r;
     try {
-      r = await safeFetch(u, { headers: pxHeaders(q), signal: AbortSignal.timeout(60000) });
-    } catch (err) {
-      if (err && err.status === 403) return { status: 403, ct: 'text/plain', buf: Buffer.alloc(0) };
-      throw err;
-    }
-    const cl = parseInt(r.headers.get('content-length') || '0', 10);
-    if (cl > PX_MAX_ITEM_BYTES) { try { await r.body?.cancel(); } catch {} return { tooLarge: true }; }
-    if (!r.body) return { status: r.status, ct: r.headers.get('content-type'), buf: Buffer.alloc(0) };
-    const rd = r.body.getReader(); const chunks = []; let total = 0;
-    while (true) {
-      const { done, value } = await rd.read(); if (done) break;
-      if (value && value.length) {
-        total += value.length;
-        if (total > PX_MAX_ITEM_BYTES) { try { await rd.cancel(); } catch {} return { tooLarge: true }; }
-        chunks.push(Buffer.from(value));
+      const u = q.get('u');
+      let r;
+      try {
+        r = await safeFetch(u, { headers: pxHeaders(q), signal: AbortSignal.timeout(60000) });
+      } catch (err) {
+        if (err && err.status === 403) return { status: 403, ct: 'text/plain', buf: Buffer.alloc(0) };
+        throw err;
       }
+      const cl = parseInt(r.headers.get('content-length') || '0', 10);
+      if (cl > PX_MAX_ITEM_BYTES) { try { await r.body?.cancel(); } catch {} return { tooLarge: true }; }
+      if (!r.body) return { status: r.status, ct: r.headers.get('content-type'), buf: Buffer.alloc(0) };
+      const rd = r.body.getReader(); const chunks = []; let total = 0;
+      while (true) {
+        const { done, value } = await rd.read(); if (done) break;
+        if (value && value.length) {
+          total += value.length;
+          if (total > PX_MAX_ITEM_BYTES) { try { await rd.cancel(); } catch {} return { tooLarge: true }; }
+          chunks.push(Buffer.from(value));
+        }
+      }
+      return { status: r.status, ct: r.headers.get('content-type'), buf: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total) };
+    } finally {
+      inflightPx = Math.max(0, inflightPx - 1);
     }
-    return { status: r.status, ct: r.headers.get('content-type'), buf: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total) };
   })();
   pxCache.set(k, e);
   e.p.then((x) => { if (!x || x.tooLarge || x.status >= 400) { if (pxCache.get(k) === e) pxCache.delete(k); return; } if (pxCache.get(k) !== e) return; e.n = x.buf.length; pxBytes += e.n; pxEvict(); }).catch(() => { if (pxCache.get(k) === e) pxCache.delete(k); });
@@ -210,10 +283,19 @@ async function localPx(req, res) {
     const u = q.get('u');
     if (!u || !/^https?:\/\//.test(u)) { res.writeHead(400, cors); return res.end(); }
     if (!(await isSafeTargetUrlAsync(u))) { res.writeHead(403, cors); return res.end(); }
-    if (PX_PREFETCH > 0 && q.get('nx')) { try { for (const qs of JSON.parse(q.get('nx')).slice(0, PX_PREFETCH)) pxFull(new URLSearchParams(qs)).catch(() => {}); } catch {} }
+    if (PX_PREFETCH > 0 && req.method === 'GET' && q.get('nx')) {
+      try {
+        const parsed = JSON.parse(q.get('nx'));
+        if (Array.isArray(parsed)) {
+          for (const qs of parsed.slice(0, PX_PREFETCH)) {
+            if (typeof qs === 'string') pxFull(new URLSearchParams(qs)).catch(() => {});
+          }
+        }
+      } catch {}
+    }
     const rg = req.headers.range;
     const isSegHint = /^\/px\/s\.ts\b/i.test(req.url) || Boolean(q.get('nx')) || /\.(ts|m4s|aac|key)(\?|$)/i.test(u);
-    if (isSegHint && (!rg || /^bytes=0-$/.test(rg))) {   // tam parca: on-indirme onbellegini kullan
+    if (req.method === 'GET' && isSegHint && (!rg || /^bytes=0-$/.test(rg))) {   // tam parca: on-indirme onbellegini kullan
       const x = await pxFull(q);
       if (x && !x.tooLarge) {
         const out = { ...cors, 'content-type': x.ct || 'video/mp2t', 'cache-control': 'no-store', 'accept-ranges': 'bytes' };
@@ -228,7 +310,7 @@ async function localPx(req, res) {
     res.on('close', () => ac.abort());
     let r;
     try {
-      r = await safeFetch(u, { headers: h, signal: ac.signal });
+      r = await safeFetch(u, { headers: h, signal: AbortSignal.any([ac.signal, AbortSignal.timeout(60000)]) });
     } catch (err) {
       if (err && err.status === 403) { res.writeHead(403, cors); return res.end(); }
       throw err;
@@ -263,13 +345,32 @@ const server = http.createServer(async (req, res) => {
   const up = await pick();
   const headers = { ...req.headers };
   delete headers['proxy-connection'];
+  const isHttpsDirect = !up && target.protocol === 'https:';
   const opts = up
     ? { host: up.host, port: up.port, method: req.method, path: req.url, headers }
-    : { host: target.hostname, port: target.port || 80, method: req.method, path: target.pathname + target.search, headers };
-  const out = http.request(opts, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+    : { host: target.hostname, port: target.port || (isHttpsDirect ? 443 : 80), method: req.method, path: target.pathname + target.search, headers };
+  const out = (isHttpsDirect ? https : http).request(opts, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
   out.setTimeout(30000, () => out.destroy(new Error('timeout')));
-  out.on('error', (e) => { bad(up); if (!res.headersSent) res.writeHead(502); res.end('egress error ' + e.message); });
+  out.on('error', (e) => {
+    bad(up);
+    if (!res.headersSent) { res.writeHead(502); res.end('egress error ' + e.message); }
+    else { try { res.destroy(); } catch {} }
+  });
   res.on('close', () => out.destroy());
+  req.on('error', () => out.destroy());
+  let reqBytes = 0;
+  let reqAborted = false;
+  req.on('data', (chunk) => {
+    reqBytes += chunk.length;
+    if (reqBytes > MAX_PROXY_REQ_BYTES && !reqAborted) {
+      reqAborted = true;
+      req.unpipe(out);
+      out.destroy();
+      if (!res.headersSent) { res.writeHead(413); res.end('request body too large'); }
+      else { try { res.destroy(); } catch {} }
+      req.resume();
+    }
+  });
   req.pipe(out);
 });
 
@@ -290,12 +391,20 @@ server.on('connect', async (req, cs, head) => {
   const t = up ? net.connect(up.port, up.host) : net.connect(p, cleanHost);
   t.setTimeout(60000, () => t.destroy());
   cs.setTimeout(60000, () => cs.destroy());
-  const fail = (m) => { try { cs.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch {} t.destroy(); log('connect fail', req.url, m || ''); };
+  let established = false;
+  const fail = (m) => {
+    if (!established) { try { cs.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'); } catch {} }
+    else { try { cs.destroy(); } catch {} }
+    try { t.destroy(); } catch {}
+    log('connect fail', req.url, m || '');
+  };
   cs.on('error', () => t.destroy());
+  cs.on('close', () => { try { t.destroy(); } catch {} });
+  t.on('close', () => { try { cs.destroy(); } catch {} });
   t.on('error', (e) => { bad(up); fail(e.message); });
   const pipeUp = () => { if (head && head.length) t.write(head); t.pipe(cs); cs.pipe(t); };
   if (!up) {
-    t.once('connect', () => { cs.write('HTTP/1.1 200 Connection Established\r\n\r\n'); pipeUp(); });
+    t.once('connect', () => { established = true; cs.write('HTTP/1.1 200 Connection Established\r\n\r\n'); pipeUp(); });
   } else {
     t.once('connect', () => {
       t.write('CONNECT ' + authority + ' HTTP/1.1\r\nHost: ' + authority + '\r\n\r\n');
@@ -307,6 +416,7 @@ server.on('connect', async (req, cs, head) => {
         if (k < 0) return;
         t.off('data', onData);
         if (!/^HTTP\/1\.[01] 200/.test(buf.toString('latin1', 0, 15))) return fail('upstream refused');
+        established = true;
         cs.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         const rest = buf.subarray(k + 4);
         if (rest.length) cs.write(rest);
@@ -320,4 +430,8 @@ server.on('connect', async (req, cs, head) => {
 server.on('clientError', (e, s) => { try { s.destroy(); } catch {} });
 process.on('uncaughtException', (e) => log('uncaught', e && e.message));
 if (process.platform !== 'win32') { try { process.on('SIGHUP', () => {}); } catch {} }
-server.listen(PORT, HOST, () => log('egress on', HOST + ':' + PORT, ups.length ? 'upstreams ' + ups.map((u) => u.host + ':' + u.port).join(',') : '(plain proxy)', 'cache=' + Math.round(PX_MAX_BYTES / 1048576) + 'MB', 'prefetch=' + PX_PREFETCH, IS_LOW_MEM ? 'lowMem=1' : 'lowMem=0'));
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain && process.env.LANETTIRR_NO_AUTOSTART !== '1') {
+  server.listen(PORT, HOST, () => log('egress on', HOST + ':' + PORT, ups.length ? 'upstreams ' + ups.map((u) => u.host + ':' + u.port).join(',') : '(plain proxy)', 'cache=' + Math.round(PX_MAX_BYTES / 1048576) + 'MB', 'prefetch=' + PX_PREFETCH, IS_LOW_MEM ? 'lowMem=1' : 'lowMem=0'));
+}
+export { server, isSafeHost, isSafeHostAsync, isSafeTargetUrl, isSafeTargetUrlAsync };

@@ -18,11 +18,15 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.Inet6Address;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLDecoder;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -72,6 +76,7 @@ public final class CsHostNativeServer {
     ));
 
     private final Context appContext;
+    private final File appRootDir;
     private final File cacheDir;
     private final File reposFile;
     private final Map<String, Entry> reg = new ConcurrentHashMap<>();
@@ -111,6 +116,7 @@ public final class CsHostNativeServer {
 
     public CsHostNativeServer(Context context, File appRootDir, int port) {
         this.appContext = context.getApplicationContext();
+        this.appRootDir = appRootDir;
         this.cacheDir = new File(appRootDir, "cs-cache");
         this.reposFile = new File(new File(appRootDir, "cs-host"), "repos.txt");
         this.port = port;
@@ -224,19 +230,76 @@ public final class CsHostNativeServer {
                 writeReply(out, 413, "{\"error\":\"payload too large\"}");
                 return;
             }
-            byte[] bodyBytes = new byte[contentLength];
-            int readOff = 0;
-            while (readOff < contentLength) {
-                int n = in.read(bodyBytes, readOff, contentLength - readOff);
-                if (n < 0) break;
-                readOff += n;
+            byte[] bodyBytes;
+            String te = headers.get("transfer-encoding");
+            if (te != null && te.toLowerCase(Locale.ROOT).contains("chunked")) {
+                try {
+                    bodyBytes = readChunkedBody(in, 262144);
+                } catch (PayloadTooLargeException ptle) {
+                    writeReply(out, 413, "{\"error\":\"payload too large\"}");
+                    return;
+                } catch (IOException ce) {
+                    writeReply(out, 400, "{\"error\":\"invalid chunked encoding\"}");
+                    return;
+                }
+            } else {
+                bodyBytes = new byte[contentLength];
+                int readOff = 0;
+                while (readOff < contentLength) {
+                    int n = in.read(bodyBytes, readOff, contentLength - readOff);
+                    if (n < 0) break;
+                    readOff += n;
+                }
+                if (readOff < contentLength) bodyBytes = Arrays.copyOf(bodyBytes, readOff);
             }
-            if (readOff < contentLength) bodyBytes = Arrays.copyOf(bodyBytes, readOff);
 
             handleHttp(method, rawTarget, headers, bodyBytes, out);
         } catch (Throwable t) {
             // ignore broken pipe from client disconnects
         }
+    }
+
+    private static final class PayloadTooLargeException extends IOException {
+        PayloadTooLargeException() { super("payload too large"); }
+    }
+
+    private static byte[] readChunkedBody(InputStream in, int maxBytes) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(1024);
+        while (true) {
+            String sizeLine = readLine(in);
+            if (sizeLine == null) throw new IOException("unexpected EOF in chunked body");
+            int semi = sizeLine.indexOf(';');
+            if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+            sizeLine = sizeLine.trim();
+            if (sizeLine.isEmpty()) throw new IOException("empty chunk size");
+            int chunkSize;
+            try {
+                chunkSize = Integer.parseInt(sizeLine, 16);
+            } catch (NumberFormatException e) {
+                throw new IOException("malformed chunk size");
+            }
+            if (chunkSize < 0) throw new IOException("negative chunk size");
+            if (chunkSize == 0) {
+                String trailer;
+                int trailerCount = 0;
+                while ((trailer = readLine(in)) != null && !trailer.isEmpty()) {
+                    if (++trailerCount > 32) throw new IOException("too many chunk trailers");
+                }
+                break;
+            }
+            if (bos.size() + chunkSize > maxBytes) throw new PayloadTooLargeException();
+            byte[] buf = new byte[Math.min(chunkSize, 8192)];
+            int rem = chunkSize;
+            while (rem > 0) {
+                int n = in.read(buf, 0, Math.min(buf.length, rem));
+                if (n < 0) throw new IOException("truncated chunk");
+                bos.write(buf, 0, n);
+                rem -= n;
+            }
+            String crlf = readLine(in);
+            if (crlf == null || !crlf.isEmpty()) throw new IOException("missing chunk terminator");
+        }
+        return bos.toByteArray();
     }
 
     private static String readLine(InputStream in) throws IOException {
@@ -268,7 +331,7 @@ public final class CsHostNativeServer {
         if (host != null && !host.isEmpty()) {
             String h = host.trim().toLowerCase(Locale.ROOT);
             if (h.startsWith("[")) {
-                if (!h.startsWith("[::1]")) return true;
+                if (!h.equals("[::1]") && !h.startsWith("[::1]:")) return true;
             } else {
                 int col = h.indexOf(':');
                 String hn = col >= 0 ? h.substring(0, col) : h;
@@ -452,18 +515,66 @@ public final class CsHostNativeServer {
         return true;
     }
 
+    private Set<String> loadHiddenCs3Names() {
+        Set<String> out = new HashSet<>();
+        String skip = System.getenv("BB_SKIP_HIDDEN");
+        if (skip == null || !"1".equals(skip.trim())) return out;
+        try {
+            String envPath = System.getenv("BB_TRHUB_SETTINGS");
+            File sf = (envPath != null && !envPath.trim().isEmpty())
+                ? new File(envPath.trim())
+                : new File(new File(appRootDir, "trhub"), "settings.json");
+            if (!sf.isFile() || !sf.canRead()) return out;
+            JsonNode root = MAPPER.readTree(readFileUtf8(sf));
+            JsonNode arr = root.path("hidden");
+            if (!arr.isArray()) return out;
+            for (JsonNode n : arr) {
+                if (!n.isTextual()) continue;
+                String raw = n.asText("").trim();
+                if (raw.isEmpty()) continue;
+                int idx = raw.indexOf("::");
+                if (idx < 0) {
+                    out.add(raw.toLowerCase(Locale.ROOT));
+                } else {
+                    String scope = raw.substring(0, idx).trim().toLowerCase(Locale.ROOT);
+                    if ("cs3".equals(scope)) {
+                        String target = raw.substring(idx + 2).trim().toLowerCase(Locale.ROOT);
+                        if (!target.isEmpty()) out.add(target);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static String normBaseLang(String raw) {
+        String s = raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+        if (s.isEmpty() || s.equals("none") || s.equals("multi") || s.equals("all")) return "";
+        if (s.equals("mx") || s.equals("lat") || s.equals("la") || s.equals("latam") || s.startsWith("es-")) return "es";
+        if (s.equals("br") || s.startsWith("pt-")) return "pt";
+        if (s.equals("cn") || s.equals("tw") || s.equals("hk") || s.equals("yue") || s.startsWith("zh-")) return "zh";
+        if (s.equals("gb") || s.equals("uk") || s.equals("us") || s.startsWith("en-")) return "en";
+        if (s.equals("jp")) return "ja";
+        if (s.equals("kr")) return "ko";
+        if (s.equals("ua")) return "uk";
+        if (s.equals("gr")) return "el";
+        if (s.equals("cz")) return "cs";
+        if (s.equals("dk")) return "da";
+        if (s.equals("se")) return "sv";
+        if (s.equals("nb") || s.equals("nn")) return "no";
+        if (s.equals("ir")) return "fa";
+        if (s.equals("vn")) return "vi";
+        if (s.equals("ph")) return "tl";
+        int dash = s.indexOf('-');
+        return dash > 0 ? s.substring(0, dash) : s;
+    }
+
     private static boolean langMatchesDyn(String pluginLang, String targetLang, int repoSize) {
-        String tl = targetLang == null ? "" : targetLang.trim().toLowerCase(Locale.ROOT);
-        String pl = pluginLang == null ? "" : pluginLang.trim().toLowerCase(Locale.ROOT);
-        if (tl.isEmpty()) return true;
-        if (pl.isEmpty() || pl.equals("none") || pl.equals("multi") || pl.equals("all")) return repoSize <= 60;
-        String tBase = tl.split("[-_]")[0];
-        String pBase = pl.split("[-_]")[0];
-        if (pl.equals(tl) || pBase.equals(tBase)) return true;
-        if ("zh".equals(tBase) && (pl.startsWith("zh") || pl.equals("cn") || pl.equals("tw") || pl.equals("hk"))) return true;
-        if ("pt".equals(tBase) && (pl.equals("br") || pl.equals("pt-br"))) return true;
-        if ("es".equals(tBase) && (pl.equals("mx") || pl.equals("lat") || pl.equals("es-mx"))) return true;
-        return false;
+        String wb = normBaseLang(targetLang);
+        if (wb.isEmpty()) return false;
+        String pb = normBaseLang(pluginLang);
+        if (!pb.isEmpty()) return pb.equals(wb);
+        return repoSize > 0 && repoSize <= 20;
     }
 
     private synchronized void sync() {
@@ -473,11 +584,17 @@ public final class CsHostNativeServer {
             long nowMs = System.currentTimeMillis();
             failedKeys.entrySet().removeIf(fe -> (nowMs - fe.getValue()) >= FAILED_KEY_TTL_MS);
             List<JsonNode> list = fetchPlugins();
+            Set<String> hidden = loadHiddenCs3Names();
             Set<String> seen = new HashSet<>();
             int loaded = 0, failed = 0, skipped = 0;
             for (JsonNode p : list) {
                 String name = p.path("internalName").asText("");
+                String dispName = p.path("name").asText("").trim();
                 if (!isCoreVodPlugin(p, name)) { skipped++; continue; }
+                if (hidden.contains(name.toLowerCase(Locale.ROOT)) || (!dispName.isEmpty() && hidden.contains(dispName.toLowerCase(Locale.ROOT)))) {
+                    skipped++;
+                    continue;
+                }
                 String url = p.path("url").asText("");
                 seen.add(name);
                 int status = p.path("status").asInt(1);
@@ -555,8 +672,9 @@ public final class CsHostNativeServer {
                         }
                     }
                 }
-                int maxPerLang = 10;
-                int maxTotal = 32;
+                boolean is32 = android.os.Build.SUPPORTED_64_BIT_ABIS == null || android.os.Build.SUPPORTED_64_BIT_ABIS.length == 0;
+                int maxPerLang = is32 ? 6 : 10;
+                int maxTotal = is32 ? 20 : 32;
                 Map<String, List<JsonNode>> fetchedCache = new HashMap<>();
                 Map<String, JsonNode> desiredNode = new LinkedHashMap<>();
                 Map<String, String> desiredRepo = new HashMap<>();
@@ -601,8 +719,9 @@ public final class CsHostNativeServer {
                     int status = p.path("status").asInt(1);
                     String hash = p.path("fileHash").asText("");
                     String url = p.path("url").asText("");
-                    String cleanHash = hash.replace("sha256-", "");
-                    String key = (name + "-" + cleanHash.substring(0, Math.min(10, cleanHash.length()))).replaceAll("[^A-Za-z0-9._-]", "_");
+                    String cleanHash = hash.replace("sha256-", "").trim();
+                    String verTag = cleanHash.isEmpty() ? p.path("version").asText("").trim() : cleanHash.substring(0, Math.min(10, cleanHash.length()));
+                    String key = (name + "-" + verTag).replaceAll("[^A-Za-z0-9._-]", "_");
                     Entry old = reg.get(name);
                     Set<String> dLangs = desiredLangs.get(name);
                     String rUrl = desiredRepo.getOrDefault(name, "");
@@ -677,7 +796,16 @@ public final class CsHostNativeServer {
             if (!want.isEmpty() && !want.equals(got)) {
                 throw new IOException("hash mismatch");
             }
-            try (FileOutputStream fos = new FileOutputStream(cs3)) { fos.write(data); }
+            File tmpCs3 = new File(cacheRoot, safeKey + ".cs3.tmp." + Thread.currentThread().getId());
+            try {
+                try (FileOutputStream fos = new FileOutputStream(tmpCs3)) { fos.write(data); }
+                if (cs3.exists()) cs3.delete();
+                if (!tmpCs3.renameTo(cs3)) {
+                    throw new IOException("failed to persist plugin cache file");
+                }
+            } finally {
+                if (tmpCs3.exists()) tmpCs3.delete();
+            }
         }
         String pluginClass;
         byte[] dexBytes;
@@ -705,20 +833,30 @@ public final class CsHostNativeServer {
             Object plugin = pc.getDeclaredConstructor().newInstance();
             List<Object> all = allProviders();
             int before = all.size();
-            boolean did = false;
-            for (Method m : pc.getMethods()) {
-                if (m.getName().equals("load") && m.getParameterCount() == 1) {
-                    m.invoke(plugin, appContext);
-                    did = true;
-                    break;
+            try {
+                boolean did = false;
+                for (Method m : pc.getMethods()) {
+                    if (m.getName().equals("load") && m.getParameterCount() == 1) {
+                        m.invoke(plugin, appContext);
+                        did = true;
+                        break;
+                    }
                 }
+                if (!did) pc.getMethod("load").invoke(plugin);
+                all = allProviders();
+                e.providers = new ArrayList<>(all.subList(before, all.size()));
+                e.loader = cl;
+                if (old != null) removeProvidersLocked(old);
+                reg.put(name, e);
+            } catch (Throwable t) {
+                try {
+                    List<Object> after = allProviders();
+                    if (after.size() > before) {
+                        after.subList(before, after.size()).clear();
+                    }
+                } catch (Throwable ignored) {}
+                throw t;
             }
-            if (!did) pc.getMethod("load").invoke(plugin);
-            all = allProviders();
-            e.providers = new ArrayList<>(all.subList(before, all.size()));
-            e.loader = cl;
-            if (old != null) removeProviders(old);
-            reg.put(name, e);
         }
         log("plugin " + name + " v" + e.version + " -> " + e.providers.size() + " provider(s)");
     }
@@ -729,41 +867,90 @@ public final class CsHostNativeServer {
         return (List<Object>) holder.getMethod("getAllProviders").invoke(holder.getField("INSTANCE").get(null));
     }
 
-    private static void removeProviders(Entry e) {
+    private void removeProviders(Entry e) {
+        synchronized (loadLock) {
+            removeProvidersLocked(e);
+        }
+    }
+
+    private static void removeProvidersLocked(Entry e) {
         if (e == null) return;
         try { allProviders().removeAll(e.providers); } catch (Throwable ignored) {}
         e.loader = null;
     }
 
     // ---- HTTP download with strict SSRF guard ----
+    private static boolean isSafePublicAddress(InetAddress ia) {
+        if (ia == null) return false;
+        if (ia.isAnyLocalAddress() || ia.isLoopbackAddress() || ia.isLinkLocalAddress() || ia.isSiteLocalAddress() || ia.isMulticastAddress()) return false;
+        byte[] b = ia.getAddress();
+        if (b.length == 4) {
+            int a = b[0] & 0xFF, b1 = b[1] & 0xFF, c = b[2] & 0xFF;
+            if (a == 0 || a == 10 || a == 127
+                || (a == 100 && b1 >= 64 && b1 <= 127)
+                || (a == 169 && b1 == 254)
+                || (a == 172 && b1 >= 16 && b1 <= 31)
+                || (a == 192 && b1 == 0 && (c == 0 || c == 2))
+                || (a == 192 && b1 == 168)
+                || (a == 198 && (b1 == 18 || b1 == 19))
+                || (a == 198 && b1 == 51 && c == 100)
+                || (a == 203 && b1 == 0 && c == 113)
+                || a >= 224) return false;
+            return true;
+        } else if (b.length == 16) {
+            int f0 = b[0] & 0xFF;
+            int f1 = b[1] & 0xFF;
+            // ULA fc00::/7
+            if ((f0 & 0xFE) == 0xFC) return false;
+            // 6to4 2002::/16
+            if (f0 == 0x20 && f1 == 0x02) return false;
+            // Teredo 2001:0::/32
+            if (f0 == 0x20 && f1 == 0x01 && (b[2] & 0xFF) == 0x00 && (b[3] & 0xFF) == 0x00) return false;
+            // Discard 100::/64
+            if (f0 == 0x01 && f1 == 0x00 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0) return false;
+            // NAT64 local-use 64:ff9b:1::/48
+            if (f0 == 0x00 && f1 == 0x64 && (b[2] & 0xFF) == 0xFF && (b[3] & 0xFF) == 0x9B && (b[4] & 0xFF) == 0x00 && (b[5] & 0xFF) == 0x01) return false;
+            // NAT64 well-known 64:ff9b::/96
+            if (f0 == 0x00 && f1 == 0x64 && (b[2] & 0xFF) == 0xFF && (b[3] & 0xFF) == 0x9B
+                && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0) return false;
+            boolean zero0to7 = b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0;
+            if (zero0to7) {
+                // ::/96 (including ::127.0.0.1)
+                if (b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0) return false;
+                // IPv4-mapped ::ffff:0:0/96
+                if (b[8] == 0 && b[9] == 0 && (b[10] & 0xFF) == 0xFF && (b[11] & 0xFF) == 0xFF) return false;
+                // SIIT ::ffff:0:0:0/96
+                if ((b[8] & 0xFF) == 0xFF && (b[9] & 0xFF) == 0xFF && b[10] == 0 && b[11] == 0) return false;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static InetAddress resolveSafePublicAddress(URI u) throws IOException {
+        if (u == null) throw new IOException("invalid URL");
+        String sch = u.getScheme();
+        if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) {
+            throw new IOException("forbidden scheme");
+        }
+        String host = u.getHost();
+        if (host == null || host.trim().isEmpty()) throw new IOException("missing host");
+        String lh = host.toLowerCase(Locale.ROOT);
+        if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) {
+            throw new IOException("forbidden host: " + host);
+        }
+        InetAddress[] addrs = InetAddress.getAllByName(host);
+        if (addrs == null || addrs.length == 0) throw new IOException("unresolved host: " + host);
+        for (InetAddress ia : addrs) {
+            if (!isSafePublicAddress(ia)) throw new IOException("forbidden address for host: " + host);
+        }
+        return addrs[0];
+    }
+
     private static boolean isSafePublicRepoUrl(String raw) {
         try {
             URI u = URI.create(raw.trim().replace(" ", "%20"));
-            String sch = u.getScheme();
-            if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) return false;
-            String host = u.getHost();
-            if (host == null || host.trim().isEmpty()) return false;
-            String lh = host.toLowerCase(Locale.ROOT);
-            if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) return false;
-            for (InetAddress ia : InetAddress.getAllByName(host)) {
-                if (ia.isAnyLocalAddress() || ia.isLoopbackAddress() || ia.isLinkLocalAddress() || ia.isSiteLocalAddress() || ia.isMulticastAddress()) return false;
-                byte[] b = ia.getAddress();
-                if (b.length == 4) {
-                    int a = b[0] & 0xFF, b1 = b[1] & 0xFF, c = b[2] & 0xFF;
-                    if (a == 0 || a == 10 || a == 127
-                        || (a == 100 && b1 >= 64 && b1 <= 127)
-                        || (a == 169 && b1 == 254)
-                        || (a == 172 && b1 >= 16 && b1 <= 31)
-                        || (a == 192 && b1 == 0 && (c == 0 || c == 2))
-                        || (a == 192 && b1 == 168)
-                        || (a == 198 && (b1 == 18 || b1 == 19))
-                        || (a == 198 && b1 == 51 && c == 100)
-                        || (a == 203 && b1 == 0 && c == 113)
-                        || a >= 224) return false;
-                } else if (b.length == 16) {
-                    if ((b[0] & 0xFE) == 0xFC) return false;
-                }
-            }
+            resolveSafePublicAddress(u);
             return true;
         } catch (Throwable t) { return false; }
     }
@@ -772,11 +959,61 @@ public final class CsHostNativeServer {
         return new String(httpGetBytes(url), StandardCharsets.UTF_8);
     }
 
+    private static SSLSocketFactory createPinnedSslSocketFactory(final InetAddress pinnedAddr, final int connectTimeoutMs) {
+        final SSLSocketFactory base = (SSLSocketFactory) SSLSocketFactory.getDefault();
+        return new SSLSocketFactory() {
+            @Override public String[] getDefaultCipherSuites() { return base.getDefaultCipherSuites(); }
+            @Override public String[] getSupportedCipherSuites() { return base.getSupportedCipherSuites(); }
+            @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+                return base.createSocket(s, host, port, autoClose);
+            }
+            @Override public Socket createSocket(String host, int port) throws IOException {
+                Socket raw = new Socket();
+                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                return base.createSocket(raw, host, port, true);
+            }
+            @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+                Socket raw = new Socket();
+                raw.bind(new InetSocketAddress(localHost, localPort));
+                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                return base.createSocket(raw, host, port, true);
+            }
+            @Override public Socket createSocket(InetAddress host, int port) throws IOException {
+                Socket raw = new Socket();
+                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                return base.createSocket(raw, host.getHostName(), port, true);
+            }
+            @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+                Socket raw = new Socket();
+                raw.bind(new InetSocketAddress(localAddress, localPort));
+                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                return base.createSocket(raw, address.getHostName(), port, true);
+            }
+        };
+    }
+
     private static byte[] httpGetBytes(String url) throws Exception {
         String cur = url.trim().replace(" ", "%20");
         for (int hop = 0; hop <= 5; hop++) {
-            if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden URL: " + cur);
-            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
+            URI uri = URI.create(cur);
+            InetAddress pinnedAddr = resolveSafePublicAddress(uri);
+            boolean isHttps = "https".equalsIgnoreCase(uri.getScheme());
+            HttpURLConnection conn;
+            if (isHttps) {
+                HttpsURLConnection httpsConn = (HttpsURLConnection) new URL(cur).openConnection();
+                httpsConn.setSSLSocketFactory(createPinnedSslSocketFactory(pinnedAddr, 15000));
+                conn = httpsConn;
+            } else {
+                String ipHost = pinnedAddr instanceof Inet6Address ? "[" + pinnedAddr.getHostAddress() + "]" : pinnedAddr.getHostAddress();
+                int p = uri.getPort();
+                String rawPath = uri.getRawPath();
+                if (rawPath == null || rawPath.isEmpty()) rawPath = "/";
+                String rawQuery = uri.getRawQuery();
+                String pinnedUrl = "http://" + ipHost + (p > 0 ? ":" + p : "") + rawPath + (rawQuery != null ? "?" + rawQuery : "");
+                conn = (HttpURLConnection) new URL(pinnedUrl).openConnection();
+                String hostHdr = uri.getHost() + (p > 0 && p != 80 ? ":" + p : "");
+                conn.setRequestProperty("Host", hostHdr);
+            }
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(45000);
@@ -786,7 +1023,8 @@ public final class CsHostNativeServer {
                 if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) throw new IOException("empty redirect");
-                    cur = URI.create(cur).resolve(loc.trim().replace(" ", "%20")).toString();
+                    cur = uri.resolve(loc.trim().replace(" ", "%20")).toString();
+                    if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden redirect URL: " + cur);
                     continue;
                 }
                 if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
@@ -863,6 +1101,9 @@ public final class CsHostNativeServer {
         }
         boolean twoOwn = two != null && two.getDeclaringClass() != mainApi;
         final Method a = twoOwn || three == null ? two : null, b = three;
+        if (a == null && b == null) {
+            throw new NoSuchMethodException("search method not found on " + prov.getClass().getName());
+        }
         return blocking(c -> a != null ? invoke(a, prov, q, c) : invoke(b, prov, q, 1, c));
     }
 
@@ -872,6 +1113,9 @@ public final class CsHostNativeServer {
             if (x.getName().equals("load") && x.getParameterCount() == 2 && x.getParameterTypes()[0] == String.class) m = x;
         }
         final Method mm = m;
+        if (mm == null) {
+            throw new NoSuchMethodException("load method not found on " + prov.getClass().getName());
+        }
         return blocking(c -> invoke(mm, prov, url, c));
     }
 
@@ -889,6 +1133,9 @@ public final class CsHostNativeServer {
             if (x.getName().equals("loadLinks") && x.getParameterCount() == 5) m = x;
         }
         final Method mm = m;
+        if (mm == null) {
+            throw new NoSuchMethodException("loadLinks method not found on " + prov.getClass().getName());
+        }
         kotlin.jvm.functions.Function1 onSub = s -> { subs.add(s); return kotlin.Unit.INSTANCE; };
         kotlin.jvm.functions.Function1 onLink = l -> { links.add(l); return kotlin.Unit.INSTANCE; };
         Future<Object> f = workerPool.submit(() -> blocking(c -> invoke(mm, prov, data, false, onSub, onLink, c)));
@@ -902,9 +1149,17 @@ public final class CsHostNativeServer {
             }
         }
         if (e != null) e.ok.incrementAndGet();
+        List<Object> linksSnap;
+        synchronized (links) {
+            linksSnap = new ArrayList<>(links);
+        }
+        List<Object> subsSnap;
+        synchronized (subs) {
+            subsSnap = new ArrayList<>(subs);
+        }
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("links", new ArrayList<>(links));
-        out.put("subs", new ArrayList<>(subs));
+        out.put("links", linksSnap);
+        out.put("subs", subsSnap);
         return out;
     }
 
@@ -947,6 +1202,16 @@ public final class CsHostNativeServer {
     private static void ser(Object o, StringBuilder sb, int depth, IdentityHashMap<Object, Boolean> path) {
         if (o == null) { sb.append("null"); return; }
         if (o instanceof CharSequence || o instanceof Character) { str(o.toString(), sb); return; }
+        if (o instanceof Double) {
+            double d = (Double) o;
+            sb.append(Double.isFinite(d) ? String.valueOf(d) : "null");
+            return;
+        }
+        if (o instanceof Float) {
+            float fl = (Float) o;
+            sb.append(Float.isFinite(fl) ? String.valueOf(fl) : "null");
+            return;
+        }
         if (o instanceof Number || o instanceof Boolean) { sb.append(o); return; }
         if (o instanceof Enum) { str(((Enum<?>) o).name(), sb); return; }
         if (path.containsKey(o) || depth > 4) {
@@ -967,16 +1232,23 @@ public final class CsHostNativeServer {
                     ser(e.getValue(), sb, depth + 1, path);
                 }
                 sb.append('}');
-            } else if (o instanceof Iterable || o.getClass().isArray()) {
+            } else if (o instanceof Iterable) {
                 sb.append('[');
                 boolean f = true;
                 int n = 0;
-                Iterable<?> it = o instanceof Iterable ? (Iterable<?>) o : Arrays.asList((Object[]) o);
-                for (Object x : it) {
+                for (Object x : (Iterable<?>) o) {
                     if (n++ >= 1500) break;
                     if (!f) sb.append(',');
                     f = false;
                     ser(x, sb, depth + 1, path);
+                }
+                sb.append(']');
+            } else if (o.getClass().isArray()) {
+                sb.append('[');
+                int len = Math.min(java.lang.reflect.Array.getLength(o), 1500);
+                for (int i = 0; i < len; i++) {
+                    if (i > 0) sb.append(',');
+                    ser(java.lang.reflect.Array.get(o, i), sb, depth + 1, path);
                 }
                 sb.append(']');
             } else {

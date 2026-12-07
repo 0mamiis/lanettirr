@@ -1,56 +1,37 @@
 // JetFilmizle port based on Feroxx/Kekik-cloudstream's JetFilmizle provider.
 // Uses the site's current GET search route and reproduces its jetplayer source requests.
-import { execFile } from "node:child_process";
-import net from "node:net";
-import dns from "node:dns";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { safeCurlBuffer } from "./safe-curl.mjs";
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MAIN = "https://jetfilmizle.now";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
-function isPrivAddr(ip) {
-	const s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().replace(/^::ffff:/, "");
-	const v = net.isIP(s);
-	if (v === 4) { const p = s.split(".").map(Number); return p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224; }
-	if (v === 6) return s === "::" || s === "::1" || /^(fe[89ab]|fc|fd|ff)/i.test(s);
-	return true;
-}
-async function assertPublicCurlUrl(raw) {
-	let u; try { u = new URL(String(raw || "").trim()); } catch { throw new Error("invalid url"); }
-	if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("forbidden protocol");
-	const h = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
-	if (!h || h === "localhost" || h.endsWith(".localhost") || h === "metadata.google.internal" || h === "metadata") throw new Error("forbidden host");
-	if (net.isIP(h)) { if (isPrivAddr(h)) throw new Error("forbidden ip"); return u.href; }
-	const addrs = await dns.promises.lookup(h, { all: true, verbatim: true });
-	if (!addrs.length || addrs.some(a => isPrivAddr(a.address))) throw new Error("forbidden ip");
-	return u.href;
-}
 async function req(url, { referer = MAIN + "/", method, form, headers = {} } = {}) {
-	const safeUrl = await assertPublicCurlUrl(url);
-	const clean = (x) => String(x || "").replace(/[\r\n\0]+/g, "").trim();
-	const args = ["-sS", "-L", "--max-redirs", "5", "-m", "25", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-A", UA, "-H", "Accept-Language: tr-TR,tr;q=0.9,en;q=0.8", "-w", "\n__META__%{http_code}__%{url_effective}"];
-	if (referer) args.push("-e", clean(referer));
-	for (const [k, v] of Object.entries(headers)) args.push("-H", `${clean(k)}: ${clean(v)}`);
+	const reqHeaders = { "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8", ...headers };
+	let body;
+	let effMethod = method || "GET";
 	if (form) {
-		args.push("-H", "Content-Type: application/x-www-form-urlencoded", "--data-raw", new URLSearchParams(form).toString());
-		if (method) args.push("-X", method);
+		reqHeaders["Content-Type"] = "application/x-www-form-urlencoded";
+		body = new URLSearchParams(form).toString();
+		if (!method) effMethod = "POST";
 	}
-	args.push("--", safeUrl);
-	return new Promise((resolve, reject) => execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { cwd: HERE, maxBuffer: 24 * 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => {
-		if (err && !stdout?.length) return reject(err);
-		const s = stdout || "";
-		const m = s.match(/\n__META__(\d+)__([^\r\n]*)$/);
-		resolve({ status: m ? Number(m[1]) : 0, url: m?.[2] || url, text: m ? s.slice(0, m.index) : s });
-	}));
+	const r = await safeCurlBuffer(url, {
+		userAgent: UA,
+		referer,
+		method: effMethod,
+		headers: reqHeaders,
+		body,
+		maxTime: 25,
+		maxBytes: 24 * 1024 * 1024,
+		maxRedirects: 5,
+	});
+	return { status: r.status, url: r.finalUrl || url, text: r.body.toString("utf8") };
 }
 
 const htmlDecode = (s = "") => String(s)
 	.replace(/&amp;/gi, "&").replace(/&quot;/gi, '"').replace(/&#0?39;|&apos;/gi, "'")
 	.replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&nbsp;/gi, " ")
-	.replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-	.replace(/&#x([\da-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+	.replace(/&#(\d+);/g, (m, n) => { const c = Number(n); return Number.isInteger(c) && c >= 0 && c <= 0x10FFFF ? String.fromCodePoint(c) : m; })
+	.replace(/&#x([\da-f]+);/gi, (m, n) => { const c = parseInt(n, 16); return Number.isInteger(c) && c >= 0 && c <= 0x10FFFF ? String.fromCodePoint(c) : m; });
 const textOnly = (s = "") => htmlDecode(String(s).replace(/<script\b[\s\S]*?<\/script>/gi, " ").replace(/<style\b[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
 const absolute = (u, base = MAIN) => { try { return new URL(htmlDecode(u).replace(/\\\//g, "/"), base).href; } catch { return ""; } };
 const normalize = (s = "") => String(s).toLocaleLowerCase("tr-TR").replace(/[ıİ]/g, "i").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, " and ").replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
@@ -183,7 +164,7 @@ export async function get({ type, titles = [], year } = {}) {
 	}).slice(0, 4);
 	const out = [];
 	for (const hit of hits) {
-		out.push(...await filmStreams(hit.url, hit.title, year));
+		try { out.push(...await filmStreams(hit.url, hit.title, year)); } catch {}
 		if (out.length) break;
 	}
 	const unique = new Map();

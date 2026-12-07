@@ -5,7 +5,14 @@ export const mSlot = () => new Promise((res) => { const go = () => { mRunning++;
 export async function measureDub(s, d) {
   const WIN = 90, starts = [150, 720];
   s.oc = s.oc || new Map();
-  const orig = (kind, win) => { const key = kind + win; if (!s.oc.has(key)) s.oc.set(key, kind === 'a' ? decodeAudioFeatures(s.file.url, win, WIN, 'eng') : decodeVideoMotion(s.file.url, win, WIN)); return s.oc.get(key); };
+  const orig = (kind, win) => {
+    const key = kind + win;
+    if (!s.oc.has(key)) {
+      const p = Promise.resolve().then(() => (kind === 'a' ? decodeAudioFeatures(s.file.url, win, WIN, 'eng') : decodeVideoMotion(s.file.url, win, WIN))).catch((e) => { if (s.oc.get(key) === p) s.oc.delete(key); throw e; });
+      s.oc.set(key, p);
+    }
+    return s.oc.get(key);
+  };
   const results = [];
   for (let wi = 0; wi < starts.length; wi++) {
     const win = starts[wi];

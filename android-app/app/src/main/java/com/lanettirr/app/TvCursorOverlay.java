@@ -34,6 +34,10 @@ public final class TvCursorOverlay extends View {
     private long lastMoveTime = 0L;
     private int holdSteps = 0;
     private boolean clicking = false;
+    private final Runnable clearClickingRunnable = () -> {
+        clicking = false;
+        invalidate();
+    };
 
     public TvCursorOverlay(Context ctx) {
         super(ctx);
@@ -152,13 +156,18 @@ public final class TvCursorOverlay extends View {
             || code == KeyEvent.KEYCODE_NUMPAD_ENTER
             || code == KeyEvent.KEYCODE_BUTTON_A) {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) {
+                int w = getWidth();
+                int h = getHeight();
+                if (w <= 0 || h <= 0) return true;
+                if (cursorX < 0f || cursorY < 0f) {
+                    cursorX = w * 0.5f;
+                    cursorY = h * 0.35f;
+                }
                 clicking = true;
                 invalidate();
                 dispatchTap(cursorX, cursorY);
-                postDelayed(() -> {
-                    clicking = false;
-                    invalidate();
-                }, 140L);
+                removeCallbacks(clearClickingRunnable);
+                postDelayed(clearClickingRunnable, 140L);
                 return true;
             }
             return action == KeyEvent.ACTION_UP;
@@ -171,14 +180,16 @@ public final class TvCursorOverlay extends View {
         if (targetWebView == null) return;
         long downTime = SystemClock.uptimeMillis();
         MotionEvent down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0);
-        MotionEvent up = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, x, y, 0);
+        MotionEvent up = null;
         try {
             targetWebView.dispatchTouchEvent(down);
+            long upTime = Math.max(downTime, SystemClock.uptimeMillis());
+            up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0);
             targetWebView.dispatchTouchEvent(up);
         } catch (Throwable ignored) {
         } finally {
             down.recycle();
-            up.recycle();
+            if (up != null) up.recycle();
         }
     }
 

@@ -2,6 +2,7 @@
 
 const CATALOG_TTL_MS = 45 * 60 * 1000;
 const IMDB_TTL_MS = 12 * 60 * 60 * 1000;
+const NEGATIVE_TTL_MS = 30 * 1000;
 const TMDB_IMG = "https://image.tmdb.org/t/p/w500";
 const TMDB_BG = "https://image.tmdb.org/t/p/w1280";
 
@@ -86,7 +87,7 @@ const DEFAULT_TR_CATALOG_KEYS = [
 
 function resolveLocale(langs) {
   const arr = Array.isArray(langs) ? langs : (typeof langs === "string" && langs ? [langs] : []);
-  const first = String(arr[0] || "en").trim().toLowerCase();
+  const first = String(arr[0] || "en").trim().toLowerCase().replace(/-/g, "_");
   const base = first.split("_")[0];
   const entry = LANG_REGION_MAP[first] || LANG_REGION_MAP[base] || LANG_REGION_MAP.en;
   return {
@@ -147,11 +148,12 @@ function createTrCatalogManager(opts = {}) {
   async function resolveImdbId(tmdbType, tmdbId) {
     const ck = tmdbType + ":" + tmdbId;
     const hit = imdbCache.get(ck);
-    if (hit && Date.now() - hit.t < IMDB_TTL_MS) return hit.v;
+    if (hit && Date.now() - hit.t < (hit.ttl || IMDB_TTL_MS)) return hit.v;
     const j = await tmdbFetchJson("/" + tmdbType + "/" + tmdbId + "/external_ids", {}, "en-US");
+    if (!j) return null;
     const imdb = (j && typeof j.imdb_id === "string" && /^tt\d+$/.test(j.imdb_id)) ? j.imdb_id : null;
     if (imdbCache.size > 2000) imdbCache.delete(imdbCache.keys().next().value);
-    imdbCache.set(ck, { t: Date.now(), v: imdb });
+    imdbCache.set(ck, { t: Date.now(), ttl: imdb ? IMDB_TTL_MS : NEGATIVE_TTL_MS, v: imdb });
     return imdb;
   }
 
@@ -205,7 +207,7 @@ function createTrCatalogManager(opts = {}) {
   function findItemByCatalogId(catId, type, fallbackLangs) {
     const cid = String(catId || "").trim();
     const normType = String(type || "").toLowerCase() === "tv" ? "series" : String(type || "").toLowerCase();
-    const gm = cid.match(/^lanettirr_cat_([a-z]{2}(?:_[a-z]{2})?)_(.+)$/i);
+    const gm = cid.match(/^lanettirr_cat_([a-z]{2,3}(?:_[a-z]{2})?)_(.+)$/i);
     if (gm) {
       const loc = resolveLocale([gm[1].toLowerCase()]);
       const items = buildItemsForLocale(loc);
@@ -234,7 +236,11 @@ function createTrCatalogManager(opts = {}) {
       const loc = resolveLocale(fallbackLangs);
       const items = buildItemsForLocale(loc);
       for (const item of items) {
-        if (item.id === cid) return { item, type: item.type === "both" ? (normType === "series" ? "series" : "movie") : item.type, loc };
+        if (item.id && item.id === cid) return { item, type: item.type === "both" ? (normType === "series" ? "series" : "movie") : item.type, loc };
+        if (item.idBase) {
+          if (cid === item.idBase + "_movie") return { item, type: "movie", loc };
+          if (cid === item.idBase + "_series" || cid === item.idBase + "_tv") return { item, type: "series", loc };
+        }
       }
     }
     return null;
@@ -247,13 +253,18 @@ function createTrCatalogManager(opts = {}) {
     const loc = match.loc;
     const tmdbType = mediaType === "series" ? "tv" : "movie";
     const skip = Math.max(0, parseInt(extra.skip || "0", 10) || 0);
-    const page = Math.floor(skip / 20) + 1;
+    const rawPage = Math.floor(skip / 20) + 1;
+    if (rawPage > 500) return { metas: [] };
+    const page = Math.min(500, rawPage);
+    const offsetInPage = skip % 20;
     const genre = String(extra.genre || "").trim();
     const search = String(extra.search || "").trim();
 
     const cacheKey = [loc.langKey, catId, mediaType, page, genre, search.toLowerCase()].join("|");
     const hit = catalogCache.get(cacheKey);
-    if (hit && Date.now() - hit.t < CATALOG_TTL_MS) return hit.data;
+    if (hit && Date.now() - hit.t < (hit.ttl || CATALOG_TTL_MS)) {
+      return offsetInPage ? { metas: hit.data.metas.slice(offsetInPage) } : hit.data;
+    }
 
     let data = null;
     if (search) {
@@ -263,6 +274,10 @@ function createTrCatalogManager(opts = {}) {
       const gid = resolveGenreId(mediaType, genre);
       if (gid) params.with_genres = String(gid);
       data = await tmdbFetchJson("/discover/" + tmdbType, params, loc.tmdbLang);
+    }
+
+    if (!data || !Array.isArray(data.results)) {
+      return { metas: [] };
     }
 
     const rawList = Array.isArray(data && data.results) ? data.results.slice(0, 20) : [];
@@ -292,8 +307,8 @@ function createTrCatalogManager(opts = {}) {
     await Promise.all(workers);
     const out = { metas: metas.filter(Boolean) };
     if (catalogCache.size > 150) catalogCache.delete(catalogCache.keys().next().value);
-    catalogCache.set(cacheKey, { t: Date.now(), data: out });
-    return out;
+    catalogCache.set(cacheKey, { t: Date.now(), ttl: CATALOG_TTL_MS, data: out });
+    return offsetInPage ? { metas: out.metas.slice(offsetInPage) } : out;
   }
 
   function buildNuvioTrCatalogJs(origin, prefix) {

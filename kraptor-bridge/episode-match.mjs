@@ -22,11 +22,14 @@ export function preserveSpecialSeason(code, repo, name) {
 
 export function matchesEpisode(result, season, episode) {
   const text = [result.name, result.title, result.description].filter(Boolean).join(' ');
-  const patterns = [/(?:^|\W)S(\d{1,3})\s*E(\d{1,3})(?:\W|$)/gi, /(?:^|\W)(\d{1,3})[xX](\d{1,3})(?:\W|$)/g];
-  for (const pattern of patterns) {
-    for (const match of text.matchAll(pattern)) {
-      if (Number(match[1]) !== season || Number(match[2]) !== episode) return false;
-    }
+  for (const match of text.matchAll(/(?:^|\W)S(\d{1,3})\s*E(\d{1,3})(?:\W|$)/gi)) {
+    if (Number(match[1]) !== season || Number(match[2]) !== episode) return false;
+  }
+  for (const match of text.matchAll(/(?:^|\W)(\d{1,2})[xX](\d{1,3})(?:\W|$)/g)) {
+    const s = Number(match[1]);
+    const e = Number(match[2]);
+    if (s >= 240 && e >= 240) continue;
+    if (s !== season || e !== episode) return false;
   }
   return true;
 }

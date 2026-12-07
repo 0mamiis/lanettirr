@@ -30,9 +30,10 @@ public final class LogBuffer {
     }
 
     public static synchronized List<String> tail(int n) {
+        if (n <= 0) return new ArrayList<>();
         List<String> all = new ArrayList<>(LINES);
         if (all.size() <= n) return all;
-        return all.subList(all.size() - n, all.size());
+        return new ArrayList<>(all.subList(all.size() - n, all.size()));
     }
 
     public static synchronized void clear() {

@@ -4,8 +4,11 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Process;
 import android.provider.Settings;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -43,9 +46,16 @@ public final class ApkUpdater {
     public static final String RELEASES_API = "https://api.github.com/repos/" + REPO + "/releases/latest";
 
     public static String getDeviceAbi() {
-        if (Build.SUPPORTED_64_BIT_ABIS != null) {
-            for (String abi : Build.SUPPORTED_64_BIT_ABIS) {
-                if ("arm64-v8a".equals(abi)) return "arm64-v8a";
+        if (Process.is64Bit()) {
+            if (Build.SUPPORTED_64_BIT_ABIS != null) {
+                for (String abi : Build.SUPPORTED_64_BIT_ABIS) {
+                    if ("arm64-v8a".equals(abi)) return "arm64-v8a";
+                }
+            }
+            if (Build.SUPPORTED_ABIS != null) {
+                for (String abi : Build.SUPPORTED_ABIS) {
+                    if ("arm64-v8a".equals(abi)) return "arm64-v8a";
+                }
             }
         }
         return "armeabi-v7a";
@@ -237,15 +247,20 @@ public final class ApkUpdater {
 
             HttpURLConnection conn = null;
             try {
-                String expectedSha = null;
-                if (info.shaUrl != null && isAllowedUrl(info.shaUrl)) {
-                    if (cb != null) cb.onProgress(0, 0, info.apkSize, "SHA-256 bilgisi alınıyor...");
-                    String shaTxt = fetchSmallText(info.shaUrl, "text/plain");
-                    Matcher m = HEX64.matcher(shaTxt);
-                    if (m.find()) {
-                        expectedSha = m.group(1).toLowerCase(Locale.ROOT);
-                    }
+                String installedVersion = getInstalledVersion(appCtx);
+                if (info.latestVersion == null || compareSemver(info.latestVersion, installedVersion) <= 0) {
+                    throw new IOException("Güncelleme sürümü mevcut sürümden daha yeni değil.");
                 }
+                if (info.shaUrl == null || !isAllowedUrl(info.shaUrl)) {
+                    throw new IOException("SHA-256 doğrulama dosyası bulunamadı.");
+                }
+                if (cb != null) cb.onProgress(0, 0, info.apkSize, "SHA-256 bilgisi alınıyor...");
+                String shaTxt = fetchSmallText(info.shaUrl, "text/plain");
+                Matcher m = HEX64.matcher(shaTxt);
+                if (!m.find()) {
+                    throw new IOException("SHA-256 doğrulama dosyası geçersiz.");
+                }
+                String expectedSha = m.group(1).toLowerCase(Locale.ROOT);
 
                 if (cb != null) cb.onProgress(0, 0, info.apkSize, "İndiriliyor...");
                 conn = openFollowingAllowedRedirects(info.apkUrl, "application/octet-stream");
@@ -293,20 +308,38 @@ public final class ApkUpdater {
                 }
 
                 String actualSha = toHex(md.digest());
-                if (expectedSha != null && !expectedSha.equals(actualSha)) {
+                if (!expectedSha.equals(actualSha)) {
                     throw new IOException("SHA-256 doğrulaması başarısız! Dosya bozuk olabilir.");
                 }
 
-                // Validate APK package identity before exposing via provider
-                PackageInfo pi = appCtx.getPackageManager().getPackageArchiveInfo(partFile.getAbsolutePath(), 0);
+                // Validate APK package identity, version (anti-downgrade), and signing certificate
+                int sigFlags = getSigningFlags();
+                PackageInfo pi = appCtx.getPackageManager().getPackageArchiveInfo(partFile.getAbsolutePath(), sigFlags);
                 if (pi == null || !appCtx.getPackageName().equals(pi.packageName)) {
                     throw new IOException("APK paket adı uyuşmuyor.");
                 }
+                if (pi.versionName == null || compareSemver(pi.versionName, installedVersion) <= 0) {
+                    throw new IOException("APK sürümü mevcut sürümden daha yeni değil.");
+                }
+                Set<String> installedCerts = getInstalledSigningDigests(appCtx);
+                Set<String> apkCerts = extractSigningDigests(pi);
+                if (installedCerts.isEmpty() || apkCerts.isEmpty() || !installedCerts.equals(apkCerts)) {
+                    throw new IOException("APK imza sertifikası mevcut kurulumla eşleşmiyor.");
+                }
 
-                if (finalFile.exists()) finalFile.delete();
+                File bakFile = new File(parent, finalFile.getName() + ".bak");
+                if (bakFile.exists()) bakFile.delete();
+                boolean hadExisting = finalFile.exists();
+                if (hadExisting && !finalFile.renameTo(bakFile)) {
+                    throw new IOException("Mevcut APK yedeklenemedi.");
+                }
                 if (!partFile.renameTo(finalFile)) {
+                    if (hadExisting && bakFile.exists()) {
+                        bakFile.renameTo(finalFile);
+                    }
                     throw new IOException("APK dosyası kaydedilemedi.");
                 }
+                if (bakFile.exists()) bakFile.delete();
 
                 LogBuffer.add("updater", "Downloaded & verified APK (" + downloaded + "B, sha256=" + actualSha.substring(0, 12) + "...)");
                 if (cb != null) cb.onReady(finalFile);
@@ -372,26 +405,70 @@ public final class ApkUpdater {
                 throw new IOException("İzin verilmeyen sunucu: " + current);
             }
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
-            conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestProperty("User-Agent", "Lanettirr-Android-Updater");
-            if (accept != null) conn.setRequestProperty("Accept", accept);
-            int code = conn.getResponseCode();
-            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                String loc = conn.getHeaderField("Location");
+            try {
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(READ_TIMEOUT_MS);
+                conn.setRequestProperty("User-Agent", "Lanettirr-Android-Updater");
+                if (accept != null) conn.setRequestProperty("Accept", accept);
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    if (loc == null || loc.trim().isEmpty()) throw new IOException("Boş yönlendirme");
+                    current = new URL(new URL(current), loc.trim()).toString();
+                    continue;
+                }
+                if (code < 200 || code >= 300) {
+                    conn.disconnect();
+                    throw new IOException("HTTP " + code);
+                }
+                return conn;
+            } catch (IOException e) {
                 conn.disconnect();
-                if (loc == null || loc.trim().isEmpty()) throw new IOException("Boş yönlendirme");
-                current = new URL(new URL(current), loc.trim()).toString();
-                continue;
+                throw e;
             }
-            if (code < 200 || code >= 300) {
-                conn.disconnect();
-                throw new IOException("HTTP " + code);
-            }
-            return conn;
         }
         throw new IOException("Çok fazla yönlendirme");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static int getSigningFlags() {
+        return Build.VERSION.SDK_INT >= 28
+            ? PackageManager.GET_SIGNING_CERTIFICATES
+            : PackageManager.GET_SIGNATURES;
+    }
+
+    private static Set<String> getInstalledSigningDigests(Context ctx) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), getSigningFlags());
+            return extractSigningDigests(pi);
+        } catch (Throwable t) {
+            return Collections.emptySet();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Set<String> extractSigningDigests(PackageInfo pi) {
+        Set<String> out = new HashSet<>();
+        if (pi == null) return out;
+        Signature[] sigs = null;
+        if (Build.VERSION.SDK_INT >= 28 && pi.signingInfo != null) {
+            SigningInfo si = pi.signingInfo;
+            sigs = si.hasMultipleSigners() ? si.getApkContentsSigners() : si.getSigningCertificateHistory();
+        } else {
+            sigs = pi.signatures;
+        }
+        if (sigs == null) return out;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            for (Signature sig : sigs) {
+                if (sig == null) continue;
+                md.reset();
+                out.add(toHex(md.digest(sig.toByteArray())));
+            }
+        } catch (Throwable ignored) {}
+        return out;
     }
 
     private static String toHex(byte[] bytes) {

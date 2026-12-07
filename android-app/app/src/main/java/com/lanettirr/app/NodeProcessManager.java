@@ -27,6 +27,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -51,7 +52,8 @@ public final class NodeProcessManager {
     private static final Set<String> BLOCKED_ENV_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
         "BASH_ENV", "ENV", "IFS", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS",
-        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PATH"
+        "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PATH",
+        "NODE_OPTIONS", "FFMPEG_PATH", "CURL_BIN", "PORT", "BB_PORT"
     )));
 
     private final Context appContext;
@@ -62,6 +64,9 @@ public final class NodeProcessManager {
 
     private final Map<String, Process> processes = new ConcurrentHashMap<>();
     private final Map<String, AtomicInteger> restartCounts = new ConcurrentHashMap<>();
+    private final Map<String, Thread> readerThreads = new ConcurrentHashMap<>();
+    private final Object lifecycleLock = new Object();
+    private final AtomicLong runGeneration = new AtomicLong(0L);
 
     private volatile boolean stopping = false;
     private volatile boolean extracting = false;
@@ -248,14 +253,18 @@ public final class NodeProcessManager {
     }
 
     public void startAll(Runnable onStateChange) throws IOException {
-        this.stateCallback = onStateChange;
-        this.stopping = false;
-        this.lastError = null;
-        this.egressReady = false;
-        this.kraptorReady = false;
-        this.trhubReady = false;
-        this.megaReady = false;
-        this.restartCounts.clear();
+        final long gen;
+        synchronized (lifecycleLock) {
+            this.stateCallback = onStateChange;
+            this.stopping = false;
+            gen = this.runGeneration.incrementAndGet();
+            this.lastError = null;
+            this.egressReady = false;
+            this.kraptorReady = false;
+            this.trhubReady = false;
+            this.megaReady = false;
+            this.restartCounts.clear();
+        }
         notifyState();
 
         File nodeBin = new File(nativeLibDir, "libnode.so");
@@ -271,28 +280,32 @@ public final class NodeProcessManager {
         if (!logDir.exists()) logDir.mkdirs();
 
         final boolean is32 = is32BitDevice();
-        if (stopping) return;
-        Process pEgress = spawnNodeService("egress", new File(appRootDir, "egress"), "egress.mjs", is32 ? "--max-old-space-size=64" : "--max-old-space-size=96");
+        if (stopping || gen != runGeneration.get()) return;
+        Process pEgress = spawnNodeService("egress", new File(appRootDir, "egress"), "egress.mjs", is32 ? "--max-old-space-size=64" : "--max-old-space-size=96", gen);
+        if (pEgress == null) return;
         egressReady = waitTcp(pEgress, egressPort, 10000);
         LogBuffer.add("egress", (egressReady ? "Ready on :" : "Failed/timed out on :") + egressPort);
         notifyState();
 
-        if (stopping) return;
-        Process pKraptor = spawnNodeService("kraptor-bridge", new File(appRootDir, "kraptor-bridge"), "server.mjs", is32 ? "--max-old-space-size=96" : "--max-old-space-size=128");
+        if (stopping || gen != runGeneration.get()) return;
+        Process pKraptor = spawnNodeService("kraptor-bridge", new File(appRootDir, "kraptor-bridge"), "server.mjs", is32 ? "--max-old-space-size=96" : "--max-old-space-size=128", gen);
+        if (pKraptor == null) return;
         kraptorReady = waitTcp(pKraptor, bridgePort, 14000);
         LogBuffer.add("kraptor-bridge", (kraptorReady ? "Ready on :" : "Failed/timed out on :") + bridgePort);
         notifyState();
 
-        if (stopping) return;
-        Process pTrhub = spawnNodeService("trhub", new File(appRootDir, "trhub"), "hub.mjs", is32 ? "--max-old-space-size=128" : "--max-old-space-size=192");
+        if (stopping || gen != runGeneration.get()) return;
+        Process pTrhub = spawnNodeService("trhub", new File(appRootDir, "trhub"), "hub.mjs", is32 ? "--max-old-space-size=128" : "--max-old-space-size=192", gen);
+        if (pTrhub == null) return;
         trhubReady = waitHttp(pTrhub, "http://127.0.0.1:" + hubPort + "/en-repo/manifest.json", 20000) || waitTcp(pTrhub, hubPort, 2000);
         LogBuffer.add("trhub", (trhubReady ? "Ready on :" : "Failed/timed out on :") + hubPort);
         notifyState();
 
-        if (stopping) return;
-        Process pMega = spawnNodeService("mega-bridge", new File(appRootDir, "mega-bridge"), "index.js", is32 ? "--max-old-space-size=224" : "--max-old-space-size=320");
+        if (stopping || gen != runGeneration.get()) return;
+        Process pMega = spawnNodeService("mega-bridge", new File(appRootDir, "mega-bridge"), "index.js", is32 ? "--max-old-space-size=224" : "--max-old-space-size=320", gen);
+        if (pMega == null) return;
         megaReady = waitHttp(pMega, "http://127.0.0.1:17410/health", 25000);
-        if (!megaReady && !stopping) {
+        if (!megaReady && !stopping && gen == runGeneration.get()) {
             lastError = "mega-bridge :17410 yanit vermedi (loglari kontrol edin)";
             LogBuffer.add("mega-bridge", "ERROR: " + lastError);
         } else if (megaReady) {
@@ -301,9 +314,7 @@ public final class NodeProcessManager {
         notifyState();
     }
 
-    private Process spawnNodeService(final String name, final File workDir, final String scriptName, final String nodeOpts) throws IOException {
-        stopProcess(name);
-
+    private Process spawnNodeService(final String name, final File workDir, final String scriptName, final String nodeOpts, final long gen) throws IOException {
         File nodeBin = new File(nativeLibDir, "libnode.so");
         File scriptFile = new File(workDir, scriptName);
         if (!scriptFile.isFile()) {
@@ -317,62 +328,119 @@ public final class NodeProcessManager {
         Map<String, String> env = pb.environment();
         applyCommonEnv(env, nodeOpts);
 
-        LogBuffer.add(name, "Starting " + scriptName + " (" + nodeOpts + ")");
-        final long startMs = System.currentTimeMillis();
-        final Process proc = pb.start();
-        processes.put(name, proc);
+        final Process proc;
+        final long startMs;
+        synchronized (lifecycleLock) {
+            if (stopping || gen != runGeneration.get()) {
+                return null;
+            }
+            stopProcessLocked(name);
+            LogBuffer.add(name, "Starting " + scriptName + " (" + nodeOpts + ")");
+            startMs = System.currentTimeMillis();
+            proc = pb.start();
+            if (stopping || gen != runGeneration.get()) {
+                try { proc.destroyForcibly(); } catch (Throwable ignored) {}
+                return null;
+            }
+            processes.put(name, proc);
+        }
 
         Thread reader = new Thread(() -> {
-            File outLog = new File(logDir, name + ".out.log");
             try {
-                if (outLog.isFile() && outLog.length() > MAX_LOG_BYTES) {
-                    new FileOutputStream(outLog, false).close();
-                }
-            } catch (IOException ignored) {}
+                File outLog = new File(logDir, name + ".out.log");
+                long writtenBytes = 0L;
+                try {
+                    if (outLog.isFile() && outLog.length() > MAX_LOG_BYTES) {
+                        new FileOutputStream(outLog, false).close();
+                    } else if (outLog.isFile()) {
+                        writtenBytes = outLog.length();
+                    }
+                } catch (IOException ignored) {}
 
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8));
-                 OutputStreamWriter fw = new OutputStreamWriter(new FileOutputStream(outLog, true), StandardCharsets.UTF_8)) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    LogBuffer.add(name, line);
+                OutputStreamWriter fw = null;
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                     try {
-                        fw.write(line);
-                        fw.write('\n');
-                        fw.flush();
+                        fw = new OutputStreamWriter(new FileOutputStream(outLog, true), StandardCharsets.UTF_8);
                     } catch (IOException ignored) {}
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        LogBuffer.add(name, line);
+                        if (fw != null) {
+                            try {
+                                if (writtenBytes > MAX_LOG_BYTES) {
+                                    try { fw.close(); } catch (IOException ignored) {}
+                                    fw = new OutputStreamWriter(new FileOutputStream(outLog, false), StandardCharsets.UTF_8);
+                                    writtenBytes = 0L;
+                                }
+                                fw.write(line);
+                                fw.write('\n');
+                                fw.flush();
+                                writtenBytes += line.getBytes(StandardCharsets.UTF_8).length + 1L;
+                            } catch (IOException ignored) {}
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (fw != null) {
+                        try { fw.close(); } catch (IOException ignored) {}
+                    }
                 }
-            } catch (Throwable ignored) {}
 
-            int code = -1;
-            try { code = proc.waitFor(); } catch (InterruptedException ignored) {}
+                int code = -1;
+                try {
+                    code = proc.waitFor();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
 
-            if (processes.get(name) == proc) {
-                processes.remove(name);
-            }
-            if (!stopping) {
-                markReady(name, false);
-                LogBuffer.add(name, "Exited unexpectedly (code=" + code + ")");
-                notifyState();
+                processes.remove(name, proc);
+                if (!stopping && gen == runGeneration.get()) {
+                    markReady(name, false);
+                    LogBuffer.add(name, "Exited unexpectedly (code=" + code + ")");
+                    notifyState();
 
-                long livedMs = System.currentTimeMillis() - startMs;
-                AtomicInteger cnt = restartCounts.computeIfAbsent(name, k -> new AtomicInteger(0));
-                if (livedMs > 8000L && cnt.incrementAndGet() <= MAX_AUTO_RESTARTS) {
-                    LogBuffer.add(name, "Auto-restarting (" + cnt.get() + "/" + MAX_AUTO_RESTARTS + ")...");
-                    try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
-                    if (!stopping) {
+                    long livedMs = System.currentTimeMillis() - startMs;
+                    AtomicInteger cnt = restartCounts.computeIfAbsent(name, k -> new AtomicInteger(0));
+                    if (livedMs > 8000L && cnt.incrementAndGet() <= MAX_AUTO_RESTARTS) {
+                        LogBuffer.add(name, "Auto-restarting (" + cnt.get() + "/" + MAX_AUTO_RESTARTS + ")...");
                         try {
-                            spawnNodeService(name, workDir, scriptName, nodeOpts);
-                            boolean ok = waitForService(name);
-                            markReady(name, ok);
-                            notifyState();
-                        } catch (Throwable e) {
-                            LogBuffer.add(name, "Restart failed: " + e.getMessage());
+                            Thread.sleep(2000L);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                        if (!stopping && gen == runGeneration.get()) {
+                            try {
+                                Process restarted = spawnNodeService(name, workDir, scriptName, nodeOpts, gen);
+                                if (restarted != null && !stopping && gen == runGeneration.get()) {
+                                    boolean ok = waitForService(name);
+                                    if (!stopping && gen == runGeneration.get()) {
+                                        markReady(name, ok);
+                                        notifyState();
+                                    }
+                                }
+                            } catch (Throwable e) {
+                                LogBuffer.add(name, "Restart failed: " + e.getMessage());
+                            }
                         }
                     }
                 }
+            } finally {
+                readerThreads.remove(name, Thread.currentThread());
             }
         }, "lanettirr-log-" + name);
         reader.setDaemon(true);
+        synchronized (lifecycleLock) {
+            if (stopping || gen != runGeneration.get()) {
+                stopProcessLocked(name);
+                return null;
+            }
+            Thread prevReader = readerThreads.put(name, reader);
+            if (prevReader != null && prevReader != reader) {
+                prevReader.interrupt();
+            }
+        }
         reader.start();
         return proc;
     }
@@ -422,11 +490,11 @@ public final class NodeProcessManager {
         env.put("IS_ANDROID_APK", "1");
         env.put("MALLOC_ARENA_MAX", "2");
 
-        env.put("NU_CONC", is32 ? "5" : "8");
+        env.put("NU_CONC", is32 ? "3" : "4");
         env.put("UNPROVEN_CAP_MS", is32 ? "4000" : "4500");
-        env.put("BB_CONC", is32 ? "4" : "6");
-        env.put("BB_THREADS", is32 ? "3" : "5");
-        env.put("BB_HTTP_THREADS", is32 ? "4" : "8");
+        env.put("BB_CONC", is32 ? "3" : "4");
+        env.put("BB_THREADS", is32 ? "3" : "4");
+        env.put("BB_HTTP_THREADS", is32 ? "4" : "6");
         env.put("BB_DYN_MAX_PER_LANG", is32 ? "6" : "10");
         env.put("BB_DYN_MAX_TOTAL", is32 ? "20" : "32");
         env.put("MEGA_PROV_CONC", is32 ? "12" : "16");
@@ -491,22 +559,29 @@ public final class NodeProcessManager {
     }
 
     public void stopAll() {
-        stopping = true;
-        String[] order = new String[]{"mega-bridge", "trhub", "kraptor-bridge", "egress"};
-        for (String name : order) {
-            stopProcess(name);
+        synchronized (lifecycleLock) {
+            stopping = true;
+            runGeneration.incrementAndGet();
+            for (Thread t : readerThreads.values()) {
+                if (t != null) t.interrupt();
+            }
+            readerThreads.clear();
+            String[] order = new String[]{"mega-bridge", "trhub", "kraptor-bridge", "egress"};
+            for (String name : order) {
+                stopProcessLocked(name);
+            }
+            for (String name : processes.keySet().toArray(new String[0])) {
+                stopProcessLocked(name);
+            }
+            egressReady = false;
+            kraptorReady = false;
+            trhubReady = false;
+            megaReady = false;
         }
-        for (String name : processes.keySet().toArray(new String[0])) {
-            stopProcess(name);
-        }
-        egressReady = false;
-        kraptorReady = false;
-        trhubReady = false;
-        megaReady = false;
         notifyState();
     }
 
-    private void stopProcess(String name) {
+    private void stopProcessLocked(String name) {
         Process p = processes.remove(name);
         if (p == null) return;
         try {
@@ -568,6 +643,8 @@ public final class NodeProcessManager {
     private static void writeSmallText(File f, String text) {
         try (FileOutputStream fos = new FileOutputStream(f)) {
             fos.write(text.getBytes(StandardCharsets.UTF_8));
-        } catch (IOException ignored) {}
+        } catch (IOException e) {
+            LogBuffer.add("node", "WARN: failed to write " + f.getName() + ": " + e.getMessage());
+        }
     }
 }

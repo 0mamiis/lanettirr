@@ -6,7 +6,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const LIVE_DIR = process.env.LANETTIRR_LIVE_DIR || 'C:\\Users\\memin\\Lanettirr';
+const LIVE_DIR = process.env.LANETTIRR_LIVE_DIR || process.env.LANETTIRR_INSTALL_DIR || null;
 const DRY_RUN = process.argv.includes('--dry-run');
 const NO_RESTART = process.argv.includes('--no-restart');
 const NO_BUMP = process.argv.includes('--no-bump');
@@ -33,26 +33,38 @@ function readTrim(rel) {
   return fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').trim();
 }
 
+function collectJsFiles(dir, relBase = '', out = []) {
+  const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.build-cache', '.codex-attachments', 'build']);
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.isDirectory()) {
+      if (SKIP_DIRS.has(ent.name)) continue;
+      collectJsFiles(path.join(dir, ent.name), relBase ? relBase + '/' + ent.name : ent.name, out);
+    } else if (ent.isFile()) {
+      if (ent.name === 'quickjs-emscripten.global.js') continue;
+      if (/\.(?:js|mjs|cjs)$/i.test(ent.name)) {
+        out.push(relBase ? relBase + '/' + ent.name : ent.name);
+      }
+    }
+  }
+  return out;
+}
+
 function preflightChecks() {
   const branch = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { capture: true }).trim();
   if (branch !== 'main') throw new Error(`Expected branch 'main', got '${branch}'`);
 
   const status = run('git', ['status', '--porcelain'], { capture: true }).trim();
   if (!status) throw new Error('Working tree has no changes; refusing empty release.');
+  const statusLines = status.split(/\r?\n/).filter(Boolean);
+  const untracked = statusLines.filter((l) => l.startsWith('?? ')).map((l) => l.slice(3).trim());
+  if (untracked.length > 0) {
+    throw new Error(`Refusing release with unexpected untracked file(s): ${untracked.join(', ')}`);
+  }
 
   for (const rel of ['mega-bridge/lang-repos.json', 'mega-bridge/livetv-sources.json', 'mega-bridge/package.json', 'trhub/settings.json']) {
     JSON.parse(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'));
   }
-  for (const rel of [
-    'mega-bridge/index.js',
-    'mega-bridge/configure-ui.js',
-    'mega-bridge/muxer.js',
-    'mega-bridge/livetv.js',
-    'trhub/hub.mjs',
-    'scripts/daily-audit.mjs',
-    'scripts/publish-release.cjs',
-    'scripts/auto-release.cjs'
-  ]) {
+  for (const rel of collectJsFiles(REPO_ROOT)) {
     const full = path.join(REPO_ROOT, rel);
     if (fs.existsSync(full)) execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
   }
@@ -65,7 +77,7 @@ function preflightChecks() {
     if (!fs.existsSync(p)) throw new Error(`Missing release dependency asset: ${p}`);
   }
   console.log('[OK] Preflight checks passed.');
-  return status.split(/\r?\n/).filter(Boolean);
+  return statusLines;
 }
 
 function bumpPatchVersion() {
@@ -93,14 +105,24 @@ function bumpPatchVersion() {
     fs.writeFileSync(path.join(REPO_ROOT, 'mega-bridge/VERSION'), next + '\n', 'utf8');
 
     const pkgPath = path.join(REPO_ROOT, 'mega-bridge/package.json');
-    const pkgRaw = fs.readFileSync(pkgPath, 'utf8');
-    const pkgUpdated = pkgRaw.replace(/"version"\s*:\s*"[^"]+"/, `"version": "${next}"`);
-    fs.writeFileSync(pkgPath, pkgUpdated, 'utf8');
+    const pkgObj = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    pkgObj.version = next;
+    fs.writeFileSync(pkgPath, JSON.stringify(pkgObj, null, 2) + '\n', 'utf8');
+
+    const lockPath = path.join(REPO_ROOT, 'mega-bridge/package-lock.json');
+    if (fs.existsSync(lockPath)) {
+      const lockObj = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      lockObj.version = next;
+      if (lockObj.packages && lockObj.packages['']) {
+        lockObj.packages[''].version = next;
+      }
+      fs.writeFileSync(lockPath, JSON.stringify(lockObj, null, 2) + '\n', 'utf8');
+    }
 
     let manUpdated = manifestRaw.replace(/android:versionName="[^"]+"/, `android:versionName="${next}"`);
     manUpdated = manUpdated.replace(/android:versionCode="\d+"/, `android:versionCode="${nextCode}"`);
     fs.writeFileSync(manifestPath, manUpdated, 'utf8');
-    console.log(`[OK] Bumped all 4 version files: ${cur} -> ${next} (versionCode=${nextCode})`);
+    console.log(`[OK] Bumped all 5 version files: ${cur} -> ${next} (versionCode=${nextCode})`);
   }
   return { cur, next, nextCode };
 }
@@ -145,8 +167,8 @@ function isProtectedRel(rel) {
 }
 
 function syncToLiveDir() {
-  if (!fs.existsSync(LIVE_DIR)) {
-    console.log(`[WARN] Live dir not found, skipping sync: ${LIVE_DIR}`);
+  if (!LIVE_DIR || !fs.existsSync(LIVE_DIR)) {
+    console.log(`[WARN] Live dir not configured or not found, skipping sync: ${LIVE_DIR || '(unset)'}`);
     return 0;
   }
   let copied = 0;
@@ -177,7 +199,7 @@ function syncToLiveDir() {
 }
 
 async function restartAndVerifyLocal(expectedVersion) {
-  if (NO_RESTART || !fs.existsSync(LIVE_DIR)) return null;
+  if (NO_RESTART || !LIVE_DIR || !fs.existsSync(LIVE_DIR)) return null;
   const psExe = 'powershell.exe';
   const stopPs = path.join(LIVE_DIR, 'scripts', 'stop-all.ps1');
   const startPs = path.join(LIVE_DIR, 'scripts', 'start-all.ps1');
@@ -232,7 +254,8 @@ async function main() {
   syncToLiveDir();
   await restartAndVerifyLocal(next);
 
-  run('git', ['add', '-A']);
+  run('git', ['add', '-u']);
+  run('git', ['add', '--', 'VERSION', 'mega-bridge/VERSION', 'mega-bridge/package.json', 'mega-bridge/package-lock.json', 'android-app/app/src/main/AndroidManifest.xml']);
   const fullCommitMsg = COMMIT_MSG.includes(tag) ? COMMIT_MSG : `${COMMIT_MSG} (${tag})`;
   run('git', ['commit', '-m', fullCommitMsg]);
   run('git', ['tag', tag]);

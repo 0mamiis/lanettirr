@@ -43,18 +43,58 @@ function isPrivateOrLoopbackIpv4(ip) {
   return false;
 }
 
-function isPrivateOrLoopbackIpv6(rawHost) {
-  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
-  if (!host) return true;
-  if (host === '::' || host === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
-  if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
-  const v4m = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-  if (v4m) return isPrivateOrLoopbackIpv4(v4m[1]);
-  const v4hex = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-  if (v4hex) {
-    const hi = parseInt(v4hex[1], 16), lo = parseInt(v4hex[2], 16);
-    return isPrivateOrLoopbackIpv4([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.'));
+function parseIpv6Groups(rawHost) {
+  let host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!host) return null;
+  if (host.includes('.')) {
+    const lastColon = host.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const v4 = host.slice(lastColon + 1);
+    if (net.isIP(v4) !== 4) return null;
+    const octs = v4.split('.').map(Number);
+    host = host.slice(0, lastColon + 1)
+      + (((octs[0] << 8) | octs[1]).toString(16)) + ':'
+      + (((octs[2] << 8) | octs[3]).toString(16));
   }
+  const halves = host.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 1) return null;
+  const parts = halves.length === 2 ? [...left, ...new Array(missing).fill('0'), ...right] : left;
+  if (parts.length !== 8) return null;
+  const groups = [];
+  for (const p of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(p)) return null;
+    groups.push(parseInt(p, 16));
+  }
+  return groups;
+}
+
+function isPrivateOrLoopbackIpv6(rawHost) {
+  const g = parseIpv6Groups(rawHost);
+  if (!g) return true;
+  const z0_3 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
+  // ::/96 (unspecified, ::1 loopback, IPv4-compatible)
+  if (z0_3 && g[4] === 0 && g[5] === 0) return true;
+  // ::ffff:0:0/96 (IPv4-mapped)
+  if (z0_3 && g[4] === 0 && g[5] === 0xffff) {
+    return isPrivateOrLoopbackIpv4([(g[6] >> 8) & 255, g[6] & 255, (g[7] >> 8) & 255, g[7] & 255].join('.'));
+  }
+  // ::ffff:0:0:0/96 (SIIT)
+  if (z0_3 && g[4] === 0xffff && g[5] === 0) return true;
+  // 64:ff9b::/96 & 64:ff9b:1::/48 (NAT64)
+  if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 0x0001)) return true;
+  // 2002::/16 (6to4), 2001::/32 (Teredo), 100::/64 (discard)
+  if (g[0] === 0x2002) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+  // ULA fc00::/7, link-local fe80::/10, site-local fec0::/10, multicast ff00::/8
+  if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -389,10 +429,16 @@ function assertSafeFfmpegInput(u) {
   const s = String(u || '').trim();
   if (!s) throw new Error('Empty media input URL');
   if (s.startsWith('-')) throw new Error('Forbidden media input option');
-  if (/^(?:file|concat|subfile|pipe|crypto|data|fd|gopher|ftp|rtmp|rtsp|udp|tcp|smb|sftp):/i.test(s)) {
-    throw new Error('Forbidden media protocol');
+  if (/^https?:\/\//i.test(s)) {
+    let parsed;
+    try { parsed = new URL(s); } catch { throw new Error('Invalid media input URL'); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Forbidden media protocol');
+    }
+    return s;
   }
-  return s;
+  if (isSafeLocalMediaPath(s)) return s;
+  throw new Error('Forbidden media input');
 }
 
 function isLikelyHlsInput(url) {
@@ -462,7 +508,7 @@ function buildFfprobeHeaderArgs(url, rawHeaders) {
 function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, expectTs = false, maxBytes = 96 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     let p;
-    try { p = spawn(cmd, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+    try { p = spawn(cmd, args, { windowsHide: true, stdio: [inputBuf != null ? 'pipe' : 'ignore', 'pipe', 'pipe'] }); }
     catch (e) { reject(e); return; }
     const out = [];
     let outBytes = 0;
@@ -508,7 +554,7 @@ function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, 
       }
       resolve(binary ? buf : buf.toString('utf8'));
     });
-    if (inputBuf) {
+    if (inputBuf != null) {
       p.stdin.on('error', () => {});
       p.stdin.end(inputBuf);
     }
@@ -823,12 +869,20 @@ function correlateSeries(origBands, dubBands, maxLagSec, frameSec) {
 function correlateAsymmetric(origBands, dubBands, origStartSec, dubStartSec, maxLagSec, frameSec) {
   const nO = origBands?.[0]?.length || 0;
   const nD = dubBands?.[0]?.length || 0;
-  if (nO < 80 || nD <= nO + 10) return correlateSeries(origBands, dubBands, maxLagSec, frameSec);
+  if (nO < 20 || nD < 20) return { delayMs: 0, peak: 0, z: 0 };
+  const shiftMs = Math.round((origStartSec - dubStartSec) * 1000);
+  const maxLagMs = Math.round(maxLagSec * 1000);
+  const fallbackCorrelate = () => {
+    const res = correlateSeries(origBands, dubBands, maxLagSec, frameSec);
+    const adjusted = Math.max(-maxLagMs, Math.min(maxLagMs, (res.delayMs || 0) + shiftMs));
+    return { delayMs: adjusted, peak: res.peak, z: res.z };
+  };
+  if (nO < 80 || nD <= nO + 10) return fallbackCorrelate();
   const baseShift = Math.round((origStartSec - dubStartSec) / frameSec);
   const maxLag = Math.floor(maxLagSec / frameSec);
   const minLag = Math.max(-maxLag, baseShift - (nD - nO));
   const maxValidLag = Math.min(maxLag, baseShift);
-  if (maxValidLag - minLag < 40) return correlateSeries(origBands, dubBands, maxLagSec, frameSec);
+  if (maxValidLag - minLag < 40) return fallbackCorrelate();
   let size = 1;
   while (size < nO + nD) size <<= 1;
   const span = maxValidLag - minLag + 1;
@@ -1568,6 +1622,33 @@ async function resolveDubInputUrl(cand) {
     const u = String(cand.url);
     const looksHls = isLikelyHlsInput(u);
     if (!looksHls) {
+      if (/^https?:\/\//i.test(u)) {
+        if (!(await isSafeMuxTargetAsync(u))) {
+          throw Object.assign(new Error('Forbidden mux target'), { status: 403 });
+        }
+        let resolvedUrl = u;
+        try {
+          const hdrs = buildFetchHeaders(cand.headers);
+          let probe = await safeMuxFetch(u, { method: 'HEAD', headers: hdrs, signal: AbortSignal.timeout(5000) });
+          try { await probe.res.body?.cancel(); } catch {}
+          if (probe.res.status === 405 || probe.res.status === 501) {
+            probe = await safeMuxFetch(u, {
+              method: 'GET',
+              headers: { ...hdrs, Range: 'bytes=0-0' },
+              signal: AbortSignal.timeout(5000),
+            });
+            try { await probe.res.body?.cancel(); } catch {}
+          }
+          if (probe.finalUrl) resolvedUrl = probe.finalUrl;
+        } catch (e) {
+          if (e && e.status === 403) throw e;
+          cand._resolvedUrlExpiresAt = Date.now() + TRANSIENT_PROBE_RETRY_MS;
+        }
+        return { url: resolvedUrl, audioOnly: false, aidx: null, masterFrameRate: 0, lowestVideoVariantUrl: '', hasDiscontinuity: false };
+      }
+      if (!isSafeLocalMediaPath(u)) {
+        throw Object.assign(new Error('Forbidden media input'), { status: 403 });
+      }
       return { url: u, audioOnly: false, aidx: null, masterFrameRate: 0, lowestVideoVariantUrl: '', hasDiscontinuity: false };
     }
     try {
@@ -1686,7 +1767,8 @@ async function resolveDubInputUrl(cand) {
         lowestVideoVariantUrl: '',
         hasDiscontinuity: /#EXT-X-DISCONTINUITY\b/i.test(txt),
       };
-    } catch {
+    } catch (e) {
+      if (e && e.status === 403) throw e;
       cand._resolvedUrlExpiresAt = Date.now() + TRANSIENT_PROBE_RETRY_MS;
       return { url: u, audioOnly: false, aidx: null, masterFrameRate: 0, lowestVideoVariantUrl: '', hasDiscontinuity: null };
     }
@@ -1792,6 +1874,9 @@ function makeSilenceSegment(tsOffsetSec, durSec, channels = 2) {
     '-f', 'mpegts', 'pipe:1',
   ], { timeout: 15000, binary: true, expectTs: true });
   silentCache.set(key, p);
+  p.catch(() => {
+    if (silentCache.get(key) === p) silentCache.delete(key);
+  });
   if (silentCache.size > 120) {
     const first = silentCache.keys().next().value;
     silentCache.delete(first);
@@ -2175,8 +2260,13 @@ function startRollingVideoCopy(session, startSeg, opts = {}) {
     if (err.length > 4000) err = err.slice(-2000);
   });
   proc.on('error', (e) => {
+    clearInterval(worker.pollTimer);
+    clearInterval(worker.governorTimer);
+    clearTimeout(worker.stopFallback);
     worker.failed = true;
+    worker.done = true;
     worker.err = e.message;
+    if (session.rolling === worker) session.rolling = null;
   });
   worker.pollTimer = setInterval(() => {
     worker.rowQueue = worker.rowQueue.then(processCsvRows).catch(() => {});
@@ -2986,6 +3076,7 @@ async function getDubAudioSegment(session, dubIdx, n) {
 function prefetchDubSegment(session, dubIdx, n) {
   const dub = session.dubs[dubIdx];
   if (!dub || !dub._syncDone) return;
+  const genAtStart = dub._syncGen || 0;
   const win = segWindow(session, n);
   if (!win) return;
   const tsOff = win.start + (session.info.startTime || 0);
@@ -3004,6 +3095,9 @@ function prefetchDubSegment(session, dubIdx, n) {
         const delayMs = await resolveSegmentDelayMs(session, cand, segCenterSec, true);
         const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast);
         if (buf && buf.length > 512) {
+          if (genAtStart !== (dub._syncGen || 0)) {
+            return { buf, noStore: true };
+          }
           dub._activeCandIdx = ci;
           if (!cand._segAppliedDelay) cand._segAppliedDelay = new Map();
           cand._segAppliedDelay.set(n, delayMs);
@@ -3628,12 +3722,29 @@ async function tryFailoverSessionVideo(session, reason, opts = {}) {
     if (session._syncCache instanceof Map) session._syncCache.clear();
     try {
       await ensureSessionInitialized(session);
+      session._syncStarted = false;
+      const resetSyncState = (target) => {
+        if (!target) return;
+        target._syncDone = false;
+        target._syncStarted = false;
+        target._syncPromise = null;
+        target._syncResult = null;
+        target._delayMs = undefined;
+        target._tempo = 1.0;
+        target._warmupStarted = false;
+        target._isPiecewiseSync = false;
+        target._syncAnchors = [];
+        target._failedAnchorBuckets = null;
+        target._anchorInFlight = null;
+        target._segAppliedDelay = null;
+        target._syncGen = (target._syncGen || 0) + 1;
+      };
       for (let di = 0; di < (session.dubs?.length || 0); di++) {
         const d = session.dubs[di];
-        d._syncDone = false;
-        d._syncStarted = false;
-        d._syncPromise = null;
-        d._syncGen = (d._syncGen || 0) + 1;
+        resetSyncState(d);
+        if (Array.isArray(d.fallbacks)) {
+          for (const fb of d.fallbacks) resetSyncState(fb);
+        }
         removeDubCache(session, di);
       }
       startAllSyncMeasurements(session);
@@ -3681,8 +3792,13 @@ function sendBuf(req, res, buf, contentType, extraHeaders = {}) {
   const range = req.headers.range;
   const rm = range && /^bytes=(\d*)-(\d*)$/i.exec(String(range).trim());
   if (rm) {
+    if ((rm[1] === '' && rm[2] === '') || (rm[1] === '' && !(Number(rm[2]) > 0))) {
+      res.writeHead(416, { ...base, 'Content-Range': 'bytes */' + total });
+      res.end();
+      return;
+    }
     const start = rm[1] === '' ? Math.max(0, total - Number(rm[2])) : Number(rm[1]);
-    const end = rm[2] === '' ? total - 1 : Math.min(total - 1, Number(rm[2]));
+    const end = (rm[1] === '' || rm[2] === '') ? total - 1 : Math.min(total - 1, Number(rm[2]));
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= total) {
       res.writeHead(416, { ...base, 'Content-Range': 'bytes */' + total });
       res.end();
@@ -3879,5 +3995,9 @@ module.exports = {
   setDiagHook,
   langDisplayName,
   iso3,
+  assertSafeFfmpegInput,
+  correlateAsymmetric,
+  sendBuf,
+  isSafeMuxTargetAsync,
 };
 

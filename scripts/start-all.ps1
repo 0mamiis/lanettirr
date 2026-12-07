@@ -29,8 +29,13 @@ if (Test-Path -LiteralPath $envFile) {
         if ($idx -le 0) { continue }
         $key = $line.Substring(0, $idx).Trim()
         $val = $line.Substring($idx + 1).Trim()
+        $isQuoted = $false
         if (($val.Length -ge 2) -and ((($val.StartsWith('"')) -and ($val.EndsWith('"'))) -or (($val.StartsWith("'")) -and ($val.EndsWith("'"))))) {
             $val = $val.Substring(1, $val.Length - 2)
+            $isQuoted = $true
+        }
+        if (-not $isQuoted) {
+            $val = ($val -replace '\s+#.*$', '').Trim()
         }
         if (-not [string]::IsNullOrWhiteSpace($key)) {
             [Environment]::SetEnvironmentVariable($key, $val, 'Process')
@@ -250,29 +255,45 @@ if ($tunnelEnabled) {
         $cfExe = Join-Path $Root 'cloudflared.exe'
     }
     if ($cfExe) {
-        $cfOut = Join-Path $LogDir 'cloudflared.out.log'
-        $cfErr = Join-Path $LogDir 'cloudflared.err.log'
-        Remove-Item -LiteralPath $cfErr -Force -ErrorAction SilentlyContinue
-        $cfProc = Start-Process -FilePath $cfExe -ArgumentList @('tunnel', '--url', ('http://127.0.0.1:' + $megaP), '--no-autoupdate') -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $cfOut -RedirectStandardError $cfErr -PassThru
-        $tracked.Add([PSCustomObject]@{ name = 'cloudflared'; port = 0; pid = $cfProc.Id; startedAt = (Get-Date).ToString('o') })
-        Write-Host ('[BASLAT] cloudflared (PID ' + $cfProc.Id + '), tunel URL bekleniyor...') -ForegroundColor Cyan
-        $tunnelUrl = ''
-        $deadline = (Get-Date).AddSeconds(20)
-        while ((Get-Date) -lt $deadline) {
-            if (Test-Path -LiteralPath $cfErr) {
-                $txt = Get-Content -LiteralPath $cfErr -Raw -ErrorAction SilentlyContinue
-                if ($txt -match 'https://[a-z0-9-]+\.trycloudflare\.com') {
-                    $tunnelUrl = $Matches[0]
-                    break
+        $cfAlive = $null
+        for ($ti = $tracked.Count - 1; $ti -ge 0; $ti--) {
+            if ($tracked[$ti].name -eq 'cloudflared') {
+                $oldPid = [int]$tracked[$ti].pid
+                $oldProc = if ($oldPid -gt 0) { Get-Process -Id $oldPid -ErrorAction SilentlyContinue } else { $null }
+                if ($oldProc -and ($oldProc.ProcessName -ieq 'cloudflared') -and (-not $cfAlive)) {
+                    $cfAlive = $tracked[$ti]
+                } else {
+                    $tracked.RemoveAt($ti)
                 }
             }
-            Start-Sleep -Milliseconds 500
         }
-        if ($tunnelUrl) {
-            Set-Content -LiteralPath (Join-Path $RuntimeDir 'tunnel-url.txt') -Value $tunnelUrl -Encoding UTF8
-            Write-Host ('[OK] Tunel URL: ' + $tunnelUrl) -ForegroundColor Green
+        if ($cfAlive) {
+            Write-Host ('[ATLA] cloudflared zaten calisiyor (PID ' + $cfAlive.pid + ').') -ForegroundColor DarkGray
         } else {
-            Write-Warning 'cloudflared tunel URL 20 saniye icinde alinamadi.'
+            $cfOut = Join-Path $LogDir 'cloudflared.out.log'
+            $cfErr = Join-Path $LogDir 'cloudflared.err.log'
+            Remove-Item -LiteralPath $cfErr -Force -ErrorAction SilentlyContinue
+            $cfProc = Start-Process -FilePath $cfExe -ArgumentList @('tunnel', '--url', ('http://127.0.0.1:' + $megaP), '--no-autoupdate') -WorkingDirectory $Root -WindowStyle Hidden -RedirectStandardOutput $cfOut -RedirectStandardError $cfErr -PassThru
+            $tracked.Add([PSCustomObject]@{ name = 'cloudflared'; port = 0; pid = $cfProc.Id; startedAt = (Get-Date).ToString('o') })
+            Write-Host ('[BASLAT] cloudflared (PID ' + $cfProc.Id + '), tunel URL bekleniyor...') -ForegroundColor Cyan
+            $tunnelUrl = ''
+            $deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Date) -lt $deadline) {
+                if (Test-Path -LiteralPath $cfErr) {
+                    $txt = Get-Content -LiteralPath $cfErr -Raw -ErrorAction SilentlyContinue
+                    if ($txt -match 'https://[a-z0-9-]+\.trycloudflare\.com') {
+                        $tunnelUrl = $Matches[0]
+                        break
+                    }
+                }
+                Start-Sleep -Milliseconds 500
+            }
+            if ($tunnelUrl) {
+                Set-Content -LiteralPath (Join-Path $RuntimeDir 'tunnel-url.txt') -Value $tunnelUrl -Encoding UTF8
+                Write-Host ('[OK] Tunel URL: ' + $tunnelUrl) -ForegroundColor Green
+            } else {
+                Write-Warning 'cloudflared tunel URL 20 saniye icinde alinamadi.'
+            }
         }
     } else {
         Write-Warning 'ENABLE_TUNNEL=1 ancak cloudflared bulunamadi (winget install Cloudflare.cloudflared).'

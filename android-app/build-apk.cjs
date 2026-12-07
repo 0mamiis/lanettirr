@@ -28,8 +28,9 @@ function findSdk() {
   const candidates = [
     process.env.ANDROID_HOME,
     process.env.ANDROID_SDK_ROOT,
-    'C:/Users/memin/Documents/Codex/2026-10-19/knk-x20/work/android-sdk',
-    path.join(process.env.LOCALAPPDATA || '', 'Android', 'Sdk')
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk') : '',
+    process.env.HOME ? path.join(process.env.HOME, 'Android', 'Sdk') : '',
+    process.env.HOME ? path.join(process.env.HOME, 'Library', 'Android', 'sdk') : ''
   ].filter(Boolean);
   for (const c of candidates) {
     if (fs.existsSync(path.join(c, 'build-tools')) && fs.existsSync(path.join(c, 'platforms'))) {
@@ -37,6 +38,16 @@ function findSdk() {
     }
   }
   throw new Error('Android SDK not found. Set ANDROID_HOME or ANDROID_SDK_ROOT.');
+}
+
+function findPython() {
+  for (const bin of ['python3', 'python']) {
+    try {
+      execFileSync(bin, ['--version'], { stdio: 'ignore', windowsHide: true });
+      return bin;
+    } catch (_) {}
+  }
+  throw new Error('Python 3 not found in PATH (tried python3, python).');
 }
 
 function highestSubdir(parent) {
@@ -64,6 +75,7 @@ function run(bin, args, opts = {}) {
   try {
     const out = execFileSync(bin, args, {
       cwd: opts.cwd || ANDROID_APP_DIR,
+      env: opts.env ? { ...process.env, ...opts.env } : process.env,
       stdio: opts.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
       maxBuffer: 32 * 1024 * 1024,
       windowsHide: true
@@ -219,7 +231,8 @@ function main() {
     '            mc += 1',
     'print(f"Split cs-runtime.jar -> main={mc} classes, j$={dc} classes, skipped_java={sc}")'
   ].join('\n');
-  run('python', ['-c', pySplit, csRuntimeJar, csMainJar, csDesugarJar], { label: 'split cs-runtime' });
+  const pythonBin = findPython();
+  run(pythonBin, ['-c', pySplit, csRuntimeJar, csMainJar, csDesugarJar], { label: 'split cs-runtime' });
 
   const otherLibJars = libJars.filter(j => path.basename(j) !== 'cs-runtime.jar');
   const dexMainDir = path.join(WORK_DIR, 'dex-main');
@@ -327,7 +340,7 @@ function main() {
     'print(f"Assembled APK: {len(seen)} entries + {so_count} {abi} libs, {len(services)} service files")'
   ].join('\n');
 
-  run('python', ['-c', pyAssembler, resLinkedApk, dexDir, JNILIBS_DIR, LIBS_DIR, unalignedApk, TARGET_ABI], { label: 'assemble APK' });
+  run(pythonBin, ['-c', pyAssembler, resLinkedApk, dexDir, JNILIBS_DIR, LIBS_DIR, unalignedApk, TARGET_ABI], { label: 'assemble APK' });
 
   // 7. zipalign
   const alignedApk = path.join(WORK_DIR, 'aligned.apk');
@@ -339,12 +352,12 @@ function main() {
     '-jar', apksignerJar,
     'sign',
     '--ks', ks,
-    '--ks-pass', 'pass:' + ksPass,
-    '--key-pass', 'pass:' + ksPass,
+    '--ks-pass', 'env:LANETTIRR_KS_PASS',
+    '--key-pass', 'env:LANETTIRR_KS_PASS',
     '--ks-key-alias', ksAlias,
     '--out', OUT_APK,
     alignedApk
-  ], { label: 'apksigner sign' });
+  ], { label: 'apksigner sign', env: { LANETTIRR_KS_PASS: ksPass } });
 
   // 9. Verify signature & badging
   const verifyOut = run('java', ['-jar', apksignerJar, 'verify', '--verbose', OUT_APK], { label: 'apksigner verify', capture: true });

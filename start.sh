@@ -17,13 +17,18 @@ if [ -f "$ROOT/.env" ]; then
     val="${line#*=}"
     key="$(printf '%s' "$key" | sed 's/[[:space:]]*$//')"
     val="$(printf '%s' "$val" | sed 's/^[[:space:]]*//')"
+    is_quoted=0
     if [ "${#val}" -ge 2 ]; then
       first="${val%"${val#?}"}"
       last="${val#"${val%?}"}"
       if [ "$first$last" = '""' ] || [ "$first$last" = "''" ]; then
         val="${val#?}"
         val="${val%?}"
+        is_quoted=1
       fi
+    fi
+    if [ "$is_quoted" -eq 0 ]; then
+      val="$(printf '%s' "$val" | sed 's/[[:space:]]*#.*$//; s/[[:space:]]*$//')"
     fi
     case "$key" in
       ""|[0-9]*|*[!A-Za-z0-9_]*) continue ;;

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const LIVE_DIR = process.env.LANETTIRR_LIVE_DIR || 'C:\\Users\\memin\\Lanettirr';
+const LIVE_DIR = process.env.LANETTIRR_LIVE_DIR || process.env.LANETTIRR_INSTALL_DIR || null;
 const UA_BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const STRICT = process.argv.includes('--strict');
 const JSON_OUT = process.argv.includes('--json');
@@ -128,8 +128,41 @@ function checkVersions() {
   return { synced, version: vRoot, versionCode: mCode ? mCode[1] : '', details: { root: vRoot, mega: vMega, pkg: vPkg, apk: vApk } };
 }
 
+function readDotEnvPort(names, fallback) {
+  for (const n of names) {
+    const v = Number(process.env[n]);
+    if (Number.isInteger(v) && v >= 1 && v <= 65535) return v;
+  }
+  const envPath = path.join(REPO_ROOT, '.env');
+  if (fs.existsSync(envPath)) {
+    try {
+      const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+      const map = new Map();
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line || line.startsWith('#')) continue;
+        const idx = line.indexOf('=');
+        if (idx <= 0) continue;
+        const k = line.slice(0, idx).trim();
+        let v = line.slice(idx + 1).trim();
+        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+          v = v.slice(1, -1);
+        } else {
+          v = v.replace(/\s+#.*$/, '').trim();
+        }
+        map.set(k, v);
+      }
+      for (const n of names) {
+        const v = Number(map.get(n));
+        if (Number.isInteger(v) && v >= 1 && v <= 65535) return v;
+      }
+    } catch {}
+  }
+  return fallback;
+}
+
 function checkLiveSync() {
-  if (!fs.existsSync(LIVE_DIR)) return { liveDirExists: false, diffs: [] };
+  if (!LIVE_DIR || !fs.existsSync(LIVE_DIR)) return { liveDirExists: false, diffs: [] };
   const files = [
     'VERSION',
     'mega-bridge/VERSION',
@@ -199,17 +232,25 @@ async function main() {
   if (!versions.synced) issues.push(`VERSION_MISMATCH ${JSON.stringify(versions.details)}`);
   if (liveSync.diffs.length) warnings.push(`LIVE_SYNC_DIFF (${liveSync.diffs.length}): ${liveSync.diffs.map((d) => d.file).join(', ')}`);
 
-  const langRepos = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'mega-bridge/lang-repos.json'), 'utf8'));
-  const trSettings = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'trhub/settings.json'), 'utf8'));
+  const readJsonSafe = (rel, fallback) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'));
+    } catch (e) {
+      issues.push(`AUDIT_JSON_READ_ERROR ${rel}: ${String(e && e.message || e)}`);
+      return fallback;
+    }
+  };
+  const langRepos = readJsonSafe('mega-bridge/lang-repos.json', {});
+  const trSettings = readJsonSafe('trhub/settings.json', {});
   const hubMjs = fs.readFileSync(path.join(REPO_ROOT, 'trhub/hub.mjs'), 'utf8');
   const csTxt = fs.readFileSync(path.join(REPO_ROOT, 'cs-host/repos.txt'), 'utf8')
     .split(/\r?\n/).map((s) => s.trim()).filter((s) => s && !s.startsWith('#'));
-  const ltv = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'mega-bridge/livetv-sources.json'), 'utf8'));
+  const ltv = readJsonSafe('mega-bridge/livetv-sources.json', { streams: {}, playlists: {} });
   const krPluginsMjs = fs.readFileSync(path.join(REPO_ROOT, 'kraptor-bridge/plugins.mjs'), 'utf8');
   const krGwMjs = fs.readFileSync(path.join(REPO_ROOT, 'kraptor-bridge/native-repo-gateway.mjs'), 'utf8');
 
   const enMatch = hubMjs.match(/const\s+EN_REPOS\s*=\s*(\[[\s\S]*?\]);/);
-  const enRepos = enMatch ? Function('return ' + enMatch[1])() : [];
+  const enRepos = enMatch ? [...enMatch[1].matchAll(/https?:\/\/[^"'\s,)\]]+/g)].map((m) => m[0]) : [];
   const krUrls = [...new Set([
     ...krPluginsMjs.matchAll(/https:\/\/[^"'\s]+manifest\.json/g),
     ...krGwMjs.matchAll(/https:\/\/[^"'\s]+manifest\.json/g)
@@ -341,7 +382,13 @@ async function main() {
     if (!lines.length) return { ok: false, reason: 'EMPTY_MASTER' };
     let lastReason = 'EMPTY_MASTER';
     for (const cand of lines.slice(0, 2)) {
-      const varUrl = new URL(cand, r.url).toString();
+      let varUrl = '';
+      try {
+        varUrl = new URL(cand, r.url).toString();
+      } catch {
+        lastReason = 'BAD_VARIANT_URL';
+        continue;
+      }
       const vr = await fetchT(varUrl, timeoutMs);
       if (vr.ok && (vr.text.includes('#EXTINF') || vr.text.includes('#EXT-X-'))) {
         return { ok: true, ms: r.ms + vr.ms };
@@ -384,7 +431,9 @@ async function main() {
 
   // Local services health
   const local = { mega: null, megaLiveTvOk: false, cs: null };
-  const megaHealth = await fetchT('http://127.0.0.1:17410/health', 6000);
+  const megaPort = readDotEnvPort(['MEGA_PORT', 'PORT'], 17410);
+  const bbPort = readDotEnvPort(['BB_PORT'], 7200);
+  const megaHealth = await fetchT(`http://127.0.0.1:${megaPort}/health`, 6000);
   if (megaHealth.ok) {
     try {
       local.mega = JSON.parse(megaHealth.text);
@@ -398,14 +447,14 @@ async function main() {
     } catch {
       warnings.push('LOCAL_MEGA_BAD_JSON');
     }
-    const ltvCat = await fetchT('http://127.0.0.1:17410/saved/nuvio-repo/livetv/catalog?lang=tr', 8000);
+    const ltvCat = await fetchT(`http://127.0.0.1:${megaPort}/saved/nuvio-repo/livetv/catalog?lang=tr`, 8000);
     local.megaLiveTvOk = ltvCat.ok && ltvCat.text.includes('trt');
     if (!local.megaLiveTvOk) warnings.push(`LOCAL_LIVETV_CATALOG_WARN status=${ltvCat.status || ltvCat.err}`);
   } else {
     warnings.push(`LOCAL_MEGA_DOWN (${megaHealth.status || megaHealth.err})`);
   }
 
-  const csHealth = await fetchT('http://127.0.0.1:7200/health', 6000);
+  const csHealth = await fetchT(`http://127.0.0.1:${bbPort}/health`, 6000);
   if (csHealth.ok) {
     try {
       local.cs = JSON.parse(csHealth.text);

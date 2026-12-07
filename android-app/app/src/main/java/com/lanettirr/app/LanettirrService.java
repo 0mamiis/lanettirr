@@ -107,7 +107,11 @@ public final class LanettirrService extends Service {
         userStopped = true;
         Intent i = new Intent(ctx, LanettirrService.class);
         i.setAction(ACTION_STOP);
-        ctx.startService(i);
+        try {
+            ctx.startService(i);
+        } catch (IllegalStateException e) {
+            ctx.stopService(new Intent(ctx, LanettirrService.class));
+        }
     }
 
     public static void restartService(Context ctx) {
@@ -212,12 +216,28 @@ public final class LanettirrService extends Service {
             } else {
                 String err = nodeManager.getLastError();
                 if (err == null) err = "Servisler başlatılamadı";
+                cleanupFailedStart();
                 publishState("ERROR", err);
             }
         } catch (Throwable e) {
             LogBuffer.add("service", "ERROR: " + e.getMessage());
+            cleanupFailedStart();
             publishState("ERROR", e.getMessage());
         }
+    }
+
+    private void cleanupFailedStart() {
+        started = false;
+        try {
+            if (nodeManager != null) nodeManager.stopAll();
+        } catch (Throwable ignored) {}
+        try {
+            if (csHost != null) {
+                csHost.stop();
+                csHost = null;
+            }
+        } catch (Throwable ignored) {}
+        releaseLocks();
     }
 
     private void stopAllInternal() {

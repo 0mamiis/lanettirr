@@ -368,8 +368,9 @@ public class Host {
           int status = p.path("status").asInt(1);
           String hash = p.path("fileHash").asText("");
           String url = p.path("url").asText("");
-          String cleanHash = hash.replace("sha256-", "");
-          String key = (name + "-" + cleanHash.substring(0, Math.min(10, cleanHash.length()))).replaceAll("[^A-Za-z0-9._-]", "_");
+          String cleanHash = hash.replace("sha256-", "").trim();
+          String verTag = cleanHash.isEmpty() ? p.path("version").asText("").trim() : cleanHash.substring(0, Math.min(10, cleanHash.length()));
+          String key = (name + "-" + verTag).replaceAll("[^A-Za-z0-9._-]", "_");
           Entry old = REG.get(name);
           Set<String> dLangs = desiredLangs.get(name);
           String rUrl = desiredRepo.getOrDefault(name, "");
@@ -430,25 +431,30 @@ public class Host {
     Path cacheRoot = CACHE.toAbsolutePath().normalize();
     Path cs3 = cacheRoot.resolve(safeKey + ".cs3").normalize(), jar = cacheRoot.resolve(safeKey + ".jar").normalize();
     if (!cs3.startsWith(cacheRoot) || !jar.startsWith(cacheRoot)) throw new IOException("unsafe plugin cache key");
-    if (!Files.exists(jar)) {
+    if (!Files.exists(jar) || !Files.exists(cs3)) {
       byte[] data = getBytes(url);
-      String want = hash.replace("sha256-", "").toLowerCase();
+      String want = hash.replace("sha256-", "").trim().toLowerCase(Locale.ROOT);
       String got = hex(MessageDigest.getInstance("SHA-256").digest(data));
-      if (!want.isEmpty() && !want.equals(got)) throw new IOException("hash mismatch (expected " + want.substring(0, 8) + " got " + got.substring(0, 8) + ")");
+      if (!want.isEmpty() && !want.equals(got)) throw new IOException("hash mismatch (expected " + want.substring(0, Math.min(8, want.length())) + " got " + got.substring(0, Math.min(8, got.length())) + ")");
       Files.write(cs3, data);
       dex2jar(cs3, jar);
     }
     String pluginClass;
-    try (ZipFile z = new ZipFile(cs3.toFile())) { pluginClass = MAPPER.readTree(z.getInputStream(z.getEntry("manifest.json"))).path("pluginClassName").asText(); }
+    try (ZipFile z = new ZipFile(cs3.toFile())) {
+      ZipEntry mf = z.getEntry("manifest.json");
+      if (mf == null) throw new IOException("missing manifest.json in " + cs3.getFileName());
+      pluginClass = MAPPER.readTree(z.getInputStream(mf)).path("pluginClassName").asText();
+    }
     Entry e = new Entry(); e.name = name; e.key = key; e.status = status; e.version = p.path("version").asText(); e.lang = p.path("language").asText(""); e.url = url; e.scope = scope != null ? scope : "core"; e.repoUrl = repoUrl != null ? repoUrl : "";
     if (dynLangs != null) e.dynLangs.addAll(dynLangs);
     for (JsonNode t : p.path("tvTypes")) e.tvTypes.add(t.asText());
     synchronized (LOAD_LOCK) {
       URLClassLoader cl = new URLClassLoader(new URL[]{jar.toUri().toURL()}, Host.class.getClassLoader());
+      int before = -1;
       try {
         Class<?> pc = Class.forName(pluginClass, true, cl);
         Object plugin = pc.getDeclaredConstructor().newInstance();
-        List<Object> all = allProviders(); int before = all.size();
+        List<Object> all = allProviders(); before = all.size();
         boolean did = false;
         for (Method m : pc.getMethods()) if (m.getName().equals("load") && m.getParameterCount() == 1) { m.invoke(plugin, new android.content.Context()); did = true; break; }
         if (!did) pc.getMethod("load").invoke(plugin);
@@ -458,6 +464,12 @@ public class Host {
         if (old != null) { removeProviders(old); }
         REG.put(name, e);
       } catch (Throwable t) {
+        if (before >= 0) {
+          try {
+            List<Object> all = allProviders();
+            if (all.size() > before) all.subList(before, all.size()).clear();
+          } catch (Throwable ignored) {}
+        }
         try { cl.close(); } catch (Throwable ignored) {}
         throw t;
       }
@@ -469,7 +481,13 @@ public class Host {
     Class<?> holder = Class.forName("com.lagradost.cloudstream3.APIHolder");
     return (List<Object>) holder.getMethod("getAllProviders").invoke(holder.getField("INSTANCE").get(null));
   }
-  static void removeProviders(Entry e) { if (e == null) return; try { allProviders().removeAll(e.providers); } catch (Throwable ignored) {} if (e.loader != null) { try { e.loader.close(); } catch (Throwable ignored) {} e.loader = null; } }
+  static void removeProviders(Entry e) {
+    if (e == null) return;
+    synchronized (LOAD_LOCK) {
+      try { allProviders().removeAll(e.providers); } catch (Throwable ignored) {}
+      if (e.loader != null) { try { e.loader.close(); } catch (Throwable ignored) {} e.loader = null; }
+    }
+  }
 
   static void dex2jar(Path in, Path out) throws Exception {
     boolean win = System.getProperty("os.name").toLowerCase().contains("win");
@@ -506,21 +524,58 @@ public class Host {
     }
   }
 
+  static final int MAX_HTTP_BYTES = 24 * 1024 * 1024;
+  static boolean sameOrigin(URI a, URI b) {
+    if (a == null || b == null) return false;
+    String sa = a.getScheme(), sb = b.getScheme();
+    String ha = a.getHost(), hb = b.getHost();
+    if (sa == null || sb == null || ha == null || hb == null) return false;
+    if (!sa.equalsIgnoreCase(sb) || !ha.equalsIgnoreCase(hb)) return false;
+    int pa = a.getPort() > 0 ? a.getPort() : ("https".equalsIgnoreCase(sa) ? 443 : 80);
+    int pb = b.getPort() > 0 ? b.getPort() : ("https".equalsIgnoreCase(sb) ? 443 : 80);
+    return pa == pb;
+  }
   static String get(String url) throws Exception { return new String(getBytes(url), StandardCharsets.UTF_8); }
   static byte[] getBytes(String url) throws Exception {
     String cur = url.trim().replace(" ", "%20");
+    Map<String, String> headers = new LinkedHashMap<>();
+    headers.put("User-Agent", "bb-host");
+    URI prevUri = null;
     for (int hop = 0; hop <= 5; hop++) {
       if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden URL: " + cur);
-      HttpResponse<byte[]> r = HTTP.send(HttpRequest.newBuilder(URI.create(cur)).header("User-Agent", "bb-host").timeout(Duration.ofSeconds(60)).build(), HttpResponse.BodyHandlers.ofByteArray());
-      int sc = r.statusCode();
-      if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
-        String loc = r.headers().firstValue("location").orElse("");
-        if (loc.isBlank()) throw new IOException("empty redirect from " + cur);
-        cur = URI.create(cur).resolve(loc.trim().replace(" ", "%20")).toString();
-        continue;
+      URI curUri = URI.create(cur);
+      if (prevUri != null && !sameOrigin(prevUri, curUri)) {
+        headers.keySet().removeIf(k -> k.equalsIgnoreCase("Authorization") || k.equalsIgnoreCase("Cookie"));
       }
-      if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
-      return r.body();
+      HttpRequest.Builder rb = HttpRequest.newBuilder(curUri).timeout(Duration.ofSeconds(60));
+      for (Map.Entry<String, String> he : headers.entrySet()) rb.header(he.getKey(), he.getValue());
+      HttpResponse<InputStream> r = HTTP.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
+      try (InputStream is = r.body()) {
+        int sc = r.statusCode();
+        if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
+          if (hop == 5) throw new IOException("too many redirects: " + url);
+          String loc = r.headers().firstValue("location").orElse("");
+          if (loc.isBlank()) throw new IOException("empty redirect from " + cur);
+          String next = curUri.resolve(loc.trim().replace(" ", "%20")).toString();
+          if (!isSafePublicRepoUrl(next)) throw new IOException("forbidden redirect URL: " + next);
+          prevUri = curUri;
+          cur = next;
+          continue;
+        }
+        if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
+        OptionalLong cl = r.headers().firstValueAsLong("content-length");
+        if (cl.isPresent() && cl.getAsLong() > MAX_HTTP_BYTES) throw new IOException("response too large");
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n, total = 0;
+        while ((n = is.read(buf)) >= 0) {
+          if (n == 0) continue;
+          total += n;
+          if (total > MAX_HTTP_BYTES) throw new IOException("response too large");
+          bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+      }
     }
     throw new IOException("too many redirects: " + url);
   }
@@ -569,23 +624,32 @@ public class Host {
     catch (TimeoutException te) { f.cancel(true); }
     catch (ExecutionException ee) { if (links.isEmpty()) { if (e != null) e.fail.incrementAndGet(); Throwable c2 = ee.getCause(); throw new RuntimeException(c2 == null ? ee : c2); } }
     if (e != null) e.ok.incrementAndGet();
-    Map<String, Object> out = new LinkedHashMap<>(); out.put("links", new ArrayList<>(links)); out.put("subs", new ArrayList<>(subs)); return out;
+    List<Object> linksSnap;
+    synchronized (links) { linksSnap = new ArrayList<>(links); }
+    List<Object> subsSnap;
+    synchronized (subs) { subsSnap = new ArrayList<>(subs); }
+    Map<String, Object> out = new LinkedHashMap<>(); out.put("links", linksSnap); out.put("subs", subsSnap); return out;
   }
 
   // ---- JSON ----
   static void ser(Object o, StringBuilder sb, int depth, IdentityHashMap<Object, Boolean> path) {
     if (o == null) { sb.append("null"); return; }
     if (o instanceof CharSequence || o instanceof Character) { str(o.toString(), sb); return; }
+    if (o instanceof Double) { double d = (Double) o; sb.append(Double.isFinite(d) ? d : "null"); return; }
+    if (o instanceof Float) { float f = (Float) o; sb.append(Float.isFinite(f) ? f : "null"); return; }
     if (o instanceof Number || o instanceof Boolean) { sb.append(o); return; }
     if (o instanceof Enum) { str(((Enum<?>) o).name(), sb); return; }
     if (path.containsKey(o) || depth > 4) { str(String.valueOf(o).length() > 120 ? String.valueOf(o).substring(0, 120) : String.valueOf(o), sb); return; }
     path.put(o, true);
     try {
       if (o instanceof Map) { sb.append('{'); boolean f = true; for (Map.Entry<?, ?> e : ((Map<?, ?>) o).entrySet()) { if (!f) sb.append(','); f = false; str(String.valueOf(e.getKey()), sb); sb.append(':'); ser(e.getValue(), sb, depth + 1, path); } sb.append('}'); }
-      else if (o instanceof Iterable || o.getClass().isArray()) {
+      else if (o instanceof Iterable) {
         sb.append('['); boolean f = true; int n = 0;
-        Iterable<?> it = o instanceof Iterable ? (Iterable<?>) o : Arrays.asList((Object[]) o);
-        for (Object x : it) { if (n++ >= 1500) break; if (!f) sb.append(','); f = false; ser(x, sb, depth + 1, path); }
+        for (Object x : (Iterable<?>) o) { if (n++ >= 1500) break; if (!f) sb.append(','); f = false; ser(x, sb, depth + 1, path); }
+        sb.append(']');
+      } else if (o.getClass().isArray()) {
+        sb.append('['); boolean f = true; int len = Math.min(Array.getLength(o), 1500);
+        for (int i = 0; i < len; i++) { if (!f) sb.append(','); f = false; ser(Array.get(o, i), sb, depth + 1, path); }
         sb.append(']');
       } else {
         sb.append('{'); boolean f = true; Set<String> done = new HashSet<>();
@@ -617,7 +681,14 @@ public class Host {
   // ---- HTTP ----
   static Map<String, String> query(URI u) {
     Map<String, String> m = new HashMap<>(); String q = u.getRawQuery(); if (q == null) return m;
-    for (String kv : q.split("&")) { int i = kv.indexOf('='); if (i < 0) continue; m.put(URLDecoder.decode(kv.substring(0, i), StandardCharsets.UTF_8), URLDecoder.decode(kv.substring(i + 1), StandardCharsets.UTF_8)); }
+    for (String kv : q.split("&")) {
+      int i = kv.indexOf('='); if (i < 0) continue;
+      String rawK = kv.substring(0, i), rawV = kv.substring(i + 1);
+      String k, v;
+      try { k = URLDecoder.decode(rawK, StandardCharsets.UTF_8); } catch (IllegalArgumentException e) { k = rawK; }
+      try { v = URLDecoder.decode(rawV, StandardCharsets.UTF_8); } catch (IllegalArgumentException e) { v = rawV; }
+      m.put(k, v);
+    }
     return m;
   }
   static void reply(HttpExchange ex, int code, String body) throws IOException {
@@ -669,8 +740,21 @@ public class Host {
               || (a == 203 && b1 == 0 && c == 113)
               || a >= 224) return false;
         } else if (b.length == 16) {
-          int f0 = b[0] & 0xFF;
-          if ((f0 & 0xFE) == 0xFC) return false; // IPv6 Unique Local fc00::/7
+          int b0 = b[0] & 0xFF, b1 = b[1] & 0xFF, b2 = b[2] & 0xFF, b3 = b[3] & 0xFF;
+          int b4 = b[4] & 0xFF, b5 = b[5] & 0xFF, b6 = b[6] & 0xFF, b7 = b[7] & 0xFF;
+          int b8 = b[8] & 0xFF, b9 = b[9] & 0xFF, b10 = b[10] & 0xFF, b11 = b[11] & 0xFF;
+          if ((b0 & 0xFE) == 0xFC) return false; // IPv6 Unique Local fc00::/7
+          boolean z0_7 = (b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7) == 0;
+          if (z0_7 && (b8 | b9 | b10 | b11) == 0) return false; // ::/96 (IPv4-compatible, ::127.0.0.1, ::1, ::)
+          if (z0_7 && b8 == 0 && b9 == 0 && b10 == 0xFF && b11 == 0xFF) return false; // ::ffff:0:0/96 (IPv4-mapped)
+          if (z0_7 && b8 == 0xFF && b9 == 0xFF && b10 == 0 && b11 == 0) return false; // ::ffff:0:0:0/96 (SIIT)
+          if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
+            if ((b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11) == 0) return false; // 64:ff9b::/96 (NAT64 well-known)
+            if (b4 == 0x00 && b5 == 0x01) return false; // 64:ff9b:1::/48 (NAT64 local-use)
+          }
+          if (b0 == 0x20 && b1 == 0x02) return false; // 2002::/16 (6to4)
+          if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) return false; // 2001:0::/32 (Teredo)
+          if (b0 == 0x01 && b1 == 0x00 && (b2 | b3 | b4 | b5 | b6 | b7) == 0) return false; // 100::/64 (Discard-Only)
         }
       }
       return true;
@@ -681,7 +765,7 @@ public class Host {
     if (host != null && !host.isBlank()) {
       String h = host.trim().toLowerCase(Locale.ROOT);
       if (h.startsWith("[")) {
-        if (!h.startsWith("[::1]")) return true;
+        if (!h.equals("[::1]") && !h.startsWith("[::1]:")) return true;
       } else {
         int col = h.indexOf(':');
         String hn = col >= 0 ? h.substring(0, col) : h;

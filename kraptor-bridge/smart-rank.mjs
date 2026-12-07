@@ -17,17 +17,20 @@ const norm = (value) => String(value || '')
   .toLocaleLowerCase('tr')
   .replace(/ı/g, 'i');
 
-function qualityFrom(stream) {
-  const source = `${stream.quality || ''} ${stream._res || ''} ${stream.name || ''} ${stream.title || ''}`;
-  const explicit = Number(stream._res) || 0;
+export function qualityFrom(stream) {
+  const isStr = typeof stream === 'string';
+  const source = isStr
+    ? stream
+    : `${stream?.quality || ''} ${stream?._res || ''} ${stream?.name || ''} ${stream?.title || ''}`;
+  const explicit = isStr ? 0 : (Number(stream?._res) || 0);
   if (explicit) return qualityLabel(explicit);
-  if (/\b(4k|2160)\b/i.test(source)) return '4K';
-  if (/\b(2k|1440)\b/i.test(source)) return '2K';
-  if (/\bfhd\b/i.test(source)) return '1080p';
-  if (/\bhd\b/i.test(source)) return '720p';
   for (const [height, label] of QUALITY_TIERS) {
     if (new RegExp(`\\b${height}p?\\b`, 'i').test(source)) return label;
   }
+  if (/\b4k\b/i.test(source)) return '4K';
+  if (/\b2k\b/i.test(source)) return '2K';
+  if (/\bfhd\b/i.test(source)) return '1080p';
+  if (/\bhd\b/i.test(source)) return '720p';
   return '';
 }
 
@@ -36,20 +39,28 @@ function qualityLabel(height) {
   return height ? `${height}p` : '';
 }
 
-function qualityScore(label) {
+export function qualityScore(label) {
   return { '1080p': 200, '720p': 190, '2K': 165, '4K': 120, '480p': 60, '360p': 20 }[label] || 90;
 }
 
-function languageFrom(stream) {
-  const text = norm(`${stream.name} ${stream.title} ${stream.description || ''} ${stream.addonName || ''}`);
-  const marker = stream._l || '';
-  const foreign = stream._g === 'foreign' || /\byabanci\b/.test(text);
-  if (/dual|çift ses|cift ses/.test(text)) return { code: 'dual', label: 'Çift Ses', score: 900 };
+export function languageFrom(stream) {
+  const text = norm(`${stream?.name || ''} ${stream?.title || ''} ${stream?.description || ''} ${stream?.addonName || ''}`);
+  const marker = stream?._l || '';
+  const explicitTurkish = /t[uü]rk[cç]e|\btr\b|dublaj|altyaz|çift ses|cift ses/.test(text)
+    || marker === 'Dublaj'
+    || marker === 'Altyazı';
+  const foreign = stream?._g === 'foreign'
+    || /\byabanci\b/.test(text)
+    || /\b(english|eng|german|french|spanish|italian|russian|hindi|arabic|japanese|korean)\s+dub(?:bed)?\b/.test(text);
+  if (foreign && !explicitTurkish) return { code: 'foreign', label: 'Yabancı', score: 260 };
+  if (/\bdual\b|çift ses|cift ses/.test(text)) return { code: 'dual', label: 'Çift Ses', score: 900 };
   if (/dublaj|dubbed|t[uü]rk[cç]e ses/.test(text) || marker === 'Dublaj') return { code: 'dub', label: 'TR Dublaj', score: 1000 };
-  if (/altyaz|subtitle|sub\b/.test(text) || marker === 'Altyazı') return { code: 'sub', label: 'TR Altyazı', score: 520 };
+  if (/altyaz|\bsub(?:title)?s?\b/.test(text) || marker === 'Altyazı') return { code: 'sub', label: 'TR Altyazı', score: 520 };
   if (foreign) return { code: 'foreign', label: 'Yabancı', score: 260 };
   return { code: 'unknown', label: 'Dil belirsiz', score: 340 };
 }
+
+export { languageFrom as langGroup };
 
 function providerFrom(stream) {
   const raw = String(stream.name || stream.addonName || '').trim();
@@ -72,6 +83,35 @@ function providerFrom(stream) {
   return candidate || 'Kaynak';
 }
 
+async function readTextLimited(response, maxBytes = 65536) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    return (await response.text()).slice(0, maxBytes);
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let out = '';
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      const remaining = maxBytes - total;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      out += decoder.decode(slice, { stream: true });
+      total += slice.byteLength;
+      if (total >= maxBytes) {
+        try { await reader.cancel(); } catch {}
+        break;
+      }
+    }
+    out += decoder.decode();
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  return out;
+}
+
 export async function measureLatency(url) {
   // Transcode URLs start an encoder job when opened, so never use them as a speed probe.
   const isTranscode = url.includes('/tx/') && !/[?&]c=1(?:&|$)/.test(url);
@@ -84,19 +124,26 @@ export async function measureLatency(url) {
   const timer = setTimeout(() => controller.abort(), 3000);
   const started = Date.now();
   try {
-    const response = await fetch(url, {
+    const looksLikePlaylist = /(?:\.m3u8(?:[?#]|$)|\/px\/)/i.test(url);
+    let response = await fetch(url, {
       method: 'GET',
-      headers: { Range: 'bytes=0-0' },
+      headers: looksLikePlaylist ? undefined : { Range: 'bytes=0-0' },
       signal: controller.signal,
     });
     const ms = Date.now() - started;
-    const ok = response.ok || response.status === 206;
+    let ok = response.ok || response.status === 206;
     let height = 0;
     let turkishAudio = false;
-    const contentType = response.headers.get('content-type') || '';
-    if (ok && /mpegurl/i.test(contentType)) {
+    let contentType = response.headers.get('content-type') || '';
+    if (ok && response.status === 206 && /mpegurl/i.test(contentType)) {
+      try { await response.body?.cancel(); } catch {}
+      response = await fetch(url, { method: 'GET', signal: controller.signal });
+      ok = response.ok || response.status === 206;
+      contentType = response.headers.get('content-type') || '';
+    }
+    if (ok && (/mpegurl/i.test(contentType) || looksLikePlaylist)) {
       try {
-        const text = await response.text();
+        const text = await readTextLimited(response, 65536);
         const heights = [...text.matchAll(/RESOLUTION=\d+x(\d+)/g)].map((m) => Number(m[1]));
         if (heights.length) height = Math.max(...heights);
         turkishAudio = text.split(/\r?\n/).some((line) => /#EXT-X-MEDIA:TYPE=AUDIO/i.test(line)
@@ -176,7 +223,7 @@ export async function rankStreams(streams, { probe = true } = {}) {
       item.score += latencyBonus(item.latency);
       if (!item.quality && measured?.height) {
         item.quality = qualityLabel(measured.height);
-        item.score += qualityScore(item.quality);
+        item.score += qualityScore(item.quality) - qualityScore('');
       }
       if (measured?.turkishAudio && item.language.score < 900) {
         item.score += 1000 - item.language.score;

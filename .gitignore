@@ -18,5 +18,8 @@ run-loop-*.ps1
 cloudflared.exe
 mega-bridge/saved-config.json
 mega-bridge/blacklist.json
+mega-bridge/custom-repos.json
+mega-bridge/custom-m3u.json
+*.log.old
 cs3-plugin/build/
 .codex-attachments/

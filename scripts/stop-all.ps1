@@ -23,17 +23,42 @@ try {
 }
 
 $procRows = @()
-try { $procRows = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId) } catch {
-    try { $procRows = @(Get-WmiObject Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId) } catch { $procRows = @() }
+try { $procRows = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, CommandLine, ExecutablePath) } catch {
+    try { $procRows = @(Get-WmiObject Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, Name, CommandLine, ExecutablePath) } catch { $procRows = @() }
 }
 $parentOf = @{}
 $childrenOf = @{}
+$procInfo = @{}
 foreach ($row in $procRows) {
     $rowPid = [int]$row.ProcessId
     $rowPpid = [int]$row.ParentProcessId
     $parentOf[$rowPid] = $rowPpid
+    $procInfo[$rowPid] = $row
     if (-not $childrenOf.ContainsKey($rowPpid)) { $childrenOf[$rowPpid] = New-Object System.Collections.Generic.List[int] }
     $childrenOf[$rowPpid].Add($rowPid)
+}
+
+function Test-PidMatchesService {
+    param([int]$ProcId, $Item)
+    if (-not $procInfo.ContainsKey($ProcId)) { return $false }
+    $info = $procInfo[$ProcId]
+    $exeName = if ($info.Name) { [string]$info.Name } else { '' }
+    $cmdLine = if ($info.CommandLine) { [string]$info.CommandLine } else { '' }
+    $exePath = if ($info.ExecutablePath) { [string]$info.ExecutablePath } else { '' }
+    $svcName = if ($Item -and $Item.name) { [string]$Item.name } else { '' }
+    $rootNorm = $Root.TrimEnd('\')
+    if ($cmdLine -and ($cmdLine.IndexOf($rootNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { return $true }
+    if ($exePath -and ($exePath.IndexOf($rootNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { return $true }
+    switch ($svcName) {
+        'cs-host'        { return (($exeName -match '^(cmd|java)\.exe$') -and ($cmdLine -match 'run-host\.cmd|cs-host|Host')) }
+        'egress'         { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'egress\.mjs')) }
+        'kraptor-bridge' { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'server\.mjs|kraptor-bridge')) }
+        'trhub'          { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'hub\.mjs|trhub')) }
+        'mega-bridge'    { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'index\.js|mega-bridge')) }
+        'cloudflared'    { return (($exeName -ieq 'cloudflared.exe') -and ($cmdLine -match 'tunnel')) }
+        'watchdog'       { return (($exeName -match '^(powershell|pwsh)\.exe$') -and ($cmdLine -match 'watchdog-all\.ps1')) }
+        default          { return $false }
+    }
 }
 $protected = New-Object 'System.Collections.Generic.HashSet[int]'
 $seedPids = @($PID) + @($ExcludePid | Where-Object { $_ -gt 0 })
@@ -74,6 +99,9 @@ if ($data -and $data.processes) {
     foreach ($item in $ordered) {
         if (-not $item.pid) { continue }
         $procId = [int]$item.pid
+        if (-not (Test-PidMatchesService -ProcId $procId -Item $item)) {
+            continue
+        }
         if ($protected.Contains($procId)) {
             $existsSelf = Get-Process -Id $procId -ErrorAction SilentlyContinue
             if ($existsSelf -and ($procId -ne $PID) -and (-not ($ExcludePid -contains $procId))) {

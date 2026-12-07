@@ -1,56 +1,38 @@
 // ÇizgiMax provider ported from Feroxx/Kekik-cloudstream CizgiMax.kt and its
 // CizgiDuo, CizgiPass, SibNet, and Drive extractors.
 import { createHash, createDecipheriv } from "node:crypto";
+import { safeCurlBuffer } from "./safe-curl.mjs";
 
 const MAIN = "https://cizgimax.online";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
-import { execFile } from "node:child_process";
-import net from "node:net";
-import dns from "node:dns";
-function isPrivAddr(ip) {
-  const s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().replace(/^::ffff:/, "");
-  const v = net.isIP(s);
-  if (v === 4) { const p = s.split(".").map(Number); return p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || (p[0] === 169 && p[1] === 254) || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || p[0] >= 224; }
-  if (v === 6) return s === "::" || s === "::1" || /^(fe[89ab]|fc|fd|ff)/i.test(s);
-  return true;
-}
-async function assertPublicCurlUrl(raw) {
-  let u; try { u = new URL(String(raw || "").trim()); } catch { throw new Error("invalid url"); }
-  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("forbidden protocol");
-  const h = String(u.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
-  if (!h || h === "localhost" || h.endsWith(".localhost") || h === "metadata.google.internal" || h === "metadata") throw new Error("forbidden host");
-  if (net.isIP(h)) { if (isPrivAddr(h)) throw new Error("forbidden ip"); return u.href; }
-  const addrs = await dns.promises.lookup(h, { all: true, verbatim: true });
-  if (!addrs.length || addrs.some(a => isPrivAddr(a.address))) throw new Error("forbidden ip");
-  return u.href;
-}
 async function req(url, { referer, headers = {}, method = "GET", form } = {}) {
-  const safeUrl = await assertPublicCurlUrl(url);
-  const clean = (x) => String(x || "").replace(/[\r\n\0]+/g, "").trim();
-  const args = ["-s", "-L", "--max-redirs", "5", "-m", "25", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-A", UA, "-H", "Accept-Language: tr-TR,tr;q=0.9,en;q=0.8", "-D", "-", "-w", "\n__STATUS__%{http_code}__URL__%{url_effective}"];
-  if (referer) args.push("-e", clean(referer));
-  for (const [k, v] of Object.entries(headers)) args.push("-H", clean(k) + ": " + clean(v));
-  if (form) for (const [k, v] of Object.entries(form)) args.push("--data-urlencode", k + "=" + v);
-  args.push("--", safeUrl);
-  return new Promise((resolve, reject) => {
-    execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 30 * 1024 * 1024, encoding: "buffer", windowsHide: true }, (err, stdout) => {
-      if (err && !stdout?.length) return reject(err);
-      const s = stdout.toString("utf8"); const m = s.match(/\n__STATUS__(\d+)__URL__([\s\S]*)$/);
-      const body = m ? s.slice(0, m.index) : s;
-      const parts = body.split(/\r?\n\r?\n/); let i = 0; while (i < parts.length - 1 && /^HTTP\/[\d.]+ \d+/.test(parts[i])) i++;
-      const headText = parts.slice(0, i).join("\n"); const text = parts.slice(i).join("\n\n");
-      const hdrs = new Map(); for (const l of headText.split(/\r?\n/)) { const k = l.indexOf(":"); if (k > 0) hdrs.set(l.slice(0, k).trim().toLowerCase(), l.slice(k + 1).trim()); }
-      resolve({ status: m ? Number(m[1]) : 0, url: m ? m[2] : url, text, headers: { get: (n) => hdrs.get(String(n).toLowerCase()) ?? null } });
-    });
+  const reqHeaders = { "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8", ...headers };
+  let body;
+  let effMethod = method || "GET";
+  if (form) {
+    reqHeaders["Content-Type"] = "application/x-www-form-urlencoded";
+    body = new URLSearchParams(form).toString();
+    if (effMethod === "GET") effMethod = "POST";
+  }
+  const r = await safeCurlBuffer(url, {
+    userAgent: UA,
+    referer,
+    method: effMethod,
+    headers: reqHeaders,
+    body,
+    maxTime: 25,
+    maxBytes: 30 * 1024 * 1024,
+    maxRedirects: 5,
   });
+  return { status: r.status, url: r.finalUrl || url, text: r.body.toString("utf8"), headers: { get: () => null } };
 }
 
 function decodeHtml(s = "") {
   return String(s).replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+    .replace(/&#(\d+);/g, (m, n) => { const c = Number(n); return Number.isInteger(c) && c >= 0 && c <= 0x10FFFF ? String.fromCodePoint(c) : m; })
+    .replace(/&#x([0-9a-f]+);/gi, (m, n) => { const c = parseInt(n, 16); return Number.isInteger(c) && c >= 0 && c <= 0x10FFFF ? String.fromCodePoint(c) : m; });
 }
 function textOnly(s = "") { return decodeHtml(s.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()); }
 function attr(tag, name) {
@@ -60,9 +42,12 @@ function attr(tag, name) {
 function absolute(url, base = MAIN + "/") {
   try { return new URL(url, base).href; } catch { return ""; }
 }
-function norm(s = "") {
-  return String(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("tr")
-    .replace(/[^a-z0-9]+/g, " ").trim();
+function originOf(url, fallback = MAIN + "/") {
+  try { return new URL(url).origin + "/"; } catch { return fallback; }
+}
+export function norm(s = "") {
+  return String(s).replace(/[İI]/g, "i").toLowerCase().replace(/ı/g, "i")
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 }
 function scoreTitle(candidate, query) {
   const a = norm(candidate), b = norm(query);
@@ -166,7 +151,7 @@ async function extractVidmoly(url, referer) {
   const urls = [...new Set([...links, ...fallback])];
   const subs = [...raw.matchAll(/file\s*:\s*["']([^"']+\.vtt(?:\?[^"']*)?)["'][\s\S]{0,180}?label\s*:\s*["']([^"']+)["']/gi)]
     .map(x => ({ url: absolute(x[1], r.url), lang: x[2] }));
-  return urls.map(url => ({ url: absolute(url, r.url), referer: r.url, origin: new URL(r.url).origin + "/", label: "Vidmoly", subs }));
+  return urls.map(u => ({ url: absolute(u, r.url), referer: r.url || embed, origin: originOf(r.url || embed), label: "Vidmoly", subs }));
 }
 
 async function extractDrive(url, referer) {
@@ -187,7 +172,7 @@ async function extractDuo(url, referer) {
   if (!player) return [];
   const decoded = decryptAesHelper(player[2], player[1]) || "";
   const m = decoded.match(/video_location["']?\s*:\s*["']([^"']+)/i);
-  return m ? [{ url: absolute(m[1]), referer: url, origin: new URL(url).origin + "/", label: "CizgiDuo" }] : [];
+  return m ? [{ url: absolute(m[1]), referer: url, origin: originOf(url), label: "CizgiDuo" }] : [];
 }
 
 async function extractAny(url, referer, depth = 0, seen = new Set()) {
@@ -208,7 +193,7 @@ async function extractAny(url, referer, depth = 0, seen = new Set()) {
     .map(m => m[1]);
   const bare = [...html.matchAll(/https?:\/\/[^"'\\\s<>]+(?:\.m3u8|master\.txt)(?:\?[^"'\\\s<>]*)?/gi)].map(m => m[0]);
   const found = [...new Set([...direct, ...bare])].map(u => absolute(u, r.url));
-  if (found.length) return found.map(u => ({ url: u, referer: r.url || url, origin: new URL(r.url || url).origin + "/", label: "ÇizgiMax" }));
+  if (found.length) return found.map(u => ({ url: u, referer: r.url || url, origin: originOf(r.url || url), label: "ÇizgiMax" }));
   if (/video\.sibnet\.ru\/shell\.php/i.test(r.url)) return extractSibnet(r.url, referer);
   const iframe = html.match(/<iframe\b[^>]*src=["']([^"']+)["']/i)?.[1];
   if (iframe) return extractAny(absolute(iframe, r.url), r.url || url, depth + 1, seen);
@@ -227,22 +212,24 @@ async function streams(episodeUrl) {
   }
   const out = [];
   for (const server of unique) {
-    const sourceRef = page.url || episodeUrl;
-    const label = String(server.label || "ÇizgiMax");
-    if (server.resolveUrl) {
-      const resolveUrl = absolute(server.resolveUrl);
-      const rr = await req(resolveUrl, { referer: sourceRef });
-      let payload; try { payload = JSON.parse(rr.text); } catch { payload = {}; }
-      if (payload.id) {
-        const tau = await req("https://tau-video.xyz/api/video/" + encodeURIComponent(payload.id), { referer: sourceRef });
-        let data; try { data = JSON.parse(tau.text); } catch { data = {}; }
-        for (const u of data.urls || []) if (u.url) out.push({ url: u.url, referer: MAIN + "/", origin: MAIN + "/", label: label + (u.label ? " " + u.label : "") });
+    try {
+      const sourceRef = page.url || episodeUrl;
+      const label = String(server.label || "ÇizgiMax");
+      if (server.resolveUrl) {
+        const resolveUrl = absolute(server.resolveUrl);
+        const rr = await req(resolveUrl, { referer: sourceRef });
+        let payload; try { payload = JSON.parse(rr.text); } catch { payload = {}; }
+        if (payload.id) {
+          const tau = await req("https://tau-video.xyz/api/video/" + encodeURIComponent(payload.id), { referer: sourceRef });
+          let data; try { data = JSON.parse(tau.text); } catch { data = {}; }
+          for (const u of data.urls || []) if (u.url) out.push({ url: u.url, referer: MAIN + "/", origin: MAIN + "/", label: label + (u.label ? " " + u.label : "") });
+        }
+      } else if (server.streamUrl) {
+        out.push(...await extractAny(absolute(server.streamUrl), sourceRef));
+      } else if (server.src) {
+        out.push(...await extractAny(absolute(server.src), sourceRef));
       }
-    } else if (server.streamUrl) {
-      out.push(...await extractAny(absolute(server.streamUrl), sourceRef));
-    } else if (server.src) {
-      out.push(...await extractAny(absolute(server.src), sourceRef));
-    }
+    } catch {}
   }
   const seenUrls = new Set();
   return out.filter(item => /^https?:\/\//i.test(item.url) && !seenUrls.has(item.url) && seenUrls.add(item.url));
@@ -253,10 +240,12 @@ export async function get({ type, titles = [], season = 1, episode = 1, strict =
   if (!list.length || !["series", "movie"].includes(type)) return [];
   let hit = null;
   for (const title of list) {
-    const found = await search(title);
-    let candidate = pickTitle(found, list);
-    if (candidate && strict) { const ln = list.map(norm); if (!ln.includes(norm(candidate.alt)) && !ln.includes(norm(candidate.name))) candidate = null; }
-    if (candidate) { hit = candidate; break; }
+    try {
+      const found = await search(title);
+      let candidate = pickTitle(found, list);
+      if (candidate && strict) { const ln = list.map(norm); if (!ln.includes(norm(candidate.alt)) && !ln.includes(norm(candidate.name))) candidate = null; }
+      if (candidate) { hit = candidate; break; }
+    } catch {}
   }
   if (!hit) return [];
   const detail = await req(hit.url, { referer: MAIN + "/" });

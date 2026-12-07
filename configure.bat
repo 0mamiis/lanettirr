@@ -26,4 +26,10 @@ if exist "%~dp0.env" (
 if "!LANETTIRR_PORT!"=="" set "LANETTIRR_PORT=!FALLBACK_PORT!"
 if "!LANETTIRR_PORT!"=="" set "LANETTIRR_PORT=17410"
 for /f "delims=0123456789" %%X in ("!LANETTIRR_PORT!") do set "LANETTIRR_PORT=17410"
+for /f "tokens=* delims=0" %%Z in ("!LANETTIRR_PORT!") do set "LANETTIRR_PORT=%%Z"
+if "!LANETTIRR_PORT!"=="" set "LANETTIRR_PORT=17410"
+if not "!LANETTIRR_PORT:~5,1!"=="" set "LANETTIRR_PORT=17410"
+set /a "PORT_NUM=!LANETTIRR_PORT!" 2>nul
+if !PORT_NUM! LSS 1 set "LANETTIRR_PORT=17410"
+if !PORT_NUM! GTR 65535 set "LANETTIRR_PORT=17410"
 start "" "http://127.0.0.1:!LANETTIRR_PORT!/configure"

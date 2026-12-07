@@ -215,6 +215,50 @@ const BASE_I18N = {
     lanRefreshTitle: "IP adresini yenile",
     lanErrToggle: "Yerel ağ ayarı değiştirilemedi: {err}",
     lanIpSelectAria: "Yerel ağ IP adresi seç",
+    tvRemoteTitle: "📺 TV Uzaktan Yönetim:",
+    tvRemoteDesc: "Yaptığın değişiklikler Kaydet dediğinde TV'deki Lanettirr'e anında uygulanır.",
+    tvRemoteUrlLabel: "TV Nuvio adresi:",
+    qrHintTooLong: "Link QR için çok uzun (Sabit Link kullanın).",
+    qrHintLan: "Başka cihaz/TV Box için yukarıdan Yerel Ağ (LAN) açın.",
+    qrHintScan: "Telefon kamerası veya TV Box ile tarayıp linki hızlıca alın.",
+    secCustomRepos: "Özel Depo Ekle (Nuvio / CS3)",
+    crUrlPh: "https://.../manifest.json veya repo.json",
+    crEmpty: "Henüz özel depo eklenmedi.",
+    crRemoveBtn: "Sil",
+    crRemoved: "Depo kaldırıldı.",
+    crRemoveErr: "Silinemedi",
+    crConnErr: "Bağlantı hatası",
+    crNeedUrl: "Lütfen bir HTTPS repo linki girin.",
+    crAdding: "Ekleniyor...",
+    crAdded: "Özel depo eklendi ve aktifleştirildi.",
+    crAddErr: "Eklenemedi",
+    secBackup: "Ayar Yedekle / Geri Yükle",
+    bkExportBtn: "Yedek İndir (.json)",
+    bkCopyBtn: "Yedeği Kopyala",
+    bkFileBtn: "Dosyadan Yükle",
+    bkPasteToggleBtn: "Yapıştırarak Yükle",
+    bkPastePh: "Yedek JSON içeriğini buraya yapıştırın...",
+    bkPasteApplyBtn: "Yedeği Uygula",
+    bkFetchErr: "Yedek alınamadı",
+    bkExportDownloaded: "Yedek indirildi.",
+    bkExportDownloadedCopied: "Yedek indirildi (ve panoya kopyalandı).",
+    bkErrGeneric: "Hata",
+    bkCopied: "Yedek JSON panoya kopyalandı.",
+    bkCopyFail: "Kopyalanamadı",
+    bkInvalidJson: "Geçersiz JSON formatı.",
+    bkRestoring: "Geri yükleniyor...",
+    bkRestored: "Yedek geri yüklendi! Sayfa yenileniyor...",
+    bkRestoreErr: "Geri yüklenemedi",
+    secCustomM3u: "Özel M3U / Canlı TV Listesi",
+    m3uNamePh: "Liste adı (ör. Kanallarım)",
+    m3uUrlPh: "https://.../liste.m3u veya .m3u8",
+    m3uFileBtn: ".m3u Dosya",
+    m3uEmpty: "Henüz özel M3U listesi eklenmedi.",
+    m3uBadgeFile: "DOSYA",
+    m3uLocalLabel: "Yerel yüklenmiş M3U listesi",
+    m3uRemoved: "M3U listesi kaldırıldı.",
+    m3uAdded: "M3U listesi Canlı TV kataloğuna eklendi.",
+    m3uNeedUrl: "HTTPS M3U linki girin veya .m3u dosyası seçin.",
   },
   en: {
     uiLangLabel: 'Interface language', uiLangAuto: 'Auto (Browser)',
@@ -381,6 +425,50 @@ const BASE_I18N = {
     lanRefreshTitle: "Refresh IP address",
     lanErrToggle: "Could not update LAN access: {err}",
     lanIpSelectAria: "Select local network IP",
+    tvRemoteTitle: "📺 TV Remote Control:",
+    tvRemoteDesc: "Changes apply immediately to Lanettirr on your TV when you click Save.",
+    tvRemoteUrlLabel: "TV Nuvio URL:",
+    qrHintTooLong: "Link is too long for a QR code (use Saved Link).",
+    qrHintLan: "Enable Local Network (LAN) above to use from another device or TV Box.",
+    qrHintScan: "Scan with your phone camera or TV Box to quickly get the link.",
+    secCustomRepos: "Add Custom Repository (Nuvio / CS3)",
+    crUrlPh: "https://.../manifest.json or repo.json",
+    crEmpty: "No custom repositories added yet.",
+    crRemoveBtn: "Remove",
+    crRemoved: "Repository removed.",
+    crRemoveErr: "Could not remove",
+    crConnErr: "Connection error",
+    crNeedUrl: "Please enter an HTTPS repository URL.",
+    crAdding: "Adding...",
+    crAdded: "Custom repository added and enabled.",
+    crAddErr: "Could not add",
+    secBackup: "Backup / Restore Settings",
+    bkExportBtn: "Download Backup (.json)",
+    bkCopyBtn: "Copy Backup",
+    bkFileBtn: "Load from File",
+    bkPasteToggleBtn: "Paste JSON",
+    bkPastePh: "Paste backup JSON here...",
+    bkPasteApplyBtn: "Apply Backup",
+    bkFetchErr: "Could not export backup",
+    bkExportDownloaded: "Backup downloaded.",
+    bkExportDownloadedCopied: "Backup downloaded (and copied to clipboard).",
+    bkErrGeneric: "Error",
+    bkCopied: "Backup JSON copied to clipboard.",
+    bkCopyFail: "Could not copy",
+    bkInvalidJson: "Invalid JSON format.",
+    bkRestoring: "Restoring...",
+    bkRestored: "Backup restored! Reloading page...",
+    bkRestoreErr: "Could not restore",
+    secCustomM3u: "Custom M3U / Live TV Playlist",
+    m3uNamePh: "Playlist name (e.g. My Channels)",
+    m3uUrlPh: "https://.../playlist.m3u or .m3u8",
+    m3uFileBtn: ".m3u File",
+    m3uEmpty: "No custom M3U playlists added yet.",
+    m3uBadgeFile: "FILE",
+    m3uLocalLabel: "Locally uploaded M3U playlist",
+    m3uRemoved: "M3U playlist removed.",
+    m3uAdded: "M3U playlist added to Live TV catalog.",
+    m3uNeedUrl: "Enter an HTTPS M3U link or select a .m3u file.",
   },
   es: {
     uiLangLabel: 'Idioma de la interfaz', uiLangAuto: 'Automático (Navegador)',
@@ -2428,20 +2516,21 @@ const BCP47_TO_CODE = {
 };
 
 function resolveUiLang(acceptLangHeader, explicitLang) {
+  const hasOwn = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
   const clean = (v) => String(v || '').trim().toLowerCase().replace(/_/g, '-');
   const tryTag = (raw) => {
     const tag = clean(raw);
     if (!tag || tag === 'auto') return null;
     const under = tag.replace(/-/g, '_');
-    if (I18N[under]) return under;
-    if (BCP47_TO_CODE[tag] && I18N[BCP47_TO_CODE[tag]]) return BCP47_TO_CODE[tag];
+    if (hasOwn(I18N, under)) return under;
+    if (hasOwn(BCP47_TO_CODE, tag) && hasOwn(I18N, BCP47_TO_CODE[tag])) return BCP47_TO_CODE[tag];
     const parts = tag.split('-');
     if (parts.length >= 2) {
       const two = parts[0] + '-' + parts[1];
-      if (BCP47_TO_CODE[two] && I18N[BCP47_TO_CODE[two]]) return BCP47_TO_CODE[two];
+      if (hasOwn(BCP47_TO_CODE, two) && hasOwn(I18N, BCP47_TO_CODE[two])) return BCP47_TO_CODE[two];
     }
-    if (I18N[parts[0]]) return parts[0];
-    if (BCP47_TO_CODE[parts[0]] && I18N[BCP47_TO_CODE[parts[0]]]) return BCP47_TO_CODE[parts[0]];
+    if (hasOwn(I18N, parts[0])) return parts[0];
+    if (hasOwn(BCP47_TO_CODE, parts[0]) && hasOwn(I18N, BCP47_TO_CODE[parts[0]])) return BCP47_TO_CODE[parts[0]];
     return null;
   };
   const direct = tryTag(explicitLang);

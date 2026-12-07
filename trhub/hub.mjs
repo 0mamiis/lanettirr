@@ -7,12 +7,13 @@ import net from 'node:net';
 import dns from 'node:dns';
 import { fileURLToPath } from 'node:url';
 import { runScraper } from '../kraptor-bridge/nuvio-host.mjs';
-import { loadScrapers, cachedText } from '../kraptor-bridge/plugins.mjs';
+import { loadScrapersAsync, cachedTextAsync } from '../kraptor-bridge/plugins.mjs';
 import * as bb from '../kraptor-bridge/bigbull.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.HUB_PORT || 7100);
 const HOST = process.env.HUB_HOST || '127.0.0.1';
+const CLIENT_HOST = (HOST === '0.0.0.0' || HOST === '::') ? (process.env.PUBLIC_HOST || '127.0.0.1') : HOST;
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
 const IS_LOW_MEM = (() => {
   if (process.env.IS_LOW_MEM === '1') return true;
@@ -85,17 +86,43 @@ export function loadSettings() {
 }
 function saveSettings(s) {
   const { csRepos, ...rest } = s;
-  fs.writeFileSync(SETTINGS, JSON.stringify(rest, null, 2));
-  if (csRepos) fs.writeFileSync(CS_REPOS_FILE, csRepos.map((r) => (r.enabled ? '' : '# ') + r.url).join('\n') + '\n');
+  writeFileAtomicSync(SETTINGS, JSON.stringify(rest, null, 2));
+  if (csRepos) writeFileAtomicSync(CS_REPOS_FILE, csRepos.map((r) => (r.enabled ? '' : '# ') + r.url).join('\n') + '\n');
+}
+function writeFileAtomicSync(file, data) {
+  const dir = path.dirname(file);
+  const tmp = path.join(dir, '.' + path.basename(file) + '.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2) + '.tmp');
+  fs.writeFileSync(tmp, data);
+  let lastErr = null;
+  for (let i = 0; i < 4; i++) {
+    try {
+      fs.renameSync(tmp, file);
+      return;
+    } catch (e) {
+      lastErr = e;
+      if (e && (e.code === 'EPERM' || e.code === 'EBUSY')) {
+        const until = Date.now() + 25 * (i + 1);
+        while (Date.now() < until) {}
+        continue;
+      }
+      break;
+    }
+  }
+  try { fs.unlinkSync(tmp); } catch {}
+  if (lastErr) throw lastErr;
 }
 
 // ---------- meta ----------
 const TRHUB_PREFETCH = process.env.TRHUB_PREFETCH === '1';
 const TRHUB_SPEED_PROBE = process.env.TRHUB_SPEED_PROBE === '1';
 function capMap(m, max) { while (m.size > max) m.delete(m.keys().next().value); }
+const META_HIT_TTL = 6 * 3600e3;
+const META_MISS_TTL = 15e3;
 const metaCache = new Map();
-async function metaFor(type, imdb) {
-  if (metaCache.has(imdb)) return metaCache.get(imdb);
+export async function metaFor(type, imdb) {
+  const ck = type + ':' + imdb;
+  const cached = metaCache.get(ck);
+  if (cached && Date.now() - cached.t < cached.ttl) return cached.m;
   const f = (u) => fetch(u, { signal: AbortSignal.timeout(12000) }).then((r) => r.json());
   const [cin, tm] = await Promise.all([
     f('https://v3-cinemeta.strem.io/meta/' + (type === 'series' ? 'series' : 'movie') + '/' + imdb + '.json').catch(() => ({})),
@@ -108,7 +135,8 @@ async function metaFor(type, imdb) {
     year: parseInt(String(cin.meta?.releaseInfo || t.first_air_date || t.release_date || '').slice(0, 4)) || 0,
     tmdbId: t.id || null,
   };
-  metaCache.set(imdb, m);
+  const valid = Boolean(m.name || m.tmdbId);
+  metaCache.set(ck, { m, t: Date.now(), ttl: valid ? META_HIT_TTL : META_MISS_TTL });
   capMap(metaCache, META_CACHE_MAX);
   return m;
 }
@@ -135,12 +163,12 @@ const pxExtra = (u, r, o) => BRIDGE_ORIGIN + '/px?u=' + encodeURIComponent(u) + 
 export function innerUrl(url) { try { const u = new URL(url); if (u.pathname === '/px' || u.pathname.startsWith('/tx/')) return u.searchParams.get('u') || url; } catch {} return url; }
 
 let nuvioCache = { t: 0, repos: '', v: [] };
-function nuvioScrapers(st) {
+async function nuvioScrapers(st) {
   const repos = (st.nuvioRepos || []).filter((r) => r.enabled).map((r, i) => ({ id: 'nr' + i, group: 'tr', url: r.url }));
   const key = JSON.stringify(repos);
   if (Date.now() - nuvioCache.t < 5 * 60 * 1000 && nuvioCache.repos === key) return nuvioCache.v;
   let v = [];
-  try { v = loadScrapers(repos); } catch (e) { log('loadScrapers', e.message); }
+  try { v = await loadScrapersAsync(repos); } catch (e) { log('loadScrapers', e.message); }
   nuvioCache = { t: Date.now(), repos: key, v };
   return v;
 }
@@ -148,7 +176,7 @@ function nuvioScrapers(st) {
 export async function listProviders(st) {
   const out = [];
   try { const j = await (await fetch(CS_HOST + '/providers', { signal: AbortSignal.timeout(8000) })).json(); for (const p of j) if (p.status !== 0 && p.scope !== 'dyn') out.push({ name: p.name, kind: 'cs3', lang: p.lang || '', ok: p.ok, fail: p.fail }); } catch {}
-  for (const s of nuvioScrapers(st)) out.push({ id: s.id, name: s.name, kind: 'nuvio', lang: '', repo: s.repo, repoUrl: s.repoUrl || '' });
+  for (const s of await nuvioScrapers(st)) out.push({ id: s.id, name: s.name, kind: 'nuvio', lang: '', repo: s.repo, repoUrl: s.repoUrl || '' });
   return out;
 }
 
@@ -193,14 +221,14 @@ async function csStreams(type, m, season, episode, st, sink, runOpts = null) {
 }
 const providerOf = (s) => { const parts = String(s.name || '').split(' · '); return parts[parts.length - 1]; };
 
-const PROV_FILE = 'provstat.json';
+const PROV_FILE = path.join(HERE, 'provstat.json');
 const provStat = new Map((() => { try { return Object.entries(JSON.parse(fs.readFileSync(PROV_FILE, 'utf8'))); } catch { return []; } })());
 let provSaveTimer = null;
 const provSave = () => {
   if (provSaveTimer) return;
   provSaveTimer = setTimeout(() => {
     provSaveTimer = null;
-    try { fs.writeFileSync(PROV_FILE, JSON.stringify(Object.fromEntries(provStat))); } catch {}
+    try { capMap(provStat, 500); writeFileAtomicSync(PROV_FILE, JSON.stringify(Object.fromEntries(provStat))); } catch {}
   }, 2000);
   provSaveTimer.unref?.();
 };
@@ -221,8 +249,8 @@ const provScore = (n) => {
   }
   return (x.hits || 0) / Math.max(1, x.runs || 0) * 100 - Math.min(30, (x.ms || 0) / 1000);
 };
-const provHit = (n, cnt, ms) => { const x = provStat.get(n) || { fail: 0, until: 0 }; x.runs = Math.min(50, (x.runs || 0) + 1); if (cnt > 0) x.hits = Math.min(50, (x.hits || 0) + 1); else x.last0 = Date.now(); x.ms = Math.round(((x.ms || ms) * 3 + ms) / 4); provStat.set(n, x); provSave(); };
-const provMark = (n, ok) => { const x = provStat.get(n) || { fail: 0, until: 0 }; if (ok) { x.fail = 0; x.until = 0; } else if (++x.fail >= 3 && !x.hits) { x.until = Date.now() + 2 * 3600e3; log('saglayici 2 saat atlaniyor', n); } provStat.set(n, x); provSave(); };
+const provHit = (n, cnt, ms) => { const x = provStat.get(n) || { fail: 0, until: 0 }; x.runs = Math.min(50, (x.runs || 0) + 1); if (cnt > 0) x.hits = Math.min(50, (x.hits || 0) + 1); else x.last0 = Date.now(); x.ms = Math.round(((x.ms || ms) * 3 + ms) / 4); provStat.set(n, x); capMap(provStat, 500); provSave(); };
+const provMark = (n, ok) => { const x = provStat.get(n) || { fail: 0, until: 0 }; if (ok) { x.fail = 0; x.until = 0; } else if (++x.fail >= 3 && !x.hits) { x.until = Date.now() + 2 * 3600e3; log('saglayici 2 saat atlaniyor', n); } provStat.set(n, x); capMap(provStat, 500); provSave(); };
 // Henuz hic kaynak getirmemis saglayici. Kuyruk doluyken bunlarin yanit vermeyen sitelerde 20 sn slot tutmasi
 // sirada bekleyen saglayicilarin hic baslamamasina yol aciyordu; kaynak getirenler (hits>0) sinirlanmaz.
 const provUnproven = (n) => { const x = provStat.get(n); return !(x && x.hits); };
@@ -232,7 +260,7 @@ async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, ru
   const deadlineAt = runOpts?.deadlineAt;
   if (signal?.aborted) return;
   const { isHidden } = makeHiddenMatcher(st);
-  const list = nuvioScrapers(st).filter((s) => !isHidden(s) && !provSkip(s.name) && (!s.types.length || s.types.some((t) => (type === 'series' ? /tv|series|anime/i : /movie/i).test(t))));
+  const list = (await nuvioScrapers(st)).filter((s) => !isHidden(s) && !provSkip(s.name) && (!s.types.length || s.types.some((t) => (type === 'series' ? /tv|series|anime/i : /movie/i).test(t))));
   if (!list.length || !m.tmdbId) return;
   const args = type === 'series' ? { tmdbId: String(m.tmdbId), mediaType: 'tv', season, episode } : { tmdbId: String(m.tmdbId), mediaType: 'movie' };
   // Ayni puandaki saglayicilar tek depoda yigilmasin diye depo bazli round-robin sirasi olustur.
@@ -261,7 +289,7 @@ async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, ru
       const out = await limitRun(async () => {
         const remMs = deadlineAt ? (deadlineAt - Date.now()) : baseTo;
         if (signal?.aborted || remMs < 1200) { skipped = true; skippedN++; return null; }
-        const code = cachedText(sc.codeUrl);
+        const code = await cachedTextAsync(sc.codeUrl);
         const remAfter = deadlineAt ? (deadlineAt - Date.now()) : baseTo;
         if (signal?.aborted || remAfter < 1200) { skipped = true; skippedN++; return null; }
         let effTo = Math.min(baseTo, remAfter);
@@ -310,9 +338,9 @@ function dedupe(items) {
   return out;
 }
 // ---------- hiz olcumu: her saglayicinin ilk ~600 KB videosu kac ms'de geliyor ----------
-const SPEED_FILE = 'speed.json';
+const SPEED_FILE = path.join(HERE, 'speed.json');
 const speed = new Map((() => { try { return Object.entries(JSON.parse(fs.readFileSync(SPEED_FILE, 'utf8'))); } catch { return []; } })());
-const speedSave = () => { try { fs.writeFileSync(SPEED_FILE, JSON.stringify(Object.fromEntries(speed))); } catch {} };
+const speedSave = () => { try { capMap(speed, 500); writeFileAtomicSync(SPEED_FILE, JSON.stringify(Object.fromEntries(speed))); } catch {} };
 function isPriv4Probe(ip) {
   const p = String(ip || '').split('.').map((n) => parseInt(n, 10));
   if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
@@ -328,26 +356,61 @@ function isPriv4Probe(ip) {
     || (a === 203 && b === 0 && c === 113)
     || a >= 224;
 }
-function isPriv6Probe(raw) {
-  const host = String(raw || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
-  if (!host) return true;
-  if (host === '::' || host === '::1' || /^(?:0{1,4}:){7}0{0,3}[01]$/.test(host) || /^0*:0*:0*:0*:0*:0*:0*:[01]$/.test(host)) return true;
-  if (/^(fe[89ab]|fc|fd|ff)/i.test(host)) return true;
-  const m4 = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-  if (m4) return isPriv4Probe(m4[1]);
-  const m4h = /^(?:::(?:ffff:)?|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
-  if (m4h) {
-    const hi = parseInt(m4h[1], 16), lo = parseInt(m4h[2], 16);
-    return isPriv4Probe([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255].join('.'));
+function parseIpv6HextetsProbe(raw) {
+  let host = String(raw || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
+  if (!host) return null;
+  const lastColon = host.lastIndexOf(':');
+  if (lastColon !== -1 && host.includes('.')) {
+    const v4 = host.slice(lastColon + 1).split('.').map((n) => parseInt(n, 10));
+    if (v4.length !== 4 || v4.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    host = host.slice(0, lastColon + 1) + hi + ':' + lo;
   }
+  const halves = host.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if ((halves.length === 1 && missing !== 0) || (halves.length === 2 && missing < 0)) return null;
+  const parts = halves.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left;
+  if (parts.length !== 8) return null;
+  const out = [];
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    out.push(parseInt(part, 16));
+  }
+  return out;
+}
+function isPriv6Probe(raw) {
+  const h = parseIpv6HextetsProbe(raw);
+  if (!h) return true;
+  const isZero6 = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+  if (isZero6 && h[6] === 0 && (h[7] === 0 || h[7] === 1)) return true;
+  if (isZero6) return true; // ::/96 IPv4-compatible / unspecified
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0xffff) {
+    return isPriv4Probe([(h[6] >> 8) & 255, h[6] & 255, (h[7] >> 8) & 255, h[7] & 255].join('.'));
+  }
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) return true; // SIIT ::ffff:0:0/96
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) return true; // NAT64 64:ff9b::/96
+  if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true; // NAT64 local 64:ff9b:1::/48
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) return true; // 100::/64 discard
+  if (h[0] === 0x2002) return true; // 6to4 2002::/16
+  if (h[0] === 0x2001 && h[1] === 0x0000) return true; // Teredo 2001::/32
+  if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0) return true; // 2001:2::/48 benchmarking
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // 2001:db8::/32 documentation
+  if ((h[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+  if ((h[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((h[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local
+  if ((h[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
-function isPrivIpProbe(ip) {
+export function isPrivIpProbe(ip) {
   const v = net.isIP(ip);
   return v === 4 ? isPriv4Probe(ip) : v === 6 ? isPriv6Probe(ip) : true;
 }
 const probeDnsCache = new Map();
-async function isSafeProbeUrlAsync(rawUrl) {
+export async function isSafeProbeUrlAsync(rawUrl) {
   let u;
   try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
@@ -425,7 +488,7 @@ async function probeSpeeds(items) {
     const todo = []; const seen = new Set();
     for (const it of items) { const p = it.provider; if (seen.has(p)) continue; seen.add(p); const x = speed.get(p); if (!x || Date.now() - x.t > 6 * 3600e3) todo.push(it); }
     let i = 0;
-    await Promise.all([0, 1, 2].map(async () => { while (i < Math.min(todo.length, 30)) { const it = todo[i++]; let ms = null; try { ms = await probeOne(it.s.url); } catch {} const x = speed.get(it.provider) || {}; const v = ms == null ? 30000 : ms; x.ms = x.ms ? Math.round(x.ms * 0.5 + v * 0.5) : v; x.t = Date.now(); x.ok = ms != null; speed.set(it.provider, x); } }));
+    await Promise.all([0, 1, 2].map(async () => { while (i < Math.min(todo.length, 30)) { const it = todo[i++]; let ms = null; try { ms = await probeOne(it.s.url); } catch {} const x = speed.get(it.provider) || {}; const v = ms == null ? 30000 : ms; x.ms = x.ms ? Math.round(x.ms * 0.5 + v * 0.5) : v; x.t = Date.now(); x.ok = ms != null; speed.set(it.provider, x); capMap(speed, 500); } }));
     speedSave(); log('hiz olcumu', todo.length, 'saglayici');
   } finally { probing = false; }
 }
@@ -461,7 +524,7 @@ function getCollectRun(type, id, st, kind, hardMs = Number(process.env.HARD_WAIT
     const runBudget = Math.min(60000, Math.max(Number(hardMs) || 0, 20000));
     const deadlineAt = Date.now() + runBudget;
     const sink = [];
-    run = { sink, done: null, fin: false, ac, deadlineAt, episodeKey };
+    run = { sink, done: null, fin: false, aborted: false, ac, deadlineAt, episodeKey };
     if (IS_LOW_MEM) activeCollectWaves.set(kind, run);
     run.done = (async () => {
       const m = await metaFor(type, imdb);
@@ -477,6 +540,7 @@ function getCollectRun(type, id, st, kind, hardMs = Number(process.env.HARD_WAIT
       capMap(cache, CACHE_MAX);
       if (TRHUB_SPEED_PROBE) setTimeout(() => probeSpeeds(items).catch(() => {}), 1000);
     })().catch((e) => log('collect', e.message)).finally(() => {
+      run.aborted = ac.signal.aborted;
       run.fin = true;
       inflight.delete(key);
       if (activeCollectWaves.get(kind) === run) activeCollectWaves.delete(kind);
@@ -507,7 +571,7 @@ async function collect(type, id, st, kinds = 'all', maxWait = LIST_WAIT, hardWai
       await new Promise((r) => setTimeout(r, 250));
     }
   }
-  const partial = pending.some((s) => !s.run.fin);
+  const partial = pending.some((s) => !s.run.fin || s.run.aborted);
   const out = slots.flatMap((s) => {
     if (s.cached) return s.cached;
     const done = cache.get(s.key);
@@ -548,14 +612,14 @@ export async function torrentlio(type, id, st) {
   if (!t.enabled) return [];
   const url = t.base.replace(/\/$/, '') + '/' + torrentioPath(t) + '/stream/' + type + '/' + id + '.json';
   try {
-    const r = await fetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
+    const { res: r } = await safeProbeFetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
     const j = await r.json();
     let warmed = 0;
     return (j.streams || []).slice(0, t.maxStreams || 24).map((s) => {
       const q = String(s.name || '').split('\n')[1] || '';
       if (t.mode === 'mux' && s.infoHash) {
         const trs = (s.sources || []).filter((x) => x.startsWith('tracker:')).map((x) => x.slice(8)).slice(0, 12);
-        const u = 'http://' + HOST + ':' + PORT + '/tl/' + s.infoHash + '/' + (Number.isInteger(s.fileIdx) ? s.fileIdx : 'a') + '/' + type + '/' + encodeURIComponent(id) + '/master.m3u8' + (trs.length ? '?tr=' + encodeURIComponent(trs.join(',')) : '');
+        const u = 'http://' + CLIENT_HOST + ':' + PORT + '/tl/' + s.infoHash + '/' + (Number.isInteger(s.fileIdx) ? s.fileIdx : 'a') + '/' + type + '/' + encodeURIComponent(id) + '/master.m3u8' + (trs.length ? '?tr=' + encodeURIComponent(trs.join(',')) : '');
         if (warmed < TL_WARM_MAX && process.env.TL_LITE !== '1') { warmed++; fetch(u).catch(() => {}); }   // ilk iki torrenti onceden ac: metadata/ses listesi kullanici secmeden hazirlansin
         return { name: 'TorrentLIO' + (q ? '\n' + q : ''), title: s.title, url: u, behaviorHints: { bingeGroup: 'torrentlio|' + s.infoHash, filename: s.behaviorHints?.filename } };
       }
@@ -570,7 +634,7 @@ export async function mxStreams(type, id) {
   const j = await r.json();
   return (j.streams || []).filter((s) => /^https?:/.test(s.url || '') && !/^TorrentLIO/.test(s.name || '')).map((s) => {
     const b64 = Buffer.from(s.url).toString('base64url');
-    const u = 'http://' + HOST + ':' + PORT + '/mx/' + b64 + '/' + type + '/' + encodeURIComponent(id) + '/master.m3u8?p=' + encodeURIComponent(String(s.name || ''));
+    const u = 'http://' + CLIENT_HOST + ':' + PORT + '/mx/' + b64 + '/' + type + '/' + encodeURIComponent(id) + '/master.m3u8?p=' + encodeURIComponent(String(s.name || ''));
     return { ...s, url: u, name: s.name, title: String(s.title || '') + '\nSes parçaları: diğer kaynaklar', subtitles: s.subtitles || [] };
   });
 }
@@ -653,14 +717,15 @@ async function getRepoCatalog(st) {
   return repoCatalogCache;
 }
 const provSessions = new Map();
-function getProvSession(type, id, st) {
+export function getProvSession(type, id, st) {
   const sk = type + '|' + id + '|' + JSON.stringify([st.hidden, st.nuvioRepos, st.csRepos, st.minRes, st.dedupe]);
   let sess = provSessions.get(sk);
-  if (sess && sess.done && Date.now() - sess.lastClaim > 8000) {
-    sess.emittedUrl.clear(); sess.t0 = Date.now(); sess.lastClaim = Date.now();
+  if (sess && Date.now() - sess.created < TTL) {
+    if (sess.done && Date.now() - sess.lastClaim > 8000) {
+      sess.emittedUrl.clear(); sess.t0 = Date.now(); sess.lastClaim = Date.now();
+    }
     return sess;
   }
-  if (sess && Date.now() - sess.created < TTL) return sess;
   const [imdb, se, ep] = id.split(':');
   const season = +se || 1, episode = +ep || 1;
   const now = Date.now();
@@ -792,14 +857,15 @@ const EN_REPOS = [
   'https://raw.githubusercontent.com/yoruix/nuvio-providers/refs/heads/main/manifest.json',
   'https://raw.githubusercontent.com/michat88/nuvio-providers/refs/heads/main/manifest.json',
 ];
-function enRepoManifest() {
+export const EN_TORRENT_FILTER_RE = /(?:\b(?:torrentio|yts|torrastream|filmestorrent|cpasbien|1337x|piratebay|eztv|nyaa|usenet|kickass|rarbg)\b|(?<!no)torrent)/i;
+export async function enRepoManifest() {
   const seen = new Set();
   const scrapers = [];
   for (const repoUrl of EN_REPOS) {
-    let man; try { man = JSON.parse(cachedText(repoUrl)); } catch { continue; }
+    let man; try { man = JSON.parse(await cachedTextAsync(repoUrl)); } catch { continue; }
     for (const s of (man.scrapers || [])) {
       if (!s || s.enabled === false || !s.filename) continue;
-      if (/(?:(?:torrentio|yts|torrastream|filmestorrent|cpasbien|1337x|piratebay|eztv|nyaa|usenet|kickass|rarbg)|(?<!no)torrent)/i.test((s.id || "") + " " + (s.name || ""))) continue;
+      if (EN_TORRENT_FILTER_RE.test((s.id || "") + " " + (s.name || ""))) continue;
       const kId = norm(s.id || s.name);
       const kName = norm(s.name || s.id);
       if (seen.has(kId) || seen.has(kName)) continue;
@@ -847,7 +913,7 @@ export async function renderConfigure(st, saved) {
   return '<!doctype html><html lang="tr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TR Hub</title>'
     + '<style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:20px;max-width:900px;margin:auto}h2,h3{margin:18px 0 8px}.g{display:flex;flex-wrap:wrap;gap:6px}.c{background:#1c1c1c;border-radius:8px;padding:6px 10px;font-size:14px}select,input[type=text],input[type=number],textarea{background:#1c1c1c;color:#eee;border:1px solid #333;border-radius:8px;padding:8px;width:100%;box-sizing:border-box}button{background:#fff;color:#000;border:0;border-radius:10px;padding:12px 22px;font-weight:600;margin-top:16px;cursor:pointer}.ok{color:#7f7}code{background:#1c1c1c;padding:3px 6px;border-radius:6px}small{color:#999}</style>'
     + '<body><h2>TR Hub ayarları</h2>' + (saved ? '<p class="ok">Kaydedildi. Nuvio\'da diziyi baştan aç.</p>' : '')
-    + '<p>Nuvio eklenti adresi: <code>http://' + esc(HOST) + ':' + PORT + '/manifest.json</code></p>'
+    + '<p>Nuvio eklenti adresi: <code>http://' + esc(CLIENT_HOST) + ':' + PORT + '/manifest.json</code></p>'
     + '<form method="post" action="/configure">'
     + '<h2>Genel</h2><div class="g"><label class="c"><input type="checkbox" name="dedupe"' + (st.dedupe ? ' checked' : '') + '> Tekrarlayan kaynakları gizle</label></div>'
     + '<p><label>Sıralama<br><select name="sort">' + opts({ speed: 'Hıza göre (ölçülen)', az: 'Sağlayıcı adı A-Z', quality: 'Kaliteye göre' }, st.sort) + '</select></label></p>'
@@ -870,8 +936,37 @@ export async function renderConfigure(st, saved) {
     + '<button type="submit">Kaydet</button></form></body></html>';
 }
 
-const readBody = (req) => new Promise((resolve) => { let d = ''; req.on('data', (c) => { d += c; if (d.length > 400000) req.destroy(); }); req.on('end', () => resolve(d)); req.on('error', () => resolve('')); });
+const readBody = (req, limit = 400000) => new Promise((resolve, reject) => {
+  let d = '', done = false;
+  const finish = (err, val) => {
+    if (done) return;
+    done = true;
+    if (err) reject(err); else resolve(val);
+  };
+  req.on('data', (c) => {
+    if (done) return;
+    d += c;
+    if (d.length > limit) {
+      const err = Object.assign(new Error('payload too large'), { status: 413 });
+      finish(err);
+      req.resume();
+      req.destroy();
+    }
+  });
+  req.on('end', () => finish(null, d));
+  req.on('error', (e) => finish(Object.assign(e || new Error('body error'), { status: 400 })));
+  req.on('close', () => {
+    if (!done && !req.complete) finish(Object.assign(new Error('request aborted'), { status: 400 }));
+  });
+});
 const parseRepos = (txt) => String(txt || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => ({ url: l.replace(/^#\s*/, ''), enabled: !l.startsWith('#') })).filter((r) => /^https?:\/\//.test(r.url));
+async function filterSafeRepos(list) {
+  const out = [];
+  for (const r of list) {
+    if (await isSafeProbeUrlAsync(r.url)) out.push(r);
+  }
+  return out;
+}
 
 async function applyForm(form) {
   const prev = loadSettings();
@@ -879,20 +974,23 @@ async function applyForm(form) {
   const prevScoped = (prev.hidden || []).filter((x) => typeof x === 'string' && x.includes('::'));
   const all = [...new Set((await listProviders(prev)).filter((p) => !isScopedHidden(p) && !NON_VOD_PROV_RE.test(p.name || '')).map((p) => p.name))];
   const shown = new Set(form.getAll('prov'));
-  const csRepos = parseRepos(form.get('cs_repos'));
+  const csRepos = await filterSafeRepos(parseRepos(form.get('cs_repos')));
+  const nuvioRepos = await filterSafeRepos(parseRepos(form.get('nuvio_repos')));
+  const rawTlBase = String(form.get('tl_base') || DEFAULTS.torrentlio.base).trim();
+  const safeTlBase = (await isSafeProbeUrlAsync(rawTlBase)) ? rawTlBase : DEFAULTS.torrentlio.base;
   const csChanged = JSON.stringify(csRepos) !== JSON.stringify(prev.csRepos);
   const next = {
     ...prev, dedupe: form.has('dedupe'), sort: ['quality', 'speed'].includes(form.get('sort')) ? form.get('sort') : 'az', minRes: Number(form.get('minRes')) || 0,
     hidden: [...prevScoped, ...all.filter((n) => !shown.has(n))],
-    csRepos, nuvioRepos: parseRepos(form.get('nuvio_repos')),
+    csRepos, nuvioRepos,
     torrentlio: {
-      enabled: form.has('tl_enabled'), mode: form.get('tl_mode') === 'direct' ? 'direct' : 'mux', maxDubs: Math.max(0, Math.min(20, Number(form.get('tl_maxdubs') || 8))), base: String(form.get('tl_base') || DEFAULTS.torrentlio.base).trim(), providers: form.getAll('tl_providers').filter((p) => TORRENTIO_PROVIDERS.includes(p)),
+      enabled: form.has('tl_enabled'), mode: form.get('tl_mode') === 'direct' ? 'direct' : 'mux', maxDubs: Math.max(0, Math.min(20, Number(form.get('tl_maxdubs') || 8))), base: safeTlBase, providers: form.getAll('tl_providers').filter((p) => TORRENTIO_PROVIDERS.includes(p)),
       sort: TORRENTIO_SORT[form.get('tl_sort')] ? form.get('tl_sort') : 'qualitysize', qualityfilter: form.getAll('tl_qf').filter((q) => QUALITY_FILTERS.includes(q)),
       limit: Math.max(0, Math.min(20, Number(form.get('tl_limit')) || 0)), maxStreams: Math.max(1, Math.min(100, Number(form.get('tl_max')) || 24)), language: String(form.get('tl_lang') || '').trim(),
     },
   };
   saveSettings(next);
-  cache.clear(); nuvioCache.t = 0;
+  cache.clear(); nuvioCache.t = 0; repoCatalogCache.t = 0; provSessions.clear();
   if (csChanged) fetch(CS_HOST + '/sync', { signal: AbortSignal.timeout(5000) }).catch(() => {});
   log('settings saved');
 }
@@ -928,11 +1026,16 @@ function isSameOriginPost(req) {
 }
 export function createServer() {
   const srv = http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://x');
-    const p = url.pathname;
-    if (/^\/(tl|mx)\//.test(p)) { appendLogCapped(path.join(HERE, 'req.log'), new Date().toISOString() + ' ' + req.method + ' ' + p.slice(-60) + ' range=' + (req.headers.range || '-') + ' ua=' + String(req.headers['user-agent'] || '').slice(0, 40) + '\n'); }
-    const send = (code, body, h = JSON_H) => { res.writeHead(code, h); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+    const send = (code, body, h = JSON_H) => {
+      if (res.headersSent || res.writableEnded) { try { res.destroy(); } catch {} return; }
+      res.writeHead(code, h);
+      res.end(typeof body === 'string' ? body : JSON.stringify(body));
+    };
     const html = (code, body) => send(code, body, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' });
+    const decodeParam = (s) => {
+      try { return decodeURIComponent(s); }
+      catch (e) { throw Object.assign(new Error('invalid encoding'), { status: 400 }); }
+    };
     const parseWaitOpts = (sp) => {
       const wRaw = Number(sp.get('wait'));
       const hRaw = Number(sp.get('hard'));
@@ -941,21 +1044,32 @@ export function createServer() {
       return { maxWait, hardWait };
     };
     try {
+      let url;
+      try { url = new URL(req.url, 'http://x'); }
+      catch { return send(400, { error: 'invalid url' }); }
+      const p = url.pathname;
+      if (/^\/(tl|mx)\//.test(p)) { appendLogCapped(path.join(HERE, 'req.log'), new Date().toISOString() + ' ' + req.method + ' ' + p.slice(-60) + ' range=' + (req.headers.range || '-') + ' ua=' + String(req.headers['user-agent'] || '').slice(0, 40) + '\n'); }
       const st = loadSettings();
       if (p === '/' || (p === '/configure' && req.method === 'GET')) return html(200, await renderConfigure(st, url.searchParams.get('saved') === '1'));
       if (p === '/configure' && req.method === 'POST') {
         if (!isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
-        await applyForm(new URLSearchParams(await readBody(req))); res.writeHead(303, { location: '/configure?saved=1' }); return res.end();
+        let rawBody;
+        try { rawBody = await readBody(req); }
+        catch (e) { return send(e?.status === 413 ? 413 : 400, { error: e?.message || 'bad body' }); }
+        await applyForm(new URLSearchParams(rawBody));
+        if (res.headersSent || res.writableEnded) return;
+        res.writeHead(303, { location: '/configure?saved=1' });
+        return res.end();
       }
       const mxm = p.match(/^\/mx\/([A-Za-z0-9_-]+)\/(movie|series)\/([^/]+)\/([\w.]+)$/);
       if (mxm) return await serveTl(req, res, st, [null, 'mx' + mxm[1], 'a', mxm[2], mxm[3], mxm[4]], url);
       const gm = p.match(/^\/g\/(tl|cs|nu|mx|tr)(\/.*)$/);
       if (gm && gm[2] === '/manifest.json') return send(200, manifest(st, gm[1]));
       const gs = gm && gm[2].match(/^\/stream\/(movie|series)\/(.+)\.json$/);
-      if (gs) { const streams = await streamsFor(gs[1], decodeURIComponent(gs[2]), st, gm[1], parseWaitOpts(url.searchParams)); return send(200, streams._partial ? { streams, partial: true } : { streams }); }
+      if (gs) { const streams = await streamsFor(gs[1], decodeParam(gs[2]), st, gm[1], parseWaitOpts(url.searchParams)); return send(200, streams._partial ? { streams, partial: true } : { streams }); }
       if (p === '/manifest.json') return send(200, manifest(st));
       if (p === '/nuvio-repo/manifest.json') return send(200, await nuvioRepoManifest(st));
-      if (p === '/en-repo/manifest.json') return send(200, enRepoManifest());
+      if (p === '/en-repo/manifest.json') return send(200, await enRepoManifest());
       const np = p.match(/^\/nuvio-repo\/p\/([a-z0-9_]+)\.js$/);
       if (np) return send(200, nuvioRepoScraperJs(np[1]), { 'access-control-allow-origin': '*', 'content-type': 'application/javascript; charset=utf-8' });
       const nw = p.match(/^\/nuvio-repo\/provider\/([a-z0-9_]+)$/);
@@ -980,23 +1094,28 @@ export function createServer() {
       m = p.match(/^\/internal\/stream\/(movie|series)\/(.+)\.json$/);
       if (m) {
         if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
-        return send(200, { streams: await internalList(m[1], decodeURIComponent(m[2]), st) }, { 'content-type': 'application/json; charset=utf-8' });
+        return send(200, { streams: await internalList(m[1], decodeParam(m[2]), st) }, { 'content-type': 'application/json; charset=utf-8' });
       }
       m = p.match(/^\/dubs\/(movie|series)\/(.+)\.json$/);
-      if (m) { const a = await getAgg(); try { return send(200, { dubs: await a.dubsFor(m[1], decodeURIComponent(m[2])) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
+      if (m) { const decId = decodeParam(m[2]); const a = await getAgg(); try { return send(200, { dubs: await a.dubsFor(m[1], decId) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
       m = p.match(/^\/sync\/(movie|series)\/(.+)\.json$/);
       if (m) {
         if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { ok: false, error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
         const srcParam = url.searchParams.get('src');
         const { isSafeSyncSourceAsync } = await import('../unified/audiosync.mjs');
         if (srcParam && !(await isSafeSyncSourceAsync(srcParam))) return send(403, { ok: false, error: 'forbidden source' }, { 'content-type': 'application/json; charset=utf-8' });
+        const decId = decodeParam(m[2]);
         const a = await getAgg();
-        return send(200, await a.measureDelay(m[1], decodeURIComponent(m[2]), Number(url.searchParams.get('i')), srcParam), { 'content-type': 'application/json; charset=utf-8' });
+        return send(200, await a.measureDelay(m[1], decId, Number(url.searchParams.get('i')), srcParam), { 'content-type': 'application/json; charset=utf-8' });
       }
       m = p.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
-      if (m) { const streams = await streamsFor(m[1], decodeURIComponent(m[2]), st, 'all', parseWaitOpts(url.searchParams)); return send(200, streams._partial ? { streams, partial: true } : { streams }); }
+      if (m) { const streams = await streamsFor(m[1], decodeParam(m[2]), st, 'all', parseWaitOpts(url.searchParams)); return send(200, streams._partial ? { streams, partial: true } : { streams }); }
       send(404, { error: 'not found' });
-    } catch (e) { log('error', e.message); send(500, { error: e.message }); }
+    } catch (e) {
+      const code = (e && Number.isInteger(e.status) && e.status >= 400 && e.status < 600) ? e.status : 500;
+      log('error', e?.message || String(e));
+      send(code, { error: e?.message || 'error' });
+    }
   });
   srv.keepAliveTimeout = 300000; srv.headersTimeout = 305000; srv.requestTimeout = 0;   // oynatici bagliyi uzun sure bos tutup yeniden kullanir
   return srv;
