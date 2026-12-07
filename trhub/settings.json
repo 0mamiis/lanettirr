@@ -84,7 +84,27 @@
     "Nuvio-Addons::WioSinema • AnimeciX",
     "Nuvio-Addons::WioSinema • FilmIzyon",
     "Nuvio-Addons::WioSinema • ÇizgiMax",
-    "bigbullapp-cs::DiziBak"
+    "bigbullapp-cs::DiziBak",
+    "bigbullapp-cs::Dizilla",
+    "bigbullapp-cs::TrDiziIzle",
+    "bigbullapp-cs::AsyaWatch",
+    "onrcvndev/nuvio-plugin-tr::Dizipal",
+    "onrcvndev/nuvio-plugin-tr::HDFilmCehennemi",
+    "onrcvndev/nuvio-plugin-tr::FilmMakinesi",
+    "onrcvndev/nuvio-plugin-tr::WebteIzle",
+    "onrcvndev/nuvio-plugin-tr::DiziBox",
+    "onrcvndev/nuvio-plugin-tr::Dizisol",
+    "onrcvndev/nuvio-plugin-tr::DDizi",
+    "onrcvndev/nuvio-plugin-tr::DiziYou",
+    "onrcvndev/nuvio-plugin-tr::DiziBol",
+    "onrcvndev/nuvio-plugin-tr::Dizigom",
+    "onrcvndev/nuvio-plugin-tr::Dizipod",
+    "onrcvndev/nuvio-plugin-tr::DiziAsia",
+    "onrcvndev/nuvio-plugin-tr::AsyaAnimeleri",
+    "onrcvndev/nuvio-plugin-tr::Animexe",
+    "onrcvndev/nuvio-plugin-tr::Anizm",
+    "onrcvndev/nuvio-plugin-tr::HDFilmizleBest",
+    "onrcvndev/nuvio-plugin-tr::PowerSinema"
   ],
   "nuvioRepos": [
     {
@@ -133,6 +153,10 @@
     },
     {
       "url": "https://burhanb3.github.io/nuvio-tr-hd/manifest.json",
+      "enabled": true
+    },
+    {
+      "url": "https://raw.githubusercontent.com/onrcvndev/nuvio-plugin-tr/main/manifest.json",
       "enabled": true
     }
   ],

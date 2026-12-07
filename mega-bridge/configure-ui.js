@@ -182,7 +182,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const qlimAll = Number.isInteger(cfg.qlimAll) ? cfg.qlimAll : 1;
   const qlimMap = Object.assign({ '2160p': 1, '1440p': 1, '1080p': 1, '720p': 1, '480p': 1 }, cfg.qlimMap || {});
   const hubLim = Number.isInteger(cfg.hubLim) ? cfg.hubLim : 0;
-  const streamSort = cfg.streamSort || 'qual:desc,bitrate:desc,speed:asc,dub:desc';
+  const streamSort = cfg.streamSort || 'qual:desc,dub:desc,bitrate:desc,speed:asc';
   const hubSort = cfg.hubSort || 'custom';
   const hubSeqOn = cfg.hubSeq ? 'checked' : '';
   const failoverOn = cfg.failover ? 'checked' : '';
@@ -1856,7 +1856,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}' +
     'function parseSortUi(str) {' +
     '  const map = { dub_qual: "dub:desc,qual:desc,bitrate:desc,speed:asc", qual_desc: "qual:desc,bitrate:desc,speed:asc,dub:desc", qual_asc: "qual:asc,speed:asc,bitrate:desc,dub:desc", sub_qual: "dub:asc,qual:desc,bitrate:desc,speed:asc", speed_asc: "speed:asc,qual:desc,bitrate:desc,dub:desc", bitrate_desc: "qual:desc,bitrate:desc,speed:asc,dub:desc", provider_asc: "prov:asc,qual:desc,speed:asc", provider_desc: "prov:desc,qual:desc,speed:asc" };' +
-    '  const raw = map[str] || str || "qual:desc,bitrate:desc,speed:asc,dub:desc";' +
+    '  const raw = map[str] || str || "qual:desc,dub:desc,bitrate:desc,speed:asc";' +
     '  const active = []; const seen = new Set();' +
     '  raw.split(",").forEach(p => { const [k, d] = p.trim().split(":"); if (VALID_SORT_KEYS.has(k) && !seen.has(k)) { seen.add(k); active.push({ k, d: d === "asc" ? "asc" : "desc", on: true }); } });' +
     '  ALL_SORT_KEYS.forEach(k => { if (!seen.has(k)) active.push({ k, d: k === "speed" || k === "prov" ? "asc" : "desc", on: false }); });' +

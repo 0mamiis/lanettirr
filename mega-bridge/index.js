@@ -2103,8 +2103,8 @@ function parseConfig(raw) {
     qlimAll: 1,
     qlimMap: { ...defMap },
     hubLim: 0,
-    streamSort: "qual:desc,bitrate:desc,speed:asc,dub:desc",
-    sortRules: [{ k: "qual", d: "desc" }, { k: "bitrate", d: "desc" }, { k: "speed", d: "asc" }, { k: "dub", d: "desc" }],
+    streamSort: "qual:desc,dub:desc,bitrate:desc,speed:asc",
+    sortRules: [{ k: "qual", d: "desc" }, { k: "dub", d: "desc" }, { k: "bitrate", d: "desc" }, { k: "speed", d: "asc" }],
     hubSort: "custom",
     megaPos: "top",
     hubSeq: false,
@@ -3026,10 +3026,19 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
       if (fbLangBase && donorOnlyLangBases.has(fbLangBase)) return false;
       const fbRes = fb._realRes || detectResolution(fb.name) || detectResolution(fb.title) || "";
       const fbRank = RES_RANK[fbRes] ?? 9;
-      if (primRank <= 3 && fbRank > primRank) return false;
+      if (primRank <= 3 && fbRank > Math.max(primRank, 3)) return false;
       return true;
+    })
+    .sort((a, b) => {
+      const ra = RES_RANK[a._realRes || detectResolution(a.name) || detectResolution(a.title) || ""] ?? 9;
+      const rb = RES_RANK[b._realRes || detectResolution(b.name) || detectResolution(b.title) || ""] ?? 9;
+      const tierA = ra <= primRank ? 0 : 1;
+      const tierB = rb <= primRank ? 0 : 1;
+      return tierA - tierB || ra - rb;
     });
-  const diverseFbs = [];
+  const sameTierDiverseFbs = [];
+  const sameTierSharedHostFbs = [];
+  const lowerTierDiverseFbs = [];
   const sameProvFbs = [];
   const seenFbProv = new Set([primProvKey]);
   const seenFbHost = new Set(primHost ? [primHost] : []);
@@ -3037,16 +3046,21 @@ function buildMergedStreamEntry(videoStream, donorGroups, defaultLangCode, media
     const fl = String(fb._hubLang || vidLang).toLowerCase();
     const pk = cleanProviderForMix(fb, fl.toUpperCase()).toLowerCase();
     const hk = hostOf(fb.url);
+    const fbRank = RES_RANK[fb._realRes || detectResolution(fb.name) || detectResolution(fb.title) || ""] ?? 9;
+    const isSameTier = fbRank <= primRank;
     if (!seenFbProv.has(pk) && (!hk || !seenFbHost.has(hk))) {
       seenFbProv.add(pk);
       if (hk) seenFbHost.add(hk);
-      diverseFbs.push(fb);
-      if (diverseFbs.length >= 5) break;
+      if (isSameTier) sameTierDiverseFbs.push(fb);
+      else if (lowerTierDiverseFbs.length < 4) lowerTierDiverseFbs.push(fb);
+    } else if (isSameTier && !seenFbProv.has(pk) && sameTierSharedHostFbs.length < 3) {
+      seenFbProv.add(pk);
+      sameTierSharedHostFbs.push(fb);
     } else if (sameProvFbs.length < 3) {
       sameProvFbs.push(fb);
     }
   }
-  const vidFbs = [...diverseFbs, ...sameProvFbs].slice(0, 5).map(fb => {
+  const vidFbs = [...sameTierDiverseFbs, ...sameTierSharedHostFbs, ...lowerTierDiverseFbs, ...sameProvFbs].slice(0, 6).map(fb => {
       const fl = String(fb._hubLang || vidLang).toLowerCase();
       const src = wrapMuxSrc(fb, fl);
       const fbRes = fb._realRes || detectResolution(fb.name) || detectResolution(fb.title) || "";

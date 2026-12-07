@@ -602,6 +602,10 @@
       {
         "name": "Phisher PL CS3",
         "url": "https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/builds/repo.json"
+      },
+      {
+        "name": "AuraMc PL CS3",
+        "url": "https://raw.githubusercontent.com/AuraMc-ext/Polskie-repozytorium/builds/repo.json"
       }
     ]
   },

@@ -455,6 +455,8 @@ public final class NodeProcessManager {
         if (TvModePrefs.isTvLanAdminEnabled(appContext)) {
             env.put("LAN_ACCESS", "1");
             env.put("LANETTIRR_TV_LAN_ADMIN", "1");
+        } else if (TvModePrefs.isTvMode(appContext)) {
+            env.put("LAN_ACCESS", "0");
         }
 
         Map<String, String> dotEnv = loadDotEnv(new File(appRootDir, ".env"));

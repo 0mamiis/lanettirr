@@ -214,8 +214,12 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         updateBatteryButtonVisibility();
         LanettirrService.StatusSnapshot snap = LanettirrService.getState();
         onStateChanged(snap);
-        if (snap.megaReady && !webPageReady && webView != null) {
-            triggerConfigureLoad();
+        if (snap.megaReady) {
+            if (tvModeActive && !tvWebViewOpen) {
+                refreshTvDashboardQr();
+            } else if (!webPageReady && webView != null) {
+                triggerConfigureLoad();
+            }
         }
         if (pendingInstallApk != null && pendingInstallApk.isFile() && ApkUpdater.canInstallPackages(this)) {
             File apkToInstall = pendingInstallApk;
@@ -1196,7 +1200,8 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         if (tvDashboard != null) {
             tvDashboard.setVisibility(View.VISIBLE);
             refreshTvDashboardQr();
-            if (btnTvOpenWeb != null && getCurrentFocus() == null) {
+            View focused = getCurrentFocus();
+            if (btnTvOpenWeb != null && (focused == null || !isDescendantOf(focused, tvDashboard))) {
                 btnTvOpenWeb.post(() -> { if (btnTvOpenWeb != null) btnTvOpenWeb.requestFocus(); });
             }
         }

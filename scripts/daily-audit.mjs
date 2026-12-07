@@ -339,12 +339,17 @@ async function main() {
     if (r.text.includes('#EXTINF')) return { ok: true, ms: r.ms };
     const lines = r.text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
     if (!lines.length) return { ok: false, reason: 'EMPTY_MASTER' };
-    const varUrl = new URL(lines[0], r.url).toString();
-    const vr = await fetchT(varUrl, timeoutMs);
-    if (!vr.ok || (!vr.text.includes('#EXTINF') && !vr.text.includes('#EXT-X-'))) {
-      return { ok: false, reason: 'VARIANT_' + (vr.ok ? 'BAD_BODY' : String(vr.status || vr.err)) };
+    let lastReason = 'EMPTY_MASTER';
+    for (const cand of lines.slice(0, 2)) {
+      const varUrl = new URL(cand, r.url).toString();
+      const vr = await fetchT(varUrl, timeoutMs);
+      if (vr.ok && (vr.text.includes('#EXTINF') || vr.text.includes('#EXT-X-'))) {
+        return { ok: true, ms: r.ms + vr.ms };
+      }
+      lastReason = 'VARIANT_' + (vr.ok ? 'BAD_BODY' : String(vr.status || vr.err));
+      if (vr.ok) break;
     }
-    return { ok: true, ms: r.ms + vr.ms };
+    return { ok: false, reason: lastReason };
   }
 
   const ltvFirst = await runPool(streams, 8, async (s) => ({ ...s, ...(await verifyHlsDeep(s.url, 12000)) }));
@@ -352,7 +357,7 @@ async function main() {
   let ltvRetriedOk = 0;
   for (const item of ltvFirst) {
     if (item.ok) continue;
-    const retry = await verifyHlsDeep(item.url, 15000);
+    const retry = await verifyHlsDeep(item.url, 20000);
     if (retry.ok) ltvRetriedOk++;
     else ltvBad.push({ ...item, reason: retry.reason });
   }

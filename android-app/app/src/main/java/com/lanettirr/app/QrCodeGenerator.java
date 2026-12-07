@@ -363,7 +363,44 @@ public final class QrCodeGenerator {
                 if (c == m[y][x + 1] && c == m[y + 1][x] && c == m[y + 1][x + 1]) penalty += 3;
             }
         }
+        // Rule 3: finder-like patterns (10111010000 or 00001011101)
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x <= size - 11; x++) {
+                if (matchesFinderLikeRow(m, y, x)) penalty += 40;
+            }
+        }
+        for (int x = 0; x < size; x++) {
+            for (int y = 0; y <= size - 11; y++) {
+                if (matchesFinderLikeCol(m, x, y)) penalty += 40;
+            }
+        }
+        // Rule 4: dark/light balance
+        int dark = 0;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                if (m[y][x]) dark++;
+            }
+        }
+        int total = size * size;
+        int k = Math.abs(dark * 20 - total * 10) / total;
+        penalty += k * 10;
         return penalty;
+    }
+
+    private static boolean matchesFinderLikeRow(boolean[][] m, int y, int x) {
+        boolean a = m[y][x] && !m[y][x+1] && m[y][x+2] && m[y][x+3] && m[y][x+4] && !m[y][x+5] && m[y][x+6]
+            && !m[y][x+7] && !m[y][x+8] && !m[y][x+9] && !m[y][x+10];
+        if (a) return true;
+        return !m[y][x] && !m[y][x+1] && !m[y][x+2] && !m[y][x+3]
+            && m[y][x+4] && !m[y][x+5] && m[y][x+6] && m[y][x+7] && m[y][x+8] && !m[y][x+9] && m[y][x+10];
+    }
+
+    private static boolean matchesFinderLikeCol(boolean[][] m, int x, int y) {
+        boolean a = m[y][x] && !m[y+1][x] && m[y+2][x] && m[y+3][x] && m[y+4][x] && !m[y+5][x] && m[y+6][x]
+            && !m[y+7][x] && !m[y+8][x] && !m[y+9][x] && !m[y+10][x];
+        if (a) return true;
+        return !m[y][x] && !m[y+1][x] && !m[y+2][x] && !m[y+3][x]
+            && m[y+4][x] && !m[y+5][x] && m[y+6][x] && m[y+7][x] && m[y+8][x] && !m[y+9][x] && m[y+10][x];
     }
 }
 
