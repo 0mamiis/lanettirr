@@ -123,6 +123,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     isTermux: Boolean(rawNet.isTermux),
   };
   if (!networkState.primaryIp && networkState.ips.length) networkState.primaryIp = networkState.ips[0].ip;
+  const isRemoteTvAccess = Boolean(rawNet.tvLanAdmin && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(String(origin || '')));
   const initUiLang = resolveUiLang((opts && (opts.uiLang || opts.acceptLanguage)) || '');
   const initMeta = UI_LANG_META[initUiLang] || UI_LANG_META.en;
   const initDict = I18N[initUiLang] || I18N.en;
@@ -690,10 +691,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '.modal-foot.is-split{grid-template-columns:1fr}' +
     '}' +
     '@media (max-width:359px){.lang-grid{grid-template-columns:1fr}}' +
-    'html,body{font-family:"JetBrains Sans","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:clip;max-width:100%}' +
+    'html,body{font-family:"JetBrains Sans","Inter",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow-x:hidden;overflow-x:clip;max-width:100%}' +
     'body{background-image:none}' +
     'h1,.pane-title,.side-name{letter-spacing:-.02em}' +
-    '.app{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh;max-width:100%;overflow-x:clip}' +
+    '.app{display:flex;flex-direction:column;min-height:100vh;min-height:100dvh;max-width:100%;overflow-x:hidden;overflow-x:clip}' +
     '.topnav{position:sticky;top:0;z-index:55;width:100%;background:var(--bg);background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--border)}' +
     '.topnav-in{max-width:1180px;width:100%;margin:0 auto;padding:12px 28px;display:flex;align-items:center;justify-content:space-between;gap:18px}' +
     '.topnav-brand{display:flex;align-items:center;gap:11px;flex-shrink:0}' +
@@ -875,11 +876,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.trcat-chips.hidden{display:none}' +
     '.trcat-chip{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;user-select:none;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--fg-muted);transition:background .15s,border-color .15s,color .15s}' +
     '.trcat-chip.is-on{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
-    'button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible,.lang-item:has(input:focus-visible),.q-item:has(input:focus-visible),.switch-wrap:has(input:focus-visible),.trcat-chip:has(input:focus-visible){outline:2.5px solid var(--fg);outline-offset:2px;box-shadow:0 0 0 5px rgba(255,255,255,.16)}' +
+    'button:focus,a:focus,input:focus,select:focus,textarea:focus,[tabindex]:focus,.lang-item:focus-within,.q-item:focus-within,.switch-wrap:focus-within,.trcat-chip:focus-within{outline:2.5px solid var(--fg);outline-offset:2px;box-shadow:0 0 0 5px rgba(255,255,255,.16)}' +
+    'button:focus:not(:focus-visible),a:focus:not(:focus-visible),input:focus:not(:focus-visible),select:focus:not(:focus-visible),textarea:focus:not(:focus-visible),[tabindex]:focus:not(:focus-visible){outline:none;box-shadow:none}' +
+    '.tv-remote-bar{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;border-radius:14px;background:rgba(124,92,255,.14);border:1px solid rgba(124,92,255,.45);color:var(--fg);font-size:12.5px;line-height:1.45}' +
+    '.tv-remote-bar.is-show{display:flex}' +
+    '.tv-remote-bar strong{color:#fff}' +
+    '.tv-remote-bar code{padding:2px 7px;border-radius:7px;background:rgba(0,0,0,.35);border:1px solid var(--border);font-size:11.5px;color:#e0e7ff;word-break:break-all}' +
     '.inst-actions #stremioBtn:not(.hidden){grid-column:1/-1}' +
     '.inst-card .status{color:var(--ok)}' +
     '.lan-box{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border-radius:16px;background:var(--surface-2);border:1px solid var(--border);min-width:0;transition:border-color .15s}' +
-    '.lan-box.is-on{border-color:color-mix(in srgb,var(--ok) 48%,var(--border))}' +
+    '.lan-box.is-on{border-color:rgba(102,187,106,.55);border-color:color-mix(in srgb,var(--ok) 48%,var(--border))}' +
     '.lan-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}' +
     '.lan-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12.5px;font-weight:600;color:var(--fg);min-width:0}' +
     '.lan-switch .switch-track{width:32px;height:18px}' +
@@ -956,7 +962,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.topnav-brand .hdr-github svg,.topnav-brand .hdr-discord svg{width:15px;height:15px}' +
     '.apk-ctrls{gap:4px}' +
     '.apk-pill{height:26px;padding:0 8px;font-size:11px;gap:4px}' +
-    '.shell{padding:10px 12px 44px;max-width:100%;overflow-x:clip}' +
+    '.shell{padding:10px 12px 44px;max-width:100%;overflow-x:hidden;overflow-x:clip}' +
     '.layout,.col-main,.col-side,.pane,.panel,.panel-body{min-width:0;max-width:100%}' +
     '.hdr{gap:0;padding-bottom:0;margin-bottom:10px}' +
     '.pane-title{display:none}' +
@@ -1006,6 +1012,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '</div>' +
     '</div>' +
     '<main class="shell">' +
+    (isRemoteTvAccess
+      ? ('<div class="tv-remote-bar is-show" role="status">' +
+          '<span><strong>📺 TV Uzaktan Yönetim:</strong> Yaptığın değişiklikler <em>Kaydet</em> dediğinde TV\'deki Lanettirr\'e anında uygulanır.</span>' +
+          '<span>TV Nuvio adresi: <code>http://127.0.0.1:' + esc(networkState.port || 17410) + '/saved/nuvio-repo/manifest.json</code></span>' +
+        '</div>')
+      : '') +
     '<header class="hdr">' +
       '<div class="brand">' +
         '<div class="brand-row">' +
@@ -1775,8 +1787,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'let lanBusy = false;' +
     'let lanErrMsg = "";' +
     'let activeLanIp = lanState.primaryIp || (lanState.ips && lanState.ips[0] && lanState.ips[0].ip) || "";' +
-    'function isLoopbackPageOrigin() { try { const h = (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); return h === "127.0.0.1" || h === "localhost" || h === "::1"; } catch { return true; } }' +
-    'function pageOriginHostname() { try { return (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); } catch { return ""; } }' +
+    'function isLoopbackPageOrigin() { try { const h = (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); return h === "127.0.0.1" || h === "localhost" || h === "::1"; } catch (_e) { return true; } }' +
+    'function pageOriginHostname() { try { return (new URL(ORIGIN)).hostname.replace(/^\[|\]$/g, "").toLowerCase(); } catch (_e) { return ""; } }' +
     'function isLanIpPageOrigin() { const h = pageOriginHostname(); return Boolean(h && Array.isArray(lanState.ips) && lanState.ips.some(x => x.ip === h)); }' +
     'let hostMode = (lanState.enabled && isLanIpPageOrigin()) ? "lan" : "local";' +
     'if (isLanIpPageOrigin()) activeLanIp = pageOriginHostname();' +
@@ -1817,7 +1829,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  return INIT_UI_LANG || "en";' +
     '}' +
     'function detectBrowserUiLang() {' +
-    '  try { const nav = (Array.isArray(navigator.languages) && navigator.languages.length) ? navigator.languages : (navigator.language ? [navigator.language] : []); if (nav.length) return matchBrowserLang(nav); } catch {}' +
+    '  try { const nav = (Array.isArray(navigator.languages) && navigator.languages.length) ? navigator.languages : (navigator.language ? [navigator.language] : []); if (nav.length) return matchBrowserLang(nav); } catch (_e) {}' +
     '  return INIT_UI_LANG || "en";' +
     '}' +
     'function t(k) { const d = I18N[activeUiLang] || I18N.en; return (d && d[k]) || I18N.en[k] || k; }' +
@@ -1921,7 +1933,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (msg && ms > 0) statusTimer = setTimeout(() => { statusEl.textContent = ""; statusEl.style.color = ""; }, ms);' +
     '}' +
     'function saveUiPrefs() {' +
-    '  try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ installMode, linkMode, hostMode, lanIp: activeLanIp, uiLang: uiLangPref, theme: themePref })); } catch {}' +
+    '  try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ installMode, linkMode, hostMode, lanIp: activeLanIp, uiLang: uiLangPref, theme: themePref })); } catch (_e) {}' +
     '}' +
     'function applyUiLang(pref, rerender) {' +
     '  uiLangPref = (pref && pref !== "auto" && I18N[pref]) ? pref : "auto";' +
@@ -2284,7 +2296,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (trcOn && trCatInputs.length) {' +
     '    if (selTrCats.length && selTrCats.length < trCatInputs.length) parts.push("trcatl=" + selTrCats.join(","));' +
     '  }' +
-    '  const activeRepoIds = new Set(dispLangs.flatMap(c => (REPOS_BY_LANG[c] || []).map(r => r.id)));' +
+    '  const activeRepoIds = new Set(dispLangs.reduce((acc, c) => acc.concat((REPOS_BY_LANG[c] || []).map(r => r.id)), []));' +
     '  const offList = [...disabledRepos].filter(id => activeRepoIds.has(id)).sort();' +
     '  if (offList.length) parts.push("off=" + offList.join(","));' +
     '  const activeLangSet = new Set(dispLangs);' +
@@ -2299,7 +2311,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
     '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, trcat: trcOn, trcatl: selTrCats, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
-    '    } catch {}' +
+    '    } catch (_e) {}' +
     '    saveUiPrefs();' +
     '  }' +
     '  const cfg = parts.join("&");' +
@@ -2398,12 +2410,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '        if (!r.ok) throw new Error("HTTP " + r.status);' +
     '        const j = await r.json();' +
     '        renderBlacklist(j.items);' +
-    '      } catch { del.disabled = false; setStatus(t("blRemoveErr"), 3500, true); }' +
+    '      } catch (_e) { del.disabled = false; setStatus(t("blRemoveErr"), 3500, true); }' +
     '    });' +
     '    row.append(meta, del); blListEl.appendChild(row);' +
     '  });' +
     '}' +
-    'async function loadBlacklistUi() { try { const r = await apiFetch("/api/blacklist"); if (!r.ok) throw new Error("HTTP " + r.status); const j = await r.json(); renderBlacklist(j.items); } catch { lastBlItems = null; blListEl.innerHTML = ""; const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("blReadErr"); blListEl.appendChild(sp); } }' +
+    'async function loadBlacklistUi() { try { const r = await apiFetch("/api/blacklist"); if (!r.ok) throw new Error("HTTP " + r.status); const j = await r.json(); renderBlacklist(j.items); } catch (_e) { lastBlItems = null; blListEl.innerHTML = ""; const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("blReadErr"); blListEl.appendChild(sp); } }' +
     'document.getElementById("blRefreshBtn").addEventListener("click", loadBlacklistUi);' +
     'document.getElementById("blClearBtn").addEventListener("click", async () => {' +
     '  if (!confirm(t("blClearConfirm"))) return;' +
@@ -2412,7 +2424,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (!r.ok) throw new Error("HTTP " + r.status);' +
     '    const j = await r.json();' +
     '    renderBlacklist(j.items);' +
-    '  } catch { setStatus(t("blClearErr"), 3500, true); }' +
+    '  } catch (_e) { setStatus(t("blClearErr"), 3500, true); }' +
     '});' +
     'document.getElementById("blAddBtn").addEventListener("click", async () => {' +
     '  const provider = blProvInp.value.trim(); const url = blUrlInp.value.trim(); const mediaKey = blMediaInp.value.trim() || "*";' +
@@ -2423,7 +2435,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const j = await r.json();' +
     '    renderBlacklist(j.items);' +
     '    blMediaInp.value = ""; blProvInp.value = ""; blUrlInp.value = "";' +
-    '  } catch { setStatus(t("blAddErr"), 3500, true); }' +
+    '  } catch (_e) { setStatus(t("blAddErr"), 3500, true); }' +
     '});' +
     'document.getElementById("qAll").addEventListener("click", () => { qInputs.forEach(i => i.checked = true); syncControlStates(); syncOutputUrl(true); });' +
     'document.getElementById("qNo4k").addEventListener("click", () => { qInputs.forEach(i => i.checked = (i.value !== "2160p")); syncControlStates(); syncOutputUrl(true); });' +
@@ -2515,7 +2527,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const r = await apiFetch("/api/network/status?t=" + Date.now(), { cache: "no-store" });' +
     '    const j = await r.json().catch(() => null);' +
     '    if (r.ok && j && j.ok) { lanState = Object.assign({}, lanState, j); }' +
-    '  } catch {} finally { lanBusy = false; renderLanUi(); syncOutputUrl(false); }' +
+    '  } catch (_e) {} finally { lanBusy = false; renderLanUi(); syncOutputUrl(false); }' +
     '}' +
     'if (lanRefreshBtn) lanRefreshBtn.addEventListener("click", refreshLanStatus);' +
     'if (lanAccessToggle) lanAccessToggle.addEventListener("change", async () => {' +
@@ -2544,7 +2556,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (res.ok && !silent) setStatus(t("stSaved"), 3500, false);' +
     '    else if (!res.ok && !silent) setStatus(t("stSaveErr"), 3500, true);' +
     '    return res.ok;' +
-    '  } catch { if (!silent) setStatus(t("stSaveErr"), 3500, true); return false; }' +
+    '  } catch (_e) { if (!silent) setStatus(t("stSaveErr"), 3500, true); return false; }' +
     '}' +
     'document.getElementById("saveBtn").addEventListener("click", () => saveToServer(false));' +
     'sbtn.addEventListener("click", async (e) => {' +
@@ -2569,7 +2581,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'document.getElementById("copyBtn").addEventListener("click", async () => {' +
     '  if (linkMode === "saved") await saveToServer(true);' +
     '  try { await navigator.clipboard.writeText(out.textContent); setStatus(linkMode === "saved" ? t("stSavedCopied") : t("stCopied"), 2500, false); }' +
-    '  catch { setStatus(t("stSelectCopy"), 3000, false); }' +
+    '  catch (_e) { setStatus(t("stSelectCopy"), 3000, false); }' +
     '});' +
     'function encodeQrMatrix(str) {' +
     '  const bytes = Array.from(new TextEncoder().encode(String(str || "")));' +
@@ -2650,7 +2662,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    btn.classList.add("is-done");' +
     '    setTimeout(() => btn.classList.remove("is-done"), 1400);' +
     '    if (ds) { ds.textContent = t("donateCopied"); ds.classList.add("is-show"); clearTimeout(donTimer); donTimer = setTimeout(() => { ds.classList.remove("is-show"); }, 2200); }' +
-    '  } catch {' +
+    '  } catch (_e) {' +
     '    if (ds) { ds.textContent = t("stSelectCopy"); ds.classList.add("is-show"); clearTimeout(donTimer); donTimer = setTimeout(() => { ds.classList.remove("is-show"); }, 2800); }' +
     '  }' +
     '}));' +
@@ -2883,7 +2895,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (typeof uiSrc.uiLang === "string") uiLangPref = uiSrc.uiLang;' +
     '    if (uiSrc.theme === "dark" || uiSrc.theme === "light" || uiSrc.theme === "auto") themePref = uiSrc.theme;' +
     '  }' +
-    '} catch {}' +
+    '} catch (_e) {}' +
     'if (!HAS_URL_CFG && !HAS_SAVED_CFG) {' +
     '  try {' +
     '    const raw = localStorage.getItem(STORAGE_KEY);' +
@@ -2917,7 +2929,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (Array.isArray(s.off)) disabledRepos = new Set(s.off);' +
     '      if (Array.isArray(s.offp)) disabledProvs = new Set(s.offp);' +
     '    }' +
-    '  } catch {}' +
+    '  } catch (_e) {}' +
     '}' +
     'const verPillEl = document.getElementById("verPill");' +
     'const updBarEl = document.getElementById("updBar");' +
@@ -2953,7 +2965,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (logBtn) logBtn.addEventListener("click", () => window.LanettirrAndroid.openLogs());' +
     '  if (stopBtn) stopBtn.addEventListener("click", () => window.LanettirrAndroid.stopServer());' +
     '  if (batBtn) batBtn.addEventListener("click", () => window.LanettirrAndroid.openBatterySettings());' +
-    '  try { if (typeof window.LanettirrAndroid.getNativeState === "function") window.__lanettirrNativeState(JSON.parse(window.LanettirrAndroid.getNativeState())); } catch {}' +
+    '  try { if (typeof window.LanettirrAndroid.getNativeState === "function") window.__lanettirrNativeState(JSON.parse(window.LanettirrAndroid.getNativeState())); } catch (_e) {}' +
     '})();' +
     'let updPollTimer = null; let updReconnecting = false;' +
     'function updStageText(stage) {' +
@@ -3036,7 +3048,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (!j.ok) { updState.mode = "err"; updState.error = ""; }' +
     '    else if (j.updateAvailable) { updState.mode = "avail"; }' +
     '    else { updState.mode = "ok"; }' +
-    '  } catch { updState.mode = "err"; updState.error = ""; }' +
+    '  } catch (_e) { updState.mode = "err"; updState.error = ""; }' +
     '  renderUpdateBar();' +
     '  if (updState.mode === "avail" && updState.autoUpdate && updState.canSelfUpdate) { schedulePoll(3500, () => pollUpdateStatus(true)); }' +
     '}' +
@@ -3048,13 +3060,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  try {' +
     '    const r = await fetch("/health?t=" + Date.now(), { cache: "no-store" });' +
     '    if (r.ok) { pollUpdateStatus(); return; }' +
-    '  } catch {}' +
+    '  } catch (_e) {}' +
     '  if (window.location.port === "3001") {' +
     '    try {' +
     '      const nextOrigin = window.location.protocol + "//" + window.location.hostname + ":17410";' +
     '      const r2 = await fetch(nextOrigin + "/health?t=" + Date.now(), { cache: "no-store" });' +
     '      if (r2.ok) { updReconnecting = false; updState.mode = "done"; updState.percent = 100; renderUpdateBar(); schedulePoll(1200, () => { window.location.href = nextOrigin + window.location.pathname + window.location.search; }); return; }' +
-    '    } catch {}' +
+    '    } catch (_e) {}' +
     '  }' +
     '  if (tries > 100) { updReconnecting = false; updState.mode = "err"; updState.error = "Timeout"; renderUpdateBar(); return; }' +
     '  schedulePoll(1200, () => waitForBridgeOnline(tries + 1));' +
@@ -3082,7 +3094,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    } else if (!silent) {' +
     '      checkForUpdateUi(false);' +
     '    }' +
-    '  } catch {' +
+    '  } catch (_e) {' +
     '    if (updState.mode === "busy" || updReconnecting) { waitForBridgeOnline(1); }' +
     '    else if (!silent) { updState.mode = "err"; updState.error = ""; renderUpdateBar(); }' +
     '  }' +
@@ -3097,12 +3109,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const j = await r.json();' +
     '    if (r.ok || r.status === 409) { schedulePoll(700, pollUpdateStatus); }' +
     '    else { updState.mode = "err"; updState.error = (j && j.error) || ("HTTP " + r.status); renderUpdateBar(); }' +
-    '  } catch { updState.mode = "err"; updState.error = "Network"; renderUpdateBar(); }' +
+    '  } catch (_e) { updState.mode = "err"; updState.error = "Network"; renderUpdateBar(); }' +
     '}' +
     'if (updCheckBtn) updCheckBtn.addEventListener("click", () => { if (window.LanettirrAndroid && typeof window.LanettirrAndroid.checkApkUpdate === "function") { window.LanettirrAndroid.checkApkUpdate(); return; } checkForUpdateUi(true); });' +
     'if (updNowBtn) updNowBtn.addEventListener("click", startUpdateUi);' +
     'if (updReloadBtn) updReloadBtn.addEventListener("click", () => window.location.reload());' +
-    'if (updAutoToggle) updAutoToggle.addEventListener("change", async () => { const next = updAutoToggle.checked; updAutoToggle.disabled = true; try { const r = await apiFetch("/api/update/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) }); const j = await r.json(); if (r.ok && typeof j.autoUpdate === "boolean") { updState.autoUpdate = j.autoUpdate; updAutoToggle.checked = j.autoUpdate; if (j.autoUpdate) schedulePoll(1500, () => pollUpdateStatus(true)); } else { updAutoToggle.checked = !next; } } catch { updAutoToggle.checked = !next; } finally { updAutoToggle.disabled = false; } });' +
+    'if (updAutoToggle) updAutoToggle.addEventListener("change", async () => { const next = updAutoToggle.checked; updAutoToggle.disabled = true; try { const r = await apiFetch("/api/update/auto", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) }); const j = await r.json(); if (r.ok && typeof j.autoUpdate === "boolean") { updState.autoUpdate = j.autoUpdate; updAutoToggle.checked = j.autoUpdate; if (j.autoUpdate) schedulePoll(1500, () => pollUpdateStatus(true)); } else { updAutoToggle.checked = !next; } } catch (_e) { updAutoToggle.checked = !next; } finally { updAutoToggle.disabled = false; } });' +
     'const themeBtn = document.getElementById("themeBtn");' +
     'function applyTheme(pref) {' +
     '  themePref = (pref === "dark" || pref === "light") ? pref : "auto";' +
@@ -3169,7 +3181,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'links.forEach(a => { const on = a.dataset.pane === navId; a.classList.toggle("is-active", on); if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });' +
     'if (titleEl) { const tk = TITLE_KEYS[navId] || "navGeneral"; titleEl.setAttribute("data-i18n", tk); titleEl.textContent = t(tk); }' +
     'app.setAttribute("data-pane", id);' +
-    'try { localStorage.setItem(KEY, id); } catch {}' +
+    'try { localStorage.setItem(KEY, id); } catch (_e) {}' +
     'if (userNav) window.scrollTo({ top: 0, behavior: "auto" });' +
     '}' +
     'function route(initial) {' +
@@ -3182,9 +3194,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (host) { show(host.dataset.pane, false); el.scrollIntoView({ block: "start" }); return; }' +
     '}' +
     'let saved = "";' +
-    'try { saved = localStorage.getItem(KEY) || ""; } catch {}' +
+    'try { saved = localStorage.getItem(KEY) || ""; } catch (_e) {}' +
     'show(valid(saved) ? saved : "genel", false);' +
-    'try { history.replaceState(null, "", "#" + cur); } catch {}' +
+    'try { history.replaceState(null, "", "#" + cur); } catch (_e) {}' +
     '}' +
     'window.addEventListener("hashchange", () => route(false));' +
     'if (mq.addEventListener) mq.addEventListener("change", () => show(cur, false));' +
@@ -3450,12 +3462,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      del.addEventListener("click", async () => {' +
     '        del.disabled = true;' +
     '        try { const r = await apiFetch("/api/custom-repos/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomRepos(j.items); setCrMsg("Depo kaldırıldı.", "is-ok"); } else setCrMsg((j && j.error) || "Silinemedi", "is-err"); }' +
-    '        catch { setCrMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
+    '        catch (_e) { setCrMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
     '      });' +
     '      row.append(meta, del); crList.appendChild(row);' +
     '    });' +
     '  }' +
-    '  async function loadCustomRepos() { try { const r = await apiFetch("/api/custom-repos"); const j = await r.json(); if (r.ok && j.ok) renderCustomRepos(j.items); } catch {} }' +
+    '  async function loadCustomRepos() { try { const r = await apiFetch("/api/custom-repos"); const j = await r.json(); if (r.ok && j.ok) renderCustomRepos(j.items); } catch (_e) {} }' +
     '  if (crAddBtn) crAddBtn.addEventListener("click", async () => {' +
     '    const url = crUrlInp ? crUrlInp.value.trim() : "";' +
     '    if (!url) { setCrMsg("Lütfen bir HTTPS repo linki girin.", "is-err"); return; }' +
@@ -3465,7 +3477,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      const j = await r.json();' +
     '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; renderCustomRepos(j.items); setCrMsg("Özel depo eklendi ve aktifleştirildi.", "is-ok"); }' +
     '      else setCrMsg((j && j.error) || "Eklenemedi", "is-err");' +
-    '    } catch { setCrMsg("Bağlantı hatası", "is-err"); } finally { crAddBtn.disabled = false; }' +
+    '    } catch (_e) { setCrMsg("Bağlantı hatası", "is-err"); } finally { crAddBtn.disabled = false; }' +
     '  });' +
     '  loadCustomRepos();' +
     '  const bkMsg = document.getElementById("bkMsg");' +
@@ -3482,7 +3494,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      const txt = await fetchBackupJson();' +
     '      const blob = new Blob([txt], { type: "application/json" });' +
     '      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "lanettirr-backup-v" + APP_VERSION + ".json"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 400);' +
-    '      try { await navigator.clipboard.writeText(txt); } catch {}' +
+    '      try { await navigator.clipboard.writeText(txt); } catch (_e) {}' +
     '      setBkMsg("Yedek indirildi (ve panoya kopyalandı).", "is-ok");' +
     '    } catch (e) { setBkMsg(e.message || "Hata", "is-err"); }' +
     '  });' +
@@ -3492,14 +3504,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  });' +
     '  async function applyBackupText(rawTxt) {' +
     '    let parsed;' +
-    '    try { parsed = JSON.parse(String(rawTxt || "").trim()); } catch { setBkMsg("Geçersiz JSON formatı.", "is-err"); return; }' +
+    '    try { parsed = JSON.parse(String(rawTxt || "").trim()); } catch (_e) { setBkMsg("Geçersiz JSON formatı.", "is-err"); return; }' +
     '    setBkMsg("Geri yükleniyor...", "");' +
     '    try {' +
     '      const r = await apiFetch("/api/backup/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ backup: parsed }) });' +
     '      const j = await r.json();' +
     '      if (r.ok && j.ok) { setBkMsg("Yedek geri yüklendi! Sayfa yenileniyor...", "is-ok"); setTimeout(() => window.location.reload(), 900); }' +
     '      else setBkMsg((j && j.error) || "Geri yüklenemedi", "is-err");' +
-    '    } catch { setBkMsg("Bağlantı hatası", "is-err"); }' +
+    '    } catch (_e) { setBkMsg("Bağlantı hatası", "is-err"); }' +
     '  }' +
     '  const bkFileBtn = document.getElementById("bkFileBtn");' +
     '  const bkFileInp = document.getElementById("bkFileInp");' +
@@ -3541,12 +3553,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      del.addEventListener("click", async () => {' +
     '        del.disabled = true;' +
     '        try { const r = await apiFetch("/api/custom-m3u/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomM3u(j.items); setM3uMsg("M3U listesi kaldırıldı.", "is-ok"); } else setM3uMsg((j && j.error) || "Silinemedi", "is-err"); }' +
-    '        catch { setM3uMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
+    '        catch (_e) { setM3uMsg("Bağlantı hatası", "is-err"); } finally { del.disabled = false; }' +
     '      });' +
     '      row.append(meta, del); m3uList.appendChild(row);' +
     '    });' +
     '  }' +
-    '  async function loadCustomM3u() { try { const r = await apiFetch("/api/custom-m3u"); const j = await r.json(); if (r.ok && j.ok) renderCustomM3u(j.items); } catch {} }' +
+    '  async function loadCustomM3u() { try { const r = await apiFetch("/api/custom-m3u"); const j = await r.json(); if (r.ok && j.ok) renderCustomM3u(j.items); } catch (_e) {} }' +
     '  async function submitM3u(payload) {' +
     '    setM3uMsg("Ekleniyor...", "");' +
     '    try {' +
@@ -3554,7 +3566,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      const j = await r.json();' +
     '      if (r.ok && j.ok) { if (m3uUrlInp) m3uUrlInp.value = ""; if (m3uNameInp) m3uNameInp.value = ""; renderCustomM3u(j.items); setM3uMsg("M3U listesi Canlı TV kataloğuna eklendi.", "is-ok"); }' +
     '      else setM3uMsg((j && j.error) || "Eklenemedi", "is-err");' +
-    '    } catch { setM3uMsg("Bağlantı hatası", "is-err"); }' +
+    '    } catch (_e) { setM3uMsg("Bağlantı hatası", "is-err"); }' +
     '  }' +
     '  if (m3uAddBtn) m3uAddBtn.addEventListener("click", async () => {' +
     '    const url = m3uUrlInp ? m3uUrlInp.value.trim() : "";' +
@@ -3567,13 +3579,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    m3uFileInp.addEventListener("change", () => { const f = m3uFileInp.files && m3uFileInp.files[0]; if (!f) return; const nm = (m3uNameInp && m3uNameInp.value.trim()) || f.name.replace(/\\.m3u8?$/i, ""); const fr = new FileReader(); fr.onload = () => submitM3u({ name: nm, content: String(fr.result || "") }); fr.readAsText(f); m3uFileInp.value = ""; });' +
     '  }' +
     '  loadCustomM3u();' +
-    '  document.addEventListener("focusin", (e) => { try { if (e.target && typeof e.target.scrollIntoView === "function" && window.matchMedia && window.matchMedia("(hover: none)").matches) e.target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch {} });' +
+    '  document.addEventListener("focusin", (e) => { try { if (e.target && typeof e.target.scrollIntoView === "function" && window.matchMedia && window.matchMedia("(hover: none)").matches) e.target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (_e) {} });' +
     '})();' +
     '(async () => {' +
     '  try {' +
     '    const r = await apiFetch("/api/update/status?t=" + Date.now(), { cache: "no-store" });' +
     '    if (r.ok) { const j = await r.json(); if (j && j.running) { updState.mode = "busy"; updState.stage = j.stage || "starting"; updState.percent = Number(j.percent) || 5; renderUpdateBar(); schedulePoll(800, pollUpdateStatus); return; } }' +
-    '  } catch {}' +
+    '  } catch (_e) {}' +
     '  checkForUpdateUi(false);' +
     '})();' +
     '</script></body></html>';

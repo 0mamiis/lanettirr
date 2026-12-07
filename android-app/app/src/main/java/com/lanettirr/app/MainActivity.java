@@ -9,6 +9,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -23,6 +24,7 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -52,6 +54,7 @@ import java.util.Set;
 
 public final class MainActivity extends Activity implements LanettirrService.StateListener {
     private static final String CONFIGURE_URL = "http://127.0.0.1:17410/configure";
+    private static final String NUVIO_LOCAL_URL = "http://127.0.0.1:17410/saved/nuvio-repo/manifest.json";
     private static final int CONFIGURE_PORT = 17410;
     private static final int REQ_NOTIF = 1001;
     private static final int MAX_CLIPBOARD_LEN = 16384;
@@ -131,6 +134,26 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private boolean mainFrameFailed = false;
     private int webRetryAttempts = 0;
     private boolean autoStarted = false;
+    private boolean tvModeActive = false;
+    private boolean tvWebViewOpen = false;
+    private LinearLayout tvWebBar;
+    private Button btnTvBackDashboard;
+    private Button btnTvCursorToggle;
+    private TvCursorOverlay tvCursorOverlay;
+    private ScrollView tvDashboard;
+    private TextView tvStatusPill;
+    private TextView tvQrUrlText;
+    private TextView tvQrHintText;
+    private TextView tvNuvioUrlText;
+    private ImageView tvQrImage;
+    private Button btnTvOpenWeb;
+    private Button btnTvCopyNuvio;
+    private Button btnTvLanToggle;
+    private Button btnTvRestart;
+    private Button btnTvLogs;
+    private Button btnTvSwitchPhone;
+    private ServiceRowViews tvRowCs, tvRowEgress, tvRowKraptor, tvRowTrhub, tvRowMega;
+    private String lastQrUrl = "";
 
     private static final class ServiceRowViews {
         final View dot;
@@ -231,11 +254,53 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
 
     @Override
     public void onBackPressed() {
+        if (tvModeActive && tvWebViewOpen) {
+            if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
+                webView.goBack();
+                return;
+            }
+            closeTvWebView();
+            return;
+        }
         if (webView != null && webView.getVisibility() == View.VISIBLE && webView.canGoBack()) {
             webView.goBack();
             return;
         }
         super.onBackPressed();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (tvModeActive && tvWebViewOpen && tvCursorOverlay != null && webView != null && webView.getVisibility() == View.VISIBLE) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_MENU && event.getAction() == KeyEvent.ACTION_DOWN) {
+                toggleTvCursorMode();
+                return true;
+            }
+            View focused = getCurrentFocus();
+            boolean focusInTopBar = focused != null && tvWebBar != null && isDescendantOf(focused, tvWebBar);
+            if (focusInTopBar) {
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN && event.getAction() == KeyEvent.ACTION_DOWN && tvCursorOverlay.isCursorEnabled()) {
+                    webView.requestFocus();
+                    return true;
+                }
+            } else if (tvCursorOverlay.isCursorEnabled()) {
+                if (tvCursorOverlay.handleKeyEvent(event)) {
+                    return true;
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private static boolean isDescendantOf(View child, View ancestor) {
+        View cur = child;
+        while (cur != null) {
+            if (cur == ancestor) return true;
+            if (cur.getParent() instanceof View) cur = (View) cur.getParent();
+            else break;
+        }
+        return false;
     }
 
     private void configureSystemBars() {
@@ -361,6 +426,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     @SuppressLint("SetJavaScriptEnabled")
     @SuppressWarnings("deprecation")
     private void buildUi() {
+        tvModeActive = TvModePrefs.isTvMode(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_ROOT);
@@ -561,6 +627,39 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         topDivider.setBackgroundColor(BORDER);
         root.addView(topDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
+        // ---- Compact TV WebView control bar (shown only when TV mode opens WebView) ----
+        tvWebBar = new LinearLayout(this);
+        tvWebBar.setOrientation(LinearLayout.HORIZONTAL);
+        tvWebBar.setGravity(Gravity.CENTER_VERTICAL);
+        tvWebBar.setBackgroundColor(BG_SURFACE);
+        tvWebBar.setPadding(dp(14), dp(8), dp(14), dp(8));
+        tvWebBar.setVisibility(View.GONE);
+
+        btnTvBackDashboard = makeToolbarPill("← TV Paneli", PRIMARY, PRIMARY_PRESSED, 0, PRIMARY_FG);
+        btnTvBackDashboard.setOnClickListener(v -> closeTvWebView());
+        tvWebBar.addView(btnTvBackDashboard);
+
+        btnTvCursorToggle = makeToolbarPill("İmleç: Açık", OK_SOFT, 0x3D66BB6A, 0x5566BB6A, OK);
+        btnTvCursorToggle.setOnClickListener(v -> toggleTvCursorMode());
+        tvWebBar.addView(btnTvCursorToggle);
+
+        Button btnTvWebReload = makeToolbarPill("Yenile", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG);
+        btnTvWebReload.setOnClickListener(v -> {
+            if (LanettirrService.getState().megaReady) triggerConfigureLoad();
+        });
+        tvWebBar.addView(btnTvWebReload);
+
+        TextView tvWebHint = new TextView(this);
+        tvWebHint.setText("Yön tuşları: İmleç · OK: Tıkla · Geri: TV Paneli");
+        tvWebHint.setTextColor(FG_MUTED);
+        tvWebHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvWebHint.setSingleLine(true);
+        tvWebHint.setEllipsize(TextUtils.TruncateAt.END);
+        tvWebHint.setPadding(dp(14), 0, 0, 0);
+        tvWebBar.addView(tvWebHint, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(tvWebBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         // ---- Main content area (WebView + Nuvio boot card) ----
         FrameLayout content = new FrameLayout(this);
         content.setBackgroundColor(BG_ROOT);
@@ -620,9 +719,20 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                     ui.removeCallbacks(webRetryRunnable);
                     ui.removeCallbacks(logPreviewTicker);
                     injectClipboardBridge(view);
-                    bootOverlay.setVisibility(View.GONE);
-                    webView.setVisibility(View.VISIBLE);
-                    setNativeTopBarVisible(false);
+                    if (tvModeActive && !tvWebViewOpen) {
+                        showTvDashboardUi();
+                    } else {
+                        bootOverlay.setVisibility(View.GONE);
+                        if (tvDashboard != null) tvDashboard.setVisibility(View.GONE);
+                        webView.setVisibility(View.VISIBLE);
+                        setNativeTopBarVisible(false);
+                        if (tvModeActive && tvWebViewOpen) {
+                            if (tvWebBar != null) tvWebBar.setVisibility(View.VISIBLE);
+                            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(true);
+                            updateTvCursorToggleUi();
+                            webView.requestFocus();
+                        }
+                    }
                     pushNativeStateToWebView(LanettirrService.getState());
                 }
             }
@@ -658,6 +768,19 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             }
         });
         content.addView(webView, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        tvCursorOverlay = new TvCursorOverlay(this);
+        tvCursorOverlay.setVisibility(View.GONE);
+        tvCursorOverlay.attach(webView, () -> {
+            if (btnTvBackDashboard != null) btnTvBackDashboard.requestFocus();
+        });
+        content.addView(tvCursorOverlay, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        tvDashboard = buildTvDashboard();
+        tvDashboard.setVisibility(View.GONE);
+        content.addView(tvDashboard, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // ---- Nuvio-style Boot / Status Card ----
@@ -780,6 +903,350 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
 
         setContentView(root);
         updateBatteryButtonVisibility();
+    }
+
+    private Button makeTvActionButton(String label, int fill, int pressedFill, int stroke, int textColor) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setTextColor(textColor);
+        b.setPadding(dp(16), dp(10), dp(16), dp(10));
+        b.setMinHeight(dp(46));
+        b.setMinimumHeight(dp(46));
+        b.setSingleLine(true);
+        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setBackground(focusablePill(fill, pressedFill, stroke, 14));
+        b.setFocusable(true);
+        b.setFocusableInTouchMode(false);
+        return b;
+    }
+
+    private ScrollView buildTvDashboard() {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(BG_ROOT);
+
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setPadding(dp(28), dp(22), dp(28), dp(22));
+
+        // Top TV header
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        clipRounded(logo, 12);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(42), dp(42));
+        logoLp.setMarginEnd(dp(12));
+        hdr.addView(logo, logoLp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView ttl = new TextView(this);
+        ttl.setText("Lanettirr TV  ·  v" + ApkUpdater.getInstalledVersion(this));
+        ttl.setTextColor(FG);
+        ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+        ttl.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleCol.addView(ttl);
+
+        TextView sub = new TextView(this);
+        sub.setText("Kumanda dostu kontrol paneli ve QR ile telefondan kurulum");
+        sub.setTextColor(FG_MUTED);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        titleCol.addView(sub);
+        hdr.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        tvStatusPill = new TextView(this);
+        tvStatusPill.setText("5/5 Hazır");
+        tvStatusPill.setTextColor(OK);
+        tvStatusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tvStatusPill.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        tvStatusPill.setBackground(roundedRect(OK_SOFT, 0x5566BB6A, 999));
+        tvStatusPill.setPadding(dp(14), dp(6), dp(14), dp(6));
+        hdr.addView(tvStatusPill);
+
+        LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hdrLp.bottomMargin = dp(18);
+        outer.addView(hdr, hdrLp);
+
+        // Two-column main TV body
+        LinearLayout cols = new LinearLayout(this);
+        cols.setOrientation(LinearLayout.HORIZONTAL);
+
+        // Left column: 5 services + actions
+        LinearLayout leftCol = new LinearLayout(this);
+        leftCol.setOrientation(LinearLayout.VERTICAL);
+        leftCol.setBackground(roundedRect(BG_SURFACE, BORDER, 20));
+        leftCol.setPadding(dp(18), dp(18), dp(18), dp(18));
+
+        TextView svcHdr = new TextView(this);
+        svcHdr.setText("Yerel Servisler");
+        svcHdr.setTextColor(FG);
+        svcHdr.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        svcHdr.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        LinearLayout.LayoutParams svcHdrLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svcHdrLp.bottomMargin = dp(10);
+        leftCol.addView(svcHdr, svcHdrLp);
+
+        tvRowCs = makeServiceRow(leftCol, "CloudStream Host", ":7200");
+        tvRowEgress = makeServiceRow(leftCol, "Egress Proxy", ":7301");
+        tvRowKraptor = makeServiceRow(leftCol, "Kraptor Bridge", ":7000");
+        tvRowTrhub = makeServiceRow(leftCol, "TR/EN Hub", ":7100");
+        tvRowMega = makeServiceRow(leftCol, "Mega Bridge", ":17410");
+
+        btnTvOpenWeb = makeTvActionButton("TV'de Ayarları Aç (İmleçli)", PRIMARY, PRIMARY_PRESSED, 0, PRIMARY_FG);
+        btnTvOpenWeb.setOnClickListener(v -> openTvWebView());
+        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        b1Lp.topMargin = dp(12);
+        leftCol.addView(btnTvOpenWeb, b1Lp);
+
+        btnTvCopyNuvio = makeTvActionButton("Nuvio Adresini Kopyala", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG);
+        btnTvCopyNuvio.setOnClickListener(v -> copyToClipboard(NUVIO_LOCAL_URL));
+        LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(46));
+        b2Lp.topMargin = dp(8);
+        leftCol.addView(btnTvCopyNuvio, b2Lp);
+
+        LinearLayout secRow = new LinearLayout(this);
+        secRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams secRowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        secRowLp.topMargin = dp(8);
+
+        btnTvRestart = makeTvActionButton("Yeniden Başlat", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG_2);
+        btnTvRestart.setOnClickListener(v -> {
+            resetWebViewState();
+            LanettirrService.restartService(this);
+        });
+        LinearLayout.LayoutParams sr1 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        sr1.setMarginEnd(dp(6));
+        secRow.addView(btnTvRestart, sr1);
+
+        btnTvLogs = makeTvActionButton("Log & Güncelle", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG_2);
+        btnTvLogs.setOnClickListener(v -> showLogsDialog());
+        LinearLayout.LayoutParams sr2 = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        sr2.setMarginEnd(dp(6));
+        secRow.addView(btnTvLogs, sr2);
+
+        btnTvSwitchPhone = makeTvActionButton("Telefon Modu", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG_MUTED);
+        btnTvSwitchPhone.setOnClickListener(v -> {
+            TvModePrefs.setTvModeOverride(this, "off");
+            tvModeActive = false;
+            tvWebViewOpen = false;
+            if (tvDashboard != null) tvDashboard.setVisibility(View.GONE);
+            if (tvWebBar != null) tvWebBar.setVisibility(View.GONE);
+            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(false);
+            Toast.makeText(this, "Telefon arayüzüne geçildi", Toast.LENGTH_SHORT).show();
+            onStateChanged(LanettirrService.getState());
+        });
+        secRow.addView(btnTvSwitchPhone, new LinearLayout.LayoutParams(0, dp(44), 1f));
+        leftCol.addView(secRow, secRowLp);
+
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f);
+        leftLp.setMarginEnd(dp(16));
+        cols.addView(leftCol, leftLp);
+
+        // Right column: QR Code + LAN phone setup + Nuvio URL
+        LinearLayout rightCol = new LinearLayout(this);
+        rightCol.setOrientation(LinearLayout.VERTICAL);
+        rightCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        rightCol.setBackground(roundedRect(BG_SURFACE, BORDER, 20));
+        rightCol.setPadding(dp(20), dp(18), dp(20), dp(18));
+
+        TextView qrTitle = new TextView(this);
+        qrTitle.setText("Telefonla Ayarla (QR Kod)");
+        qrTitle.setTextColor(FG);
+        qrTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        qrTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        rightCol.addView(qrTitle);
+
+        tvQrHintText = new TextView(this);
+        tvQrHintText.setText("Aynı Wi-Fi'daki telefonundan okut; dil, kaynak ve 4K dublaj ayarlarını kumandasız yap.");
+        tvQrHintText.setTextColor(FG_2);
+        tvQrHintText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvQrHintText.setGravity(Gravity.CENTER);
+        tvQrHintText.setPadding(0, dp(6), 0, dp(12));
+        rightCol.addView(tvQrHintText);
+
+        FrameLayout qrFrame = new FrameLayout(this);
+        qrFrame.setBackground(roundedRect(0xFFFFFFFF, BORDER_STRONG, 16));
+        qrFrame.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tvQrImage = new ImageView(this);
+        tvQrImage.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qrFrame.addView(tvQrImage, new FrameLayout.LayoutParams(dp(176), dp(176)));
+        rightCol.addView(qrFrame, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        tvQrUrlText = new TextView(this);
+        tvQrUrlText.setText("IP bekleniyor...");
+        tvQrUrlText.setTextColor(FG);
+        tvQrUrlText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        tvQrUrlText.setTypeface(Typeface.MONOSPACE);
+        tvQrUrlText.setGravity(Gravity.CENTER);
+        tvQrUrlText.setBackground(roundedRect(BG_CODE, BORDER, 12));
+        tvQrUrlText.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout.LayoutParams qrUrlLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qrUrlLp.topMargin = dp(12);
+        rightCol.addView(tvQrUrlText, qrUrlLp);
+
+        btnTvLanToggle = makeTvActionButton("Ağdan Yönetim (QR): Açık", OK_SOFT, 0x3D66BB6A, 0x5566BB6A, OK);
+        btnTvLanToggle.setOnClickListener(v -> {
+            boolean next = !TvModePrefs.isTvLanAdminEnabled(this);
+            TvModePrefs.setTvLanAdminEnabled(this, next);
+            updateTvLanToggleUi();
+            Toast.makeText(this, next ? "Ağdan yönetim açıldı, servis yenileniyor..." : "Ağdan yönetim kapatıldı, servis yenileniyor...", Toast.LENGTH_SHORT).show();
+            resetWebViewState();
+            LanettirrService.restartService(this);
+        });
+        LinearLayout.LayoutParams lanBtnLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        lanBtnLp.topMargin = dp(10);
+        rightCol.addView(btnTvLanToggle, lanBtnLp);
+
+        TextView nuvioLbl = new TextView(this);
+        nuvioLbl.setText("TV'deki Nuvio Eklenti Adresi:");
+        nuvioLbl.setTextColor(FG_MUTED);
+        nuvioLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        LinearLayout.LayoutParams nLblLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nLblLp.topMargin = dp(14);
+        rightCol.addView(nuvioLbl, nLblLp);
+
+        tvNuvioUrlText = new TextView(this);
+        tvNuvioUrlText.setText(NUVIO_LOCAL_URL);
+        tvNuvioUrlText.setTextColor(FG_2);
+        tvNuvioUrlText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvNuvioUrlText.setTypeface(Typeface.MONOSPACE);
+        tvNuvioUrlText.setBackground(roundedRect(BG_CODE, BORDER, 10));
+        tvNuvioUrlText.setPadding(dp(10), dp(7), dp(10), dp(7));
+        LinearLayout.LayoutParams nUrlLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nUrlLp.topMargin = dp(4);
+        rightCol.addView(tvNuvioUrlText, nUrlLp);
+
+        cols.addView(rightCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f));
+        outer.addView(cols, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        sv.addView(outer, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
+    private void updateTvLanToggleUi() {
+        if (btnTvLanToggle == null) return;
+        boolean on = TvModePrefs.isTvLanAdminEnabled(this);
+        btnTvLanToggle.setText(on ? "Ağdan Yönetim (QR): Açık" : "Ağdan Yönetim (QR): Kapalı");
+        btnTvLanToggle.setTextColor(on ? OK : FG_MUTED);
+        btnTvLanToggle.setBackground(focusablePill(
+            on ? OK_SOFT : BG_SURFACE_2,
+            on ? 0x3D66BB6A : BG_SURFACE_3,
+            on ? 0x5566BB6A : BORDER_STRONG,
+            14
+        ));
+    }
+
+    private void refreshTvDashboardQr() {
+        if (tvQrImage == null || tvQrUrlText == null) return;
+        updateTvLanToggleUi();
+        boolean lanOn = TvModePrefs.isTvLanAdminEnabled(this);
+        if (!lanOn) {
+            tvQrUrlText.setText("Ağdan yönetim kapalı");
+            tvQrHintText.setText("Telefondan ayarlamak için aşağıdaki 'Ağdan Yönetim (QR)' düğmesini aç.");
+            tvQrImage.setImageBitmap(null);
+            lastQrUrl = "";
+            return;
+        }
+        String ip = LanettirrService.getLanIp();
+        if (ip == null || ip.isEmpty()) {
+            tvQrUrlText.setText("Wi-Fi / Ethernet IP bulunamadı");
+            tvQrHintText.setText("TV ağa bağlandığında QR kod otomatik oluşur. Şimdilik soldan 'TV'de Ayarları Aç' kullanabilirsin.");
+            tvQrImage.setImageBitmap(null);
+            lastQrUrl = "";
+            return;
+        }
+        String url = "http://" + ip + ":" + CONFIGURE_PORT + "/configure";
+        tvQrUrlText.setText(url);
+        tvQrHintText.setText("Aynı Wi-Fi'daki telefonundan okut; dil, kaynak ve 4K dublaj ayarlarını kumandasız yap.");
+        if (!url.equals(lastQrUrl)) {
+            Bitmap bmp = QrCodeGenerator.generateBitmap(url, dp(176));
+            if (bmp != null) {
+                tvQrImage.setImageBitmap(bmp);
+                lastQrUrl = url;
+            }
+        }
+    }
+
+    private void showTvDashboardUi() {
+        tvWebViewOpen = false;
+        if (bootOverlay != null) bootOverlay.setVisibility(View.GONE);
+        if (webView != null) webView.setVisibility(View.GONE);
+        if (tvWebBar != null) tvWebBar.setVisibility(View.GONE);
+        if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(false);
+        setNativeTopBarVisible(false);
+        if (tvDashboard != null) {
+            tvDashboard.setVisibility(View.VISIBLE);
+            refreshTvDashboardQr();
+            if (btnTvOpenWeb != null && getCurrentFocus() == null) {
+                btnTvOpenWeb.post(() -> { if (btnTvOpenWeb != null) btnTvOpenWeb.requestFocus(); });
+            }
+        }
+    }
+
+    private void openTvWebView() {
+        tvWebViewOpen = true;
+        if (tvDashboard != null) tvDashboard.setVisibility(View.GONE);
+        setNativeTopBarVisible(false);
+        if (tvWebBar != null) tvWebBar.setVisibility(View.VISIBLE);
+        if (webPageReady && webView != null) {
+            if (bootOverlay != null) bootOverlay.setVisibility(View.GONE);
+            webView.setVisibility(View.VISIBLE);
+            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(true);
+            updateTvCursorToggleUi();
+            webView.requestFocus();
+        } else {
+            if (bootOverlay != null) bootOverlay.setVisibility(View.VISIBLE);
+            if (webView != null) webView.setVisibility(View.GONE);
+            triggerConfigureLoad();
+        }
+    }
+
+    private void closeTvWebView() {
+        tvWebViewOpen = false;
+        if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(false);
+        if (tvWebBar != null) tvWebBar.setVisibility(View.GONE);
+        onStateChanged(LanettirrService.getState());
+    }
+
+    private void toggleTvCursorMode() {
+        if (tvCursorOverlay == null) return;
+        boolean next = !tvCursorOverlay.isCursorEnabled();
+        tvCursorOverlay.setCursorEnabled(next);
+        updateTvCursorToggleUi();
+        if (next && webView != null) webView.requestFocus();
+        Toast.makeText(this, next ? "Sanal imleç açıldı (Yön tuşları + OK)" : "Sanal imleç kapatıldı (D-pad odak)", Toast.LENGTH_SHORT).show();
+    }
+
+    private void updateTvCursorToggleUi() {
+        if (btnTvCursorToggle == null || tvCursorOverlay == null) return;
+        boolean on = tvCursorOverlay.isCursorEnabled();
+        btnTvCursorToggle.setText(on ? "İmleç: Açık" : "İmleç: Kapalı");
+        btnTvCursorToggle.setTextColor(on ? OK : FG_2);
+        btnTvCursorToggle.setBackground(focusablePill(
+            on ? OK_SOFT : BG_SURFACE_2,
+            on ? 0x3D66BB6A : BG_SURFACE_3,
+            on ? 0x5566BB6A : BORDER_STRONG,
+            999
+        ));
     }
 
     private ServiceRowViews makeServiceRow(LinearLayout parent, String label, String portLabel) {
@@ -918,6 +1385,23 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         setRowPort(rowKraptor, NodeProcessManager.getBridgePort());
         setRowPort(rowTrhub, NodeProcessManager.getHubPort());
 
+        if (tvRowCs != null) {
+            setRowBadge(tvRowCs, s.csReady, active);
+            setRowBadge(tvRowEgress, s.egressReady, active);
+            setRowBadge(tvRowKraptor, s.kraptorReady, active);
+            setRowBadge(tvRowTrhub, s.trhubReady, active);
+            setRowBadge(tvRowMega, s.megaReady, active);
+            setRowPort(tvRowCs, NodeProcessManager.getBbPort());
+            setRowPort(tvRowEgress, NodeProcessManager.getEgressPort());
+            setRowPort(tvRowKraptor, NodeProcessManager.getBridgePort());
+            setRowPort(tvRowTrhub, NodeProcessManager.getHubPort());
+            if (tvStatusPill != null) {
+                tvStatusPill.setText(ready + "/5 " + (ready == 5 ? "Hazır" : (active ? "Başlatılıyor" : "Kapalı")));
+                tvStatusPill.setTextColor(ready == 5 ? OK : (active ? WARN : FG_MUTED));
+                tvStatusPill.setBackground(roundedRect(ready == 5 ? OK_SOFT : (active ? WARN_SOFT : BG_SURFACE_3), 0, 999));
+            }
+        }
+
         if ("EXTRACTING".equals(s.phase)) {
             bootSubtitle.setText("İlk kurulum dosyaları açılıyor (birkaç saniye)...");
         } else if ("STARTING".equals(s.phase)) {
@@ -935,23 +1419,39 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         btnBootAction.setVisibility(("STOPPED".equals(s.phase) || "ERROR".equals(s.phase)) ? View.VISIBLE : View.GONE);
 
         if (s.megaReady) {
-            if (webPageReady) {
-                bootOverlay.setVisibility(View.GONE);
+            if (tvModeActive && !tvWebViewOpen) {
                 ui.removeCallbacks(logPreviewTicker);
-                webView.setVisibility(View.VISIBLE);
-                setNativeTopBarVisible(false);
-                pushNativeStateToWebView(s);
+                showTvDashboardUi();
             } else {
-                setNativeTopBarVisible(true);
-                bootOverlay.setVisibility(View.VISIBLE);
-                webView.setVisibility(View.GONE);
-                if (!webLoadedOnce) {
-                    triggerConfigureLoad();
+                if (webPageReady) {
+                    bootOverlay.setVisibility(View.GONE);
+                    if (tvDashboard != null) tvDashboard.setVisibility(View.GONE);
+                    ui.removeCallbacks(logPreviewTicker);
+                    webView.setVisibility(View.VISIBLE);
+                    setNativeTopBarVisible(false);
+                    if (tvModeActive && tvWebViewOpen) {
+                        if (tvWebBar != null) tvWebBar.setVisibility(View.VISIBLE);
+                        if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(true);
+                        updateTvCursorToggleUi();
+                    }
+                    pushNativeStateToWebView(s);
                 } else {
-                    scheduleConfigureRetry();
+                    if (tvDashboard != null) tvDashboard.setVisibility(View.GONE);
+                    setNativeTopBarVisible(!tvModeActive);
+                    if (tvWebBar != null) tvWebBar.setVisibility(tvModeActive ? View.VISIBLE : View.GONE);
+                    bootOverlay.setVisibility(View.VISIBLE);
+                    webView.setVisibility(View.GONE);
+                    if (!webLoadedOnce) {
+                        triggerConfigureLoad();
+                    } else {
+                        scheduleConfigureRetry();
+                    }
                 }
             }
         } else {
+            if (tvDashboard != null) tvDashboard.setVisibility(View.GONE);
+            if (tvWebBar != null) tvWebBar.setVisibility(View.GONE);
+            if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(false);
             if (webLoadedOnce || webPageReady) {
                 resetWebViewState();
             } else {
@@ -1090,6 +1590,30 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         container.addView(bootBar, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout tvBar = new LinearLayout(this);
+        tvBar.setOrientation(LinearLayout.HORIZONTAL);
+        tvBar.setGravity(Gravity.CENTER_VERTICAL);
+        tvBar.setBackgroundColor(BG_SURFACE);
+        tvBar.setPadding(dp(14), dp(4), dp(14), dp(10));
+
+        TextView tvModeLbl = new TextView(this);
+        tvModeLbl.setText("TV Modu (Kumanda & QR)");
+        tvModeLbl.setTextColor(FG_2);
+        tvModeLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvBar.addView(tvModeLbl, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final boolean initTvMode = TvModePrefs.isTvMode(this);
+        final Button btnTvModeToggle = makeToolbarPill(
+            initTvMode ? "Açık" : "Kapalı",
+            initTvMode ? OK_SOFT : BG_SURFACE_2,
+            initTvMode ? 0x3D66BB6A : BG_SURFACE_3,
+            initTvMode ? 0x5566BB6A : BORDER_STRONG,
+            initTvMode ? OK : FG_MUTED
+        );
+        tvBar.addView(btnTvModeToggle);
+        container.addView(tvBar, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         ScrollView sv = new ScrollView(this);
         sv.setBackgroundColor(BG_CODE);
         TextView tv = new TextView(this);
@@ -1118,6 +1642,24 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         btnCheckApk.setOnClickListener(v -> {
             dlg.dismiss();
             runApkUpdateCheck(true);
+        });
+        btnTvModeToggle.setOnClickListener(v -> {
+            boolean next = !TvModePrefs.isTvMode(this);
+            TvModePrefs.setTvModeOverride(this, next ? "on" : "off");
+            if (next) TvModePrefs.setTvLanAdminEnabled(this, true);
+            tvModeActive = next;
+            tvWebViewOpen = false;
+            dlg.dismiss();
+            Toast.makeText(this, next ? "TV Modu açıldı, servis yenileniyor..." : "TV Modu kapatıldı", Toast.LENGTH_SHORT).show();
+            if (next) {
+                resetWebViewState();
+                LanettirrService.restartService(this);
+            } else {
+                if (tvDashboard != null) tvDashboard.setVisibility(View.GONE);
+                if (tvWebBar != null) tvWebBar.setVisibility(View.GONE);
+                if (tvCursorOverlay != null) tvCursorOverlay.setCursorEnabled(false);
+                onStateChanged(LanettirrService.getState());
+            }
         });
         dlg.show();
     }

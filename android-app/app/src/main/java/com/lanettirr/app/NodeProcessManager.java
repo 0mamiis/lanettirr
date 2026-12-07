@@ -452,6 +452,10 @@ public final class NodeProcessManager {
         env.put("PORT", "17410");
         env.put("HOST", "127.0.0.1");
         env.put("NODE_OPTIONS", nodeOpts);
+        if (TvModePrefs.isTvLanAdminEnabled(appContext)) {
+            env.put("LAN_ACCESS", "1");
+            env.put("LANETTIRR_TV_LAN_ADMIN", "1");
+        }
 
         Map<String, String> dotEnv = loadDotEnv(new File(appRootDir, ".env"));
         for (Map.Entry<String, String> e : dotEnv.entrySet()) {

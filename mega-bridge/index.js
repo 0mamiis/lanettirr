@@ -318,6 +318,16 @@ function isLoopbackRemoteAddr(req) {
   const raw = String(req?.socket?.remoteAddress || '').trim().toLowerCase().replace(/^::ffff:/, '');
   return raw === '127.0.0.1' || raw === '::1' || raw === '0:0:0:0:0:0:0:1';
 }
+const TV_LAN_ADMIN_ENABLED = /^(1|true|on|yes)$/i.test(String(process.env.LANETTIRR_TV_LAN_ADMIN || '').trim());
+function isPrivateLanRemoteAddr(req) {
+  const raw = String(req?.socket?.remoteAddress || '').trim().toLowerCase().replace(/^::ffff:/, '').replace(/%.*$/, '');
+  if (!raw) return false;
+  return isPrivateOrLoopbackIp(raw);
+}
+function isAdminRemoteAllowed(req) {
+  if (isLoopbackRemoteAddr(req)) return true;
+  return TV_LAN_ADMIN_ENABLED && isPrivateLanRemoteAddr(req);
+}
 async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
   let currentUrl = String(rawUrl || '').trim();
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -383,7 +393,7 @@ function isSameOriginAdminRequest(req) {
   const method = String(req.method || 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') return false;
   const rawOrigin = String(req.headers.origin || '').trim();
-  if (!rawOrigin) return isLoopbackRemoteAddr(req);
+  if (!rawOrigin) return isAdminRemoteAllowed(req);
   if (rawOrigin === 'null') return false;
   let ou;
   try { ou = new URL(rawOrigin); } catch { return false; }
@@ -721,6 +731,7 @@ function getNetworkUiState() {
     primaryIp: ips[0]?.ip || '',
     platform: process.platform,
     isTermux: IS_TERMUX,
+    tvLanAdmin: TV_LAN_ADMIN_ENABLED,
   };
 }
 function loadSavedConfigStr() {
@@ -6882,7 +6893,7 @@ async function handleHttpRequest(req, res) {
   }
 
   const origin = safeOrigin(req);
-  if (isAdminApiPath && isUiManagedLanOnly() && !isLoopbackRemoteAddr(req)) {
+  if (isAdminApiPath && isUiManagedLanOnly() && !isAdminRemoteAllowed(req)) {
     adminJson(res, 403, { ok: false, error: "Admin API is only accessible from this device (127.0.0.1)" });
     return;
   }
@@ -7278,7 +7289,7 @@ async function handleHttpRequest(req, res) {
   const cfg = parseConfig(cfgRaw);
 
   if (routeUrl === "/" || routeUrl === "/configure") {
-    if (isUiManagedLanOnly() && !isLoopbackRemoteAddr(req)) {
+    if (isUiManagedLanOnly() && !isAdminRemoteAllowed(req)) {
       const msg = "Admin panel is only accessible on this device (http://127.0.0.1:" + PORT + "/configure). TV Box / LAN devices can use the stream links directly.";
       res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" });
       res.end(msg);
