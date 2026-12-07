@@ -2660,7 +2660,7 @@ function sortStreamsForCfg(list, cfg, hubLang) {
     for (const rule of rules) {
       let diff = 0;
       if (rule.k === "dub") diff = rule.d === "asc" ? (a.dubAsc - b.dubAsc) : (a.dubDesc - b.dubDesc);
-      else if (rule.k === "qual") diff = (rule.d === "asc" ? (a.rankAsc - b.rankAsc) : (a.rank - b.rank)) || (a.unverified - b.unverified);
+      else if (rule.k === "qual") diff = rule.d === "asc" ? (a.rankAsc - b.rankAsc) : (a.rank - b.rank);
       else if (rule.k === "bitrate") diff = compareByMetric(a.kbps, b.kbps, rule.d === "desc");
       else if (rule.k === "speed") diff = compareByMetric(a.latencyMs, b.latencyMs, rule.d === "desc");
       else if (rule.k === "prov") diff = rule.d === "desc" ? b.prov.localeCompare(a.prov) : a.prov.localeCompare(b.prov);
@@ -4440,7 +4440,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
       clearTimeout(metricTimer);
     }
   }
-  sortStreamsForCfg(filtered, cfg);
+  sortStreamsForCfg(filtered, cfg, hubCtx?.slug);
   const ffCand = [];
   const ffBuckets = Object.create(null);
   const maxFfCand = IS_TERMUX ? (MAX_FFPROBE_CONCURRENCY > 1 ? 6 : 4) : (IS_LOW_MEM ? 8 : 10);
@@ -6924,6 +6924,7 @@ async function handleHttpRequest(req, res) {
       }
       const saved = saveConfigStr(parsed.cfg);
       const savedCfg = parseConfig(saved);
+      enrichedHubCache.clear();
       syncDynamicCs3(savedCfg.langs, savedCfg.disabledRepos, { async: true, force: true }).catch(() => {});
       adminJson(res, 200, { ok: true, cfg: saved, url: origin + "/saved/nuvio-repo/manifest.json", stremioUrl: origin + "/saved/manifest.json", cs3Url: origin + "/saved/cs3/repo.json" });
     } catch (e) {
