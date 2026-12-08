@@ -555,7 +555,7 @@ function buildLanettirrBundleZip() {
     }
   };
 
-  const skipRuntime = /^(saved-config\.json|blacklist\.json|custom-repos\.json|custom-m3u\.json|telemetry-state\.json|telemetry-meta\.json|speed\.json|provstat\.json|.*\.log|cache|tx|tl|\.runtime|\.git|out|lib|tools)$/i;
+  const skipRuntime = /^(saved-config\.json|blacklist\.json|custom-repos\.json|custom-m3u\.json|telemetry-state\.json|telemetry-meta\.json|\.proxy-hmac-key|speed\.json|provstat\.json|.*\.log|cache|tx|tl|\.runtime|\.git|out|lib|tools)$/i;
   for (const dir of ['mega-bridge', 'trhub', 'kraptor-bridge', 'egress', 'unified']) {
     copyTree(path.join(REPO_ROOT, dir), path.join(stage, dir), skipRuntime);
   }

@@ -433,3 +433,31 @@ test('episode tag, duration compatibility, consensus filtering, and originalLang
   assert.equal(trDonors.length, 1);
   assert.match(trDonors[0].name, /Toki/);
 });
+
+test('PROXY_HMAC_KEY persists across restarts so restored mux/proxy tokens stay valid', async () => {
+  const keyFile = path.join(tempRoot, 'data', '.proxy-hmac-key');
+  const hexKey = (await fs.readFile(keyFile, 'utf8')).trim();
+  assert.match(hexKey, /^[0-9a-f]{64}$/i);
+
+  const signedUrl = bridge.proxyUrl('http://127.0.0.1:17410', 'https://cdn.example.com/ep6.m3u8', { Referer: 'https://cdn.example.com/' }, 's.m3u8');
+  const m = signedUrl.match(/\/p\/([^/]+)\//);
+  assert.ok(m && m[1]);
+
+  const probeCode = [
+    "process.env.LANETTIRR_NO_AUTOSTART='1';",
+    "const Module=require('node:module'), path=require('node:path');",
+    "try{require.resolve('cheerio',{paths:[path.resolve('mega-bridge')]})}catch{const old=Module._load;Module._load=function(n,p,m){if(n==='cheerio')return {};return old.call(this,n,p,m)}}",
+    'const b = require("./mega-bridge/index.js");',
+    'const spec = b.verifyProxyToken(process.env.TEST_PROXY_TOKEN);',
+    'console.log(JSON.stringify(spec));',
+  ].join('');
+  const res = spawnSync(process.execPath, ['-e', probeCode], {
+    cwd: path.resolve('.'),
+    env: { ...process.env, NUVIO_DATA_DIR: path.join(tempRoot, 'data'), TEST_PROXY_TOKEN: m[1] },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(String(res.stdout || '').trim());
+  assert.equal(parsed?.u, 'https://cdn.example.com/ep6.m3u8');
+});

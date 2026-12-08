@@ -20,6 +20,8 @@ mega-bridge/saved-config.json
 mega-bridge/blacklist.json
 mega-bridge/custom-repos.json
 mega-bridge/custom-m3u.json
+mega-bridge/.proxy-hmac-key
+.proxy-hmac-key
 *.log.old
 cs3-plugin/build/
 .codex-attachments/

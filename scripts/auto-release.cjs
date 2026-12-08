@@ -138,6 +138,7 @@ const SYNC_PROTECTED_FILES = new Set([
   'mega-bridge/custom-m3u.json',
   'mega-bridge/telemetry-state.json',
   'mega-bridge/telemetry-meta.json',
+  'mega-bridge/.proxy-hmac-key',
   'trhub/speed.json',
   'trhub/provstat.json'
 ]);

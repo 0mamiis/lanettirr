@@ -94,8 +94,10 @@ function Test-IsProtectedRelativePath {
         'mega-bridge/blacklist.json',
         'mega-bridge/custom-repos.json',
         'mega-bridge/custom-m3u.json',
+        'mega-bridge/.proxy-hmac-key',
         'saved-config.json',
         'blacklist.json',
+        '.proxy-hmac-key',
         'trhub/speed.json',
         'trhub/provstat.json'
     )
@@ -167,7 +169,7 @@ $tempWork = Join-Path $env:TEMP ("lanettirr-upd-" + [Guid]::NewGuid().ToString("
 $backupDir = Join-Path $tempWork "backup"
 $rollbackDir = Join-Path $tempWork "rollback"
 $rollbackFiles = New-Object System.Collections.Generic.List[string]
-$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json", "mega-bridge\custom-repos.json", "mega-bridge\custom-m3u.json", "saved-config.json", "blacklist.json")
+$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json", "mega-bridge\custom-repos.json", "mega-bridge\custom-m3u.json", "mega-bridge\.proxy-hmac-key", "saved-config.json", "blacklist.json", ".proxy-hmac-key")
 $stoppedForUpdate = $false
 $copyPhaseStarted = $false
 

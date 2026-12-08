@@ -6087,7 +6087,24 @@ function audioClass(name) {
   if (/Turkish/i.test(name)) return ['dub', 'T\u00fcrk\u00e7e Dublaj', 'tr'];
   return ['orig', 'Orijinal', 'und'];
 }
-const PROXY_HMAC_KEY = crypto.randomBytes(32);
+const PROXY_HMAC_KEY_PATH = path.join(DATA_DIR, ".proxy-hmac-key");
+function loadOrCreateProxyHmacKey() {
+  try {
+    if (fs.existsSync(PROXY_HMAC_KEY_PATH)) {
+      const raw = fs.readFileSync(PROXY_HMAC_KEY_PATH, "utf8").trim();
+      if (/^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, "hex");
+    }
+  } catch {}
+  const key = crypto.randomBytes(32);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmpPath = PROXY_HMAC_KEY_PATH + ".tmp." + process.pid;
+    fs.writeFileSync(tmpPath, key.toString("hex") + "\n", { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, PROXY_HMAC_KEY_PATH);
+  } catch {}
+  return key;
+}
+const PROXY_HMAC_KEY = loadOrCreateProxyHmacKey();
 function signProxyPayload(payload) {
   return crypto.createHmac('sha256', PROXY_HMAC_KEY).update(payload).digest('base64url').slice(0, 22);
 }

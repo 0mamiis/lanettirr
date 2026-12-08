@@ -43,6 +43,7 @@ public final class NodeProcessManager {
         "mega-bridge/custom-m3u.json",
         "mega-bridge/telemetry-state.json",
         "mega-bridge/telemetry-meta.json",
+        "mega-bridge/.proxy-hmac-key",
         "trhub/settings.json",
         "trhub/speed.json",
         "trhub/provstat.json",
