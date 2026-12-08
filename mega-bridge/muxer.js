@@ -6,7 +6,7 @@ const path = require('path');
 const crypto = require('crypto');
 const net = require('net');
 const dns = require('dns');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const SEG = 10; // >= typical 8-9s HEVC/H.264 WEB-DL GOP so -c:v copy never drifts cumulatively
 const MUX_CACHE_VERSION = 'v5';
@@ -442,7 +442,36 @@ function assertSafeFfmpegInput(u) {
 }
 
 function isLikelyHlsInput(url) {
-  return /(\.m3u8?(?:\?|$)|[?&]fmt=m3u8?|\/(?:p|hls|m3u8?)\/|playlist|stream\.php)/i.test(String(url || ''));
+  const u = String(url || '');
+  if (!u) return false;
+  if (/\.(?:mp4|m4v|mkv|webm|mov|avi|ts|m2ts|mp3|m4a|aac|flac|opus|ogg|wav)(?:[?#]|$)/i.test(u)) return false;
+  return /(\.m3u8?(?:[?#]|$)|[?&]fmt=m3u8?|\/(?:hls|m3u8?)\/|\/p\/[^/]+\/?(?:$|[?#])|playlist|stream\.php)/i.test(u);
+}
+
+function parseHlsDemuxerArgs(helpText) {
+  const txt = String(helpText || '');
+  const out = [];
+  if (/(?:^|\s)-allowed_extensions\b/.test(txt)) out.push('-allowed_extensions', 'ALL');
+  if (/(?:^|\s)-allowed_segment_extensions\b/.test(txt)) out.push('-allowed_segment_extensions', 'ALL');
+  if (/(?:^|\s)-extension_picky\b/.test(txt)) out.push('-extension_picky', '0');
+  return out.length ? out : ['-allowed_extensions', 'ALL'];
+}
+
+let cachedHlsDemuxerArgs = null;
+function getHlsDemuxerArgs() {
+  if (cachedHlsDemuxerArgs) return cachedHlsDemuxerArgs.slice();
+  try {
+    const out = execFileSync(FFMPEG, ['-hide_banner', '-h', 'demuxer=hls'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    cachedHlsDemuxerArgs = parseHlsDemuxerArgs(out);
+  } catch {
+    cachedHlsDemuxerArgs = ['-allowed_extensions', 'ALL'];
+  }
+  return cachedHlsDemuxerArgs.slice();
 }
 
 function buildFfmpegInputArgs(url, rawHeaders, extraPre = []) {
@@ -470,7 +499,7 @@ function buildFfmpegInputArgs(url, rawHeaders, extraPre = []) {
       args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3');
     }
     if (isLikelyHlsInput(u)) {
-      args.push('-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0');
+      args.push(...getHlsDemuxerArgs());
     }
     args.push('-rw_timeout', isLikelyHlsInput(u) ? '7000000' : '15000000');
   }
@@ -499,7 +528,7 @@ function buildFfprobeHeaderArgs(url, rawHeaders) {
   args.push('-user_agent', ua);
   if (lines.length) args.push('-headers', lines.join('\r\n') + '\r\n');
   if (isLikelyHlsInput(u)) {
-    args.push('-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0');
+    args.push(...getHlsDemuxerArgs());
   }
   args.push('-rw_timeout', '12000000');
   return args;
@@ -2716,6 +2745,18 @@ function removeDubCache(session, dubIdx) {
   } catch {}
 }
 
+function durationsCompatible(d1, d2) {
+  const a = Number(d1) || 0;
+  const b = Number(d2) || 0;
+  if (a <= 30 || b <= 30) return true;
+  const direct = Math.abs(a - b);
+  const pal1 = Math.abs(a * (25 / 23.976) - b);
+  const pal2 = Math.abs(a * (23.976 / 25) - b);
+  const eff = Math.min(direct, pal1, pal2);
+  const tol = Math.max(75, Math.min(a, b) * 0.035);
+  return eff <= tol;
+}
+
 function startSyncMeasurement(session, dubIdx, candidate = null) {
   const dub = session.dubs[dubIdx];
   if (!dub) return Promise.resolve({ delayMs: 0, tempo: 1.0 });
@@ -2752,6 +2793,37 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
         '[MUX-SYNC]', session.id, state.provider || dub.provider, '(' + (state.langCode || dub.langCode) + ') =>',
         r.ok ? (state._delayMs + 'ms tempo=' + state._tempo.toFixed(5) + ' [' + r.confidence + (r.siblingRef ? '+sib' : '') + ']' + anchorNote) : ('fallback 0ms (' + r.reason + ')')
       );
+      if (!candidate && !r.ok && /no correlation|duration mismatch/i.test(String(r.reason || '')) && Array.isArray(dub.fallbacks) && dub.fallbacks.length > 0 && !dub._triedSyncFallbacks) {
+        dub._triedSyncFallbacks = true;
+        const maxFb = Math.min(2, dub.fallbacks.length);
+        for (let fi = 0; fi < maxFb; fi++) {
+          const fbCand = dub.fallbacks[fi];
+          if (!fbCand || !fbCand.url) continue;
+          try {
+            const fbR = await measureDubOffset(session, dub, fbCand);
+            fbCand._syncResult = fbR;
+            fbCand._syncDone = true;
+            fbCand._delayMs = fbR.ok ? fbR.delayMs : 0;
+            fbCand._tempo = (fbR.ok && Number.isFinite(fbR.tempo) && fbR.tempo >= 0.5 && fbR.tempo <= 2.0) ? fbR.tempo : 1.0;
+            fbCand._isPiecewiseSync = Boolean(fbR.ok && fbR.piecewise);
+            fbCand._syncAnchors = (fbR.ok && Array.isArray(fbR.anchors) && fbR.anchors.length)
+              ? [...fbR.anchors].sort((a, b) => a.t - b.t)
+              : (fbR.ok ? [{ t: 90, delayMs: fbCand._delayMs, z: 10, peak: 0.2 }] : []);
+            fbCand._segAppliedDelay = new Map();
+            if (fbR.ok) {
+              dub._activeCandIdx = fi + 1;
+              dub._delayMs = fbCand._delayMs;
+              dub._tempo = fbCand._tempo;
+              dub._syncResult = { ...fbR, switchedFromPrimary: dub.provider, switchedTo: fbCand.provider };
+              dub._syncGen = (dub._syncGen || 0) + 1;
+              removeDubCache(session, dubIdx);
+              if (fbCand._isPiecewiseSync) schedulePiecewiseAnchorWarmup(session, fbCand);
+              console.log('[MUX-SYNC-FALLBACK]', session.id, dub.provider, '->', fbCand.provider, fbCand._delayMs + 'ms tempo=' + fbCand._tempo.toFixed(5));
+              return { delayMs: fbCand._delayMs, tempo: fbCand._tempo };
+            }
+          } catch {}
+        }
+      }
       return { delayMs: state._delayMs, tempo: state._tempo };
     } catch (e) {
       state._syncDone = true;
@@ -3219,6 +3291,9 @@ function registerMuxSession(spec, opts = {}) {
   const existing = sessions.get(id);
   if (existing) {
     existing.lastAccess = Date.now();
+    if (Number(spec.expectedDurationSec) > 60 && !(existing.expectedDurationSec > 60)) {
+      existing.expectedDurationSec = Number(spec.expectedDurationSec);
+    }
     return id;
   }
   const dubs = (spec.dubs || []).map((d) => ({
@@ -3249,6 +3324,7 @@ function registerMuxSession(spec, opts = {}) {
     lastAccess: Date.now(),
     mediaKey: spec.mediaKey || '',
     syncEnabled: spec.syncEnabled !== false,
+    expectedDurationSec: Number(spec.expectedDurationSec) > 60 ? Number(spec.expectedDurationSec) : 0,
     _rawSpec: spec,
     video: {
       url: String(spec.video?.url || ''),
@@ -3440,11 +3516,21 @@ async function ensureSessionInitialized(session) {
         if (hp && hp.bestVideoUrl) cand.mediaUrl = hp.bestVideoUrl;
         if (hp && Array.isArray(hp.separateAudio) && hp.separateAudio.length) cand.separateAudio = hp.separateAudio;
         if (hp && hp.bestBw) cand.bestBw = hp.bestBw;
-        if (dubRefDur > 60 && duration > 60) {
-          const maxDubDiff = Math.max(120, dubRefDur * 0.075);
-          const diff = Math.abs(duration - dubRefDur);
-          if (diff > maxDubDiff) {
-            console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'duration mismatch vs dub (' + Math.round(duration) + 's vs ' + Math.round(dubRefDur) + 's, diff=' + Math.round(diff) + 's > ' + Math.round(maxDubDiff) + 's)');
+        const expDur = Number(session.expectedDurationSec) || 0;
+        if (expDur > 60 && duration > 60) {
+          const diffExp = duration - expDur;
+          const maxPosExp = Math.max(105, expDur * 0.055);
+          const maxNegExp = Math.max(130, expDur * 0.09);
+          if (diffExp > maxPosExp || diffExp < -maxNegExp) {
+            console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'duration mismatch vs expected (' + Math.round(duration) + 's vs ' + Math.round(expDur) + 's)');
+            mismatchFallback.push({ cand, hp, pr, ci, height });
+            continue;
+          }
+        }
+        const dubRefTrustworthy = dubRefDur > 60 && (!(expDur > 60) || durationsCompatible(dubRefDur, expDur));
+        if (dubRefTrustworthy && duration > 60) {
+          if (!durationsCompatible(duration, dubRefDur)) {
+            console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'duration mismatch vs dub (' + Math.round(duration) + 's vs ' + Math.round(dubRefDur) + 's)');
             mismatchFallback.push({ cand, hp, pr, ci, height });
             continue;
           }
@@ -3996,7 +4082,13 @@ module.exports = {
   langDisplayName,
   iso3,
   assertSafeFfmpegInput,
+  isLikelyHlsInput,
+  parseHlsDemuxerArgs,
+  getHlsDemuxerArgs,
+  buildFfmpegInputArgs,
+  buildFfprobeHeaderArgs,
   correlateAsymmetric,
+  durationsCompatible,
   sendBuf,
   isSafeMuxTargetAsync,
 };

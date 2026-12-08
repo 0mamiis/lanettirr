@@ -66,6 +66,10 @@ test('cross-module entrypoints, release copying and Android boot permission stay
   const npmJava = read('android-app/app/src/main/java/com/lanettirr/app/NodeProcessManager.java');
   assert.match(npmJava, /env\.put\("NU_CONC",\s*is32\s*\?\s*"3"\s*:\s*"4"\)/);
   assert.match(npmJava, /env\.put\("BB_CONC",\s*is32\s*\?\s*"3"\s*:\s*"4"\)/);
+  assert.ok(fs.existsSync(path.join(root, 'android-app/app/src/main/java/coil3/SingletonImageLoader.java')));
+  for (const svc of ['egress/egress.mjs', 'kraptor-bridge/server.mjs', 'trhub/hub.mjs', 'unified/aggregator.mjs']) {
+    assert.match(read(svc), /realpathSync/, svc + ' must resolve symlinks in isMain check');
+  }
   const trPackage = JSON.parse(read('trhub/package.json'));
   assert.equal(path.resolve(root, 'trhub', trPackage.main), path.join(root, 'trhub/hub.mjs'));
   assert.ok(fs.existsSync(path.resolve(root, 'trhub', trPackage.main)));

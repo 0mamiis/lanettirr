@@ -345,3 +345,91 @@ test('parseSelfProxyUrl validates signed local /p/ URLs and rejects tampered tok
   assert.equal(bridge.parseSelfProxyUrl(signed.replace('/p/', '/p/tampered')), null);
   assert.equal(bridge.parseSelfProxyUrl('http://127.0.0.1:1/p/fake/s.m3u8'), null);
 });
+
+test('collectAudioLangCodes does not classify Turkish Sub streams as Turkish audio and preserves Original label in Mix Hub', () => {
+  const subOnlyTr = {
+    name: 'BigBullApp Premium',
+    title: '2160p · Turkish Sub · H.264 · AAC · 16 Mbps',
+    url: 'https://93.184.216.34/bigbull/master.m3u8',
+    _hubLang: 'tr',
+    _audioLangs: [],
+    _subLangs: ['tr'],
+  };
+  const dubTr = {
+    name: 'DiziFilmIzle',
+    title: '1080p · Turkish · H.264 · AAC · Dual Audio',
+    url: 'https://93.184.216.34/dizi/master.m3u8',
+    _hubLang: 'tr',
+    _audioLangs: [],
+  };
+  assert.deepEqual(bridge.collectAudioLangCodes(subOnlyTr, 'tr'), []);
+  assert.deepEqual(bridge.collectAudioLangCodes(dubTr, 'tr'), ['tr']);
+
+  const merged = bridge.buildMergedStreamEntry(
+    subOnlyTr,
+    [{ langCode: 'tr', primary: dubTr, fallbacks: [] }],
+    'tr',
+    'series:tt16358384:1:5',
+    { langs: ['en', 'tr'], mixSync: false },
+    []
+  );
+  assert.equal(merged._isMergedMux, true);
+  assert.equal(merged._mergedTitle, 'BigBullApp Premium + DiziFilmIzle');
+  assert.ok(merged._audioLangs.includes('tr'));
+});
+
+test('episode tag, duration compatibility, consensus filtering, and originalLang audio inference prevent wrong-episode mixes and redundant donors', () => {
+  // 1. Subtitled TR-hub stream on English show infers original audio language ("en") so Mix Hub merges 2 sources instead of 3
+  const bigBull = {
+    name: '2160p · Turkish Sub · BigBullApp Premium',
+    title: 'BigBullApp Premium',
+    url: 'https://cdn.example.com/bigbull/master.m3u8',
+    _hubLang: 'tr',
+    _origLang: 'en',
+    _subLangs: ['tr'],
+    _audioLangs: [],
+    _durationSec: 2187,
+    _latencyMs: 120,
+  };
+  assert.equal(bridge.hasHubLangDub(bigBull, 'tr'), false);
+  assert.deepEqual(bridge.collectAudioLangCodes(bigBull, 'tr'), ['en']);
+
+  // 2. Explicit wrong episode tags are rejected while matching/multi-episode tags pass
+  assert.equal(bridge.hasWrongEpisodeTag({ name: 'Tulsa.King.S01E01.2160p.mkv', url: 'https://x.test/a.mp4' }, 1, 5), true);
+  assert.equal(bridge.hasWrongEpisodeTag({ name: 'Movy', url: 'https://x.test/tulsa-king-1x01.mp4' }, 1, 5), true);
+  assert.equal(bridge.hasWrongEpisodeTag({ name: '1. Sezon 3. Bölüm', url: 'https://x.test/v.m3u8' }, 1, 5), true);
+  assert.equal(bridge.hasWrongEpisodeTag({ name: 'Tulsa.King.S01E05.1080p', url: 'https://x.test/v.m3u8' }, 1, 5), false);
+  assert.equal(bridge.hasWrongEpisodeTag({ name: 'Tulsa.King.S01E01-E08', url: 'https://x.test/v.m3u8' }, 1, 5), false);
+  assert.equal(bridge.hasWrongEpisodeTag({ name: '1920x1080 H.264', url: 'https://x.test/v.m3u8' }, 1, 5), false);
+
+  // 3. HLS #EXTINF duration parser
+  assert.equal(bridge.sumHlsExtinfDuration('#EXTM3U\n#EXTINF:10.0,\na.ts\n#EXTINF:12.5,\nb.ts\n#EXTINF:15.0,\nc.ts\n'), 38);
+  assert.equal(bridge.sumHlsExtinfDuration('#EXTM3U\n#EXTINF:4.0,\na.ts\n'), null);
+
+  // 4. PAL-aware duration compatibility & Tulsa King S1E5 scenario (expected 37m = 2220s)
+  assert.equal(bridge.durationsCompatible(2187, 2080), true);   // BigBullApp NTSC vs Toki PAL 25fps
+  assert.equal(bridge.durationsCompatible(2187, 2174), true);   // BigBullApp vs ArrowTV
+  assert.equal(bridge.durationsCompatible(2187, 2375), false);  // BigBullApp vs DiziFilmIzle (wrong ep)
+  assert.equal(bridge.durationsCompatible(2187, 2501), false);  // BigBullApp vs Movy (S1E1)
+
+  const cands = [
+    bigBull,
+    { name: '1080p · English · ArrowTV', url: 'https://cdn.example.com/arrow.m3u8', _hubLang: 'en', _durationSec: 2174, _latencyMs: 140 },
+    { name: '720p · English · CastleTV', url: 'https://cdn.example.com/castle.m3u8', _hubLang: 'en', _durationSec: 2174, _latencyMs: 150 },
+    { name: '720p · Turkish Dub · Toki', url: 'https://cdn.example.com/toki.m3u8', _hubLang: 'tr', _durationSec: 2080, _latencyMs: 160 },
+    { name: '1080p · Turkish Dub · DiziFilmIzle', url: 'https://cdn.example.com/dfi.m3u8', _hubLang: 'tr', _durationSec: 2375, _latencyMs: 130 },
+    { name: '2160p · English · Movy', url: 'https://cdn.example.com/movy.mp4', _hubLang: 'en', _durationSec: 2501, _latencyMs: 110 },
+  ];
+  bridge.annotateDurationMismatches(cands, 2220, true);
+  assert.equal(cands[0]._durationMismatch, false); // BigBullApp
+  assert.equal(cands[1]._durationMismatch, false); // ArrowTV
+  assert.equal(cands[2]._durationMismatch, false); // CastleTV
+  assert.equal(cands[3]._durationMismatch, false); // Toki (PAL 25fps)
+  assert.equal(cands[4]._durationMismatch, true);  // DiziFilmIzle (wrong ep)
+  assert.equal(cands[5]._durationMismatch, true);  // Movy (wrong ep)
+
+  // 5. pickAudioDonorsForLang excludes mismatched TR dub (DiziFilmIzle) and selects compatible Toki
+  const trDonors = bridge.pickAudioDonorsForLang([cands[4], cands[3]], 'tr', bigBull.url, null, bigBull);
+  assert.equal(trDonors.length, 1);
+  assert.match(trDonors[0].name, /Toki/);
+});

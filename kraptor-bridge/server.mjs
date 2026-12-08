@@ -724,7 +724,14 @@ const server = http.createServer(async (req, res) => {
 		res.writeHead(200, h); res.end(JSON.stringify({ streams: [] }));
 	}
 });
-const isMain = process.argv[1] && pathMod.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isMain = (() => {
+	if (!process.argv[1]) return false;
+	try {
+		return fs.realpathSync(pathMod.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+	} catch {
+		return pathMod.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+	}
+})();
 if (isMain && process.env.LANETTIRR_NO_AUTOSTART !== "1") {
 	server.listen(PORT, process.env.BRIDGE_HOST || "127.0.0.1", () => log("Kraptor addon on http://127.0.0.1:" + PORT + "/manifest.json"));
 }

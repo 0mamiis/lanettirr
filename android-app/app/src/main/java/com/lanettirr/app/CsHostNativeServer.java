@@ -82,6 +82,7 @@ public final class CsHostNativeServer {
     private final Map<String, Entry> reg = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> failedKeys = new ConcurrentHashMap<>();
     private final AtomicBoolean okHttpConfigured = new AtomicBoolean(false);
+    private static final AtomicBoolean crashGuardInstalled = new AtomicBoolean(false);
     private final Object loadLock = new Object();
     private final Object dynSyncLock = new Object();
     private final Map<String, List<String>> dynRepos = new ConcurrentHashMap<>();
@@ -429,8 +430,46 @@ public final class CsHostNativeServer {
     }
 
     // ---- CloudStream plugin runtime & sync ----
+    private static boolean isPluginBackgroundThrowable(Thread t, Throwable e) {
+        if (t == null || e == null) return false;
+        try {
+            if (t == android.os.Looper.getMainLooper().getThread()) return false;
+        } catch (Throwable ignored) {}
+        for (Throwable cur = e; cur != null; cur = cur.getCause()) {
+            if (cur instanceof VirtualMachineError) return false;
+        }
+        if (e instanceof LinkageError) return true;
+        String tn = t.getName() != null ? t.getName() : "";
+        if (tn.startsWith("OkHttp") || tn.startsWith("cs-") || tn.startsWith("DefaultDispatcher-worker")) {
+            return true;
+        }
+        for (StackTraceElement ste : e.getStackTrace()) {
+            String cn = ste.getClassName();
+            if (cn.startsWith("okhttp3.") || cn.startsWith("com.lagradost.cloudstream3.")
+                || cn.startsWith("kotlinx.coroutines.")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void installBackgroundCrashGuard() {
+        if (!crashGuardInstalled.compareAndSet(false, true)) return;
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            if (isPluginBackgroundThrowable(thread, throwable)) {
+                LogBuffer.add("cs-host", "Isolated plugin background crash on "
+                    + (thread != null ? thread.getName() : "?") + ": " + describe(throwable));
+                return;
+            }
+            if (prev != null) prev.uncaughtException(thread, throwable);
+        });
+    }
+
     private void warmUp() {
+        installBackgroundCrashGuard();
         for (String c : new String[]{
+            "com.lagradost.cloudstream3.CloudStreamApp",
             "com.lagradost.cloudstream3.MainAPIKt",
             "com.lagradost.cloudstream3.utils.AppUtils",
             "com.lagradost.cloudstream3.utils.ExtractorApiKt",
@@ -438,6 +477,17 @@ public final class CsHostNativeServer {
         }) {
             try { Class.forName(c, true, CsHostNativeServer.class.getClassLoader()); }
             catch (Throwable t) { log("warmup " + c + ": " + describe(t)); }
+        }
+        try {
+            Class<?> csApp = Class.forName("com.lagradost.cloudstream3.CloudStreamApp", true, CsHostNativeServer.class.getClassLoader());
+            Object comp = csApp.getField("Companion").get(null);
+            if (comp != null && appContext != null) {
+                Method setCtx = comp.getClass().getDeclaredMethod("access$setContext", comp.getClass(), Context.class);
+                setCtx.setAccessible(true);
+                setCtx.invoke(null, comp, appContext);
+            }
+        } catch (Throwable t) {
+            log("warmup CloudStreamApp context: " + describe(t));
         }
         configureOkHttpPool();
     }

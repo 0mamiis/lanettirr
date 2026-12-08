@@ -448,7 +448,15 @@ export function createServer() {
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(path.resolve(process.argv[1])) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+if (isMain && process.env.LANETTIRR_NO_AUTOSTART !== '1') {
   createServer().listen(PORT, HOST, () => log('unified on http://' + HOST + ':' + PORT + ' upstream ' + UPSTREAM));
 }
 

@@ -160,3 +160,40 @@ test('catalog lookup and pagination handle unknown, negative, offset and out-of-
     globalThis.fetch = originalFetch;
   }
 });
+
+test('muxer HLS demuxer option parser adapts to FFmpeg 7.1 vs 8.x and excludes non-HLS /p/ MP4 URLs', () => {
+  assert.deepEqual(
+    muxer.parseHlsDemuxerArgs('  -allowed_extensions <string> .D......... List of file extensions'),
+    ['-allowed_extensions', 'ALL']
+  );
+  assert.deepEqual(
+    muxer.parseHlsDemuxerArgs([
+      '  -allowed_extensions <string>',
+      '  -allowed_segment_extensions <string>',
+      '  -extension_picky <boolean>',
+    ].join('\n')),
+    ['-allowed_extensions', 'ALL', '-allowed_segment_extensions', 'ALL', '-extension_picky', '0']
+  );
+  assert.deepEqual(muxer.parseHlsDemuxerArgs(''), ['-allowed_extensions', 'ALL']);
+
+  assert.equal(muxer.isLikelyHlsInput('http://127.0.0.1:17410/p/abc123/s.m3u8'), true);
+  assert.equal(muxer.isLikelyHlsInput('http://127.0.0.1:17410/p/abc123/s.mp4'), false);
+  assert.equal(muxer.isLikelyHlsInput('http://127.0.0.1:17410/p/abc123/s.mkv'), false);
+  assert.equal(muxer.isLikelyHlsInput('http://127.0.0.1:17410/play/p_1/0/s.mp4'), false);
+  assert.equal(muxer.isLikelyHlsInput('http://127.0.0.1:17410/play/p_1/0/s.m3u8'), true);
+  assert.equal(muxer.isLikelyHlsInput('https://cdn.example.com/hls/seg0.ts'), false);
+
+  const mp4Args = muxer.buildFfmpegInputArgs('http://127.0.0.1:17410/p/abc123/s.mp4', {});
+  assert.equal(mp4Args.includes('-allowed_extensions'), false);
+  const mp4ProbeArgs = muxer.buildFfprobeHeaderArgs('http://127.0.0.1:17410/p/abc123/s.mp4', {});
+  assert.equal(mp4ProbeArgs.includes('-allowed_extensions'), false);
+  const hlsArgs = muxer.buildFfmpegInputArgs('http://127.0.0.1:17410/p/abc123/s.m3u8', {});
+  assert.equal(hlsArgs.includes('-allowed_extensions'), true);
+});
+
+test('muxer.durationsCompatible allows PAL 25fps speedup while rejecting wrong-episode durations', () => {
+  assert.equal(muxer.durationsCompatible(2187, 2080), true);
+  assert.equal(muxer.durationsCompatible(2187, 2174), true);
+  assert.equal(muxer.durationsCompatible(2187, 2375), false);
+  assert.equal(muxer.durationsCompatible(2187, 2501), false);
+});
