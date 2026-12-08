@@ -18,6 +18,10 @@
       {
         "name": "PlavioHD CS3",
         "url": "https://raw.githubusercontent.com/kotlinsyd/plaviohd/builds/repo.json"
+      },
+      {
+        "name": "Cs-Karma CS3",
+        "url": "https://raw.githubusercontent.com/Kraptor123/Cs-Karma/master/repo.json"
       }
     ]
   },
@@ -93,6 +97,10 @@
       {
         "name": "Extensionahi MX CS3",
         "url": "https://raw.githubusercontent.com/Nahiro18/extensionahi/main/repo.json"
+      },
+      {
+        "name": "Cs-Karma LA CS3",
+        "url": "https://raw.githubusercontent.com/Kraptor123/Cs-Karma/master/repo.json"
       }
     ]
   },
@@ -583,6 +591,10 @@
       {
         "name": "PagerOne ID CS3",
         "url": "https://raw.githubusercontent.com/troublescope/PagerPlugin/main/repo.json"
+      },
+      {
+        "name": "OCE ID CS3",
+        "url": "https://raw.githubusercontent.com/byimam2nd/oce/master/repo.json"
       }
     ]
   },
