@@ -90,3 +90,17 @@ test('configure HTML includes copy fallback, emitted regexes and escapes adversa
   assert.doesNotMatch(payloadHtml, /verPill/i);
   assert.match(payloadHtml, /EXPLICIT_UI_LANG\s*=\s*"de"/);
 });
+
+test('configure HTML startup initializes top-level bindings referenced by applyUiLang before calling it', () => {
+  const scripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(match => match[1]);
+  const mainScript = scripts.join('\n');
+  const initCallIdx = mainScript.indexOf('applyUiLang(uiLangPref, false);');
+  assert.ok(initCallIdx > 0, 'startup applyUiLang call exists');
+  const rerenderDeclIdx = mainScript.indexOf('let rerenderCustomLists = null;');
+  assert.ok(rerenderDeclIdx >= 0 && rerenderDeclIdx < initCallIdx, 'rerenderCustomLists must be declared before initial applyUiLang() call to avoid TDZ ReferenceError');
+  const guardedIds = [...mainScript.matchAll(/typeof\s+([A-Za-z_$][\w$]*)\s*===\s*["']function["']/g)].map(m => m[1]);
+  for (const id of new Set(guardedIds)) {
+    const lateLexical = new RegExp('(?:^|[;\\n])\\s*(?:let|const)\\s+' + id + '\\b');
+    assert.doesNotMatch(mainScript.slice(initCallIdx), lateLexical, id + ' must not be lexically declared after initial applyUiLang() call');
+  }
+});

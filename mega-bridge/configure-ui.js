@@ -1950,6 +1950,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'function saveUiPrefs() {' +
     '  try { localStorage.setItem(UI_PREFS_KEY, JSON.stringify({ installMode, linkMode, hostMode, lanIp: activeLanIp, uiLang: uiLangPref, theme: themePref })); } catch (_e) {}' +
     '}' +
+    'let rerenderCustomLists = null;' +
     'function applyUiLang(pref, rerender) {' +
     '  uiLangPref = (pref && pref !== "auto" && hasI18nLang(pref)) ? pref : "auto";' +
     '  activeUiLang = uiLangPref === "auto" ? detectBrowserUiLang() : uiLangPref;' +
@@ -3473,7 +3474,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'syncHeroSelects();' +
     'renderAll(false);' +
     'loadBlacklistUi();' +
-    'let rerenderCustomLists = null;' +
     '(function initCustomReposAndBackup(){' +
     '  let crType = "nuvio";' +
     '  let lastCustomRepos = [];' +
