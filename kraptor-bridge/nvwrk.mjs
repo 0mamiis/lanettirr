@@ -9,7 +9,15 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
 globalThis.self = globalThis;
 globalThis.require = createRequire(import.meta.url);
 globalThis.postMessage = (m) => parentPort.postMessage(m);
-globalThis.importScripts = (...files) => { for (const rel of files) { const p = path.join(dir, "libs", path.basename(String(rel))); vm.runInThisContext(fs.readFileSync(p, "utf8"), { filename: p }); } };
+const loadedScripts = new Set();
+globalThis.importScripts = (...files) => {
+  for (const rel of files) {
+    const p = path.join(dir, "libs", path.basename(String(rel)));
+    if (loadedScripts.has(p)) continue;
+    vm.runInThisContext(fs.readFileSync(p, "utf8"), { filename: p });
+    loadedScripts.add(p);
+  }
+};
 vm.runInThisContext(fs.readFileSync(path.join(dir, "plugin-worker.js"), "utf8"), { filename: "plugin-worker.js" });
 parentPort.on("message", (data) => {
   try {

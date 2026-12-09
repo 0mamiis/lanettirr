@@ -315,7 +315,11 @@ function isAllowedProxyUrl(rawUrl) {
   if (ipVer === 6) return !isPrivateOrLoopbackIpv6(host);
   return true;
 }
-const dnsCheckCache = new Map();
+let _megaPinnedNet = null;
+async function getMegaPinnedNet() {
+  if (!_megaPinnedNet) _megaPinnedNet = await import('../unified/pinned-net.mjs');
+  return _megaPinnedNet;
+}
 async function resolveAllowedProxyUrl(rawUrl) {
   if (!isAllowedProxyUrl(rawUrl)) return false;
   let u;
@@ -323,15 +327,9 @@ async function resolveAllowedProxyUrl(rawUrl) {
   if (isInternalHubUrl(u)) return true;
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   if (net.isIP(host)) return !isPrivateOrLoopbackIp(host);
-  const now = Date.now();
-  const hit = dnsCheckCache.get(host);
-  if (hit && now - hit.t < 60000) return hit.ok;
   try {
     const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivateOrLoopbackIp(a.address));
-    dnsCheckCache.set(host, { ok, t: now });
-    capMap(dnsCheckCache, 512);
-    return ok;
+    return Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivateOrLoopbackIp(a.address));
   } catch {
     return false;
   }
@@ -343,22 +341,23 @@ async function resolvePublicScraperUrl(rawUrl) {
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
   if (net.isIP(host)) return !isPrivateOrLoopbackIp(host);
-  const now = Date.now();
-  const hit = dnsCheckCache.get(host);
-  if (hit && now - hit.t < 60000) return hit.ok;
   try {
     const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivateOrLoopbackIp(a.address));
-    dnsCheckCache.set(host, { ok, t: now });
-    capMap(dnsCheckCache, 512);
-    return ok;
+    return Array.isArray(addrs) && addrs.length > 0 && addrs.every(a => a && a.address && !isPrivateOrLoopbackIp(a.address));
   } catch {
     return false;
   }
 }
+function isBehindReverseProxy(req) {
+  const h = req && req.headers ? req.headers : {};
+  return Boolean(h['x-forwarded-for'] || h['cf-connecting-ip'] || h['forwarded'] || h['x-real-ip']);
+}
 function isLoopbackRemoteAddr(req) {
   const raw = String(req?.socket?.remoteAddress || '').trim().toLowerCase().replace(/^::ffff:/, '');
   return raw === '127.0.0.1' || raw === '::1' || raw === '0:0:0:0:0:0:0:1';
+}
+function isDirectLoopback(req) {
+  return isLoopbackRemoteAddr(req) && !isBehindReverseProxy(req);
 }
 const TV_LAN_ADMIN_ENABLED = /^(1|true|on|yes)$/i.test(String(process.env.LANETTIRR_TV_LAN_ADMIN || '').trim());
 function isPrivateLanRemoteAddr(req) {
@@ -367,8 +366,35 @@ function isPrivateLanRemoteAddr(req) {
   return isPrivateOrLoopbackIp(raw);
 }
 function isAdminRemoteAllowed(req) {
-  if (isLoopbackRemoteAddr(req)) return true;
-  return TV_LAN_ADMIN_ENABLED && isPrivateLanRemoteAddr(req);
+  if (isDirectLoopback(req)) return true;
+  return TV_LAN_ADMIN_ENABLED && isPrivateLanRemoteAddr(req) && !isBehindReverseProxy(req);
+}
+const ADMIN_AUTH_PASSWORD = String(process.env.LANETTIRR_ADMIN_PASSWORD || process.env.MEGA_ADMIN_PASSWORD || '').trim() || crypto.randomBytes(18).toString('base64url');
+function safeSecretEqual(aStr, bStr) {
+  const a = Buffer.from(String(aStr || ''), 'utf8');
+  const b = Buffer.from(String(bStr || ''), 'utf8');
+  return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function isAdminAuthenticated(req) {
+  if (isDirectLoopback(req)) return true;
+  if (TV_LAN_ADMIN_ENABLED && isPrivateLanRemoteAddr(req) && !isBehindReverseProxy(req)) return true;
+  const hdrPass = String(req?.headers?.['x-lanettirr-admin-password'] || '').trim();
+  if (hdrPass && safeSecretEqual(hdrPass, ADMIN_AUTH_PASSWORD)) return true;
+  const auth = String(req?.headers?.authorization || '').trim();
+  if (/^bearer\s+/i.test(auth)) {
+    return safeSecretEqual(auth.replace(/^bearer\s+/i, '').trim(), ADMIN_AUTH_PASSWORD);
+  }
+  if (/^basic\s+/i.test(auth)) {
+    try {
+      const decoded = Buffer.from(auth.replace(/^basic\s+/i, '').trim(), 'base64').toString('utf8');
+      const idx = decoded.indexOf(':');
+      const pass = idx >= 0 ? decoded.slice(idx + 1) : decoded;
+      return safeSecretEqual(pass, ADMIN_AUTH_PASSWORD);
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 function stripSensitiveHeadersForCrossOrigin(headers, prevUrl, nextUrl) {
   if (!headers) return headers;
@@ -394,28 +420,9 @@ function stripSensitiveHeadersForCrossOrigin(headers, prevUrl, nextUrl) {
   return headers;
 }
 async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
-  let currentUrl = String(rawUrl || '').trim();
-  let curHeaders = init?.headers;
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    if (!(await resolveAllowedProxyUrl(currentUrl))) {
-      throw Object.assign(new Error('Forbidden proxy target'), { status: 403 });
-    }
-    const reqInit = curHeaders !== undefined ? { ...init, headers: curHeaders, redirect: 'manual' } : { ...init, redirect: 'manual' };
-    const r = await fetch(currentUrl, reqInit);
-    if (r.status >= 300 && r.status < 400) {
-      const loc = r.headers.get('location');
-      if (loc) {
-        try { await r.body?.cancel(); } catch {}
-        let nextUrl;
-        try { nextUrl = new URL(loc, currentUrl).href; } catch { throw Object.assign(new Error('Invalid redirect target'), { status: 403 }); }
-        curHeaders = stripSensitiveHeadersForCrossOrigin(curHeaders, currentUrl, nextUrl);
-        currentUrl = nextUrl;
-        continue;
-      }
-    }
-    return { res: r, finalUrl: currentUrl };
-  }
-  throw Object.assign(new Error('Too many redirects'), { status: 502 });
+  const { pinnedFetch } = await getMegaPinnedNet();
+  const r = await pinnedFetch(rawUrl, { ...init, maxRedirects, isAllowedLocal: isInternalHubUrl });
+  return { res: r, finalUrl: r.url || String(rawUrl || '').trim() };
 }
 function safeOrigin(req) {
   const trustFwd = isLoopbackRemoteAddr(req) || Boolean(ENV_FORCED_HOST) || Boolean(String(process.env.LANETTIRR_PUBLIC_HOST || '').trim());
@@ -555,7 +562,17 @@ function withFfprobeSlot(fn) {
   });
 }
 process.on('unhandledRejection', (err) => { console.error('[UnhandledRejection]', err && err.message ? err.message : err); });
-process.on('uncaughtException', (err) => { console.error('[UncaughtException]', err && err.message ? err.message : err); });
+let _uncaughtWindowStart = 0;
+let _uncaughtWindowCount = 0;
+process.on('uncaughtException', (err) => {
+  console.error('[UncaughtException]', err && err.stack ? err.stack : err);
+  const now = Date.now();
+  if (now - _uncaughtWindowStart > 10000) { _uncaughtWindowStart = now; _uncaughtWindowCount = 0; }
+  if (++_uncaughtWindowCount >= 5) {
+    console.error('[UncaughtException] Fatal error threshold reached; exiting.');
+    process.exit(1);
+  }
+});
 if (process.platform !== 'win32') { try { process.on('SIGHUP', () => {}); } catch {} }
 const LANG_CATALOG = require('./lang-repos.json');
 function langsNeedEnRepos(langs) {
@@ -600,6 +617,13 @@ function validateCustomRepoUrl(rawUrl) {
   }
   return { ok: true, url: u.toString() };
 }
+async function validateCustomRepoUrlAsync(rawUrl) {
+  const syncChk = validateCustomRepoUrl(rawUrl);
+  if (!syncChk.ok) return syncChk;
+  const okDns = await resolvePublicScraperUrl(syncChk.url);
+  if (!okDns) return { ok: false, error: "Alan adı yerel/özel IP adresine çözümlenemez" };
+  return syncChk;
+}
 
 function loadCustomRepos() {
   try {
@@ -616,9 +640,16 @@ function saveCustomRepos(items) {
   return clean;
 }
 
+function getCsHostToken() {
+  const envTok = String(process.env.CS_HOST_TOKEN || "").trim();
+  if (envTok) return envTok;
+  try { return fs.readFileSync(path.join(__dirname, "..", "cs-host", ".cs-host-token"), "utf8").trim(); } catch { return ""; }
+}
 function triggerCsHostSync() {
   try {
-    const req = http.request({ host: "127.0.0.1", port: Number(process.env.CS_PORT || 7200), path: "/sync", method: "POST", timeout: 4000 }, (res) => { res.resume(); });
+    const tok = getCsHostToken();
+    const headers = tok ? { "X-CS-Host-Token": tok } : {};
+    const req = http.request({ host: "127.0.0.1", port: Number(process.env.CS_PORT || 7200), path: "/sync", method: "POST", headers, timeout: 4000 }, (res) => { res.resume(); });
     req.on("error", () => {});
     req.end();
   } catch {}
@@ -1642,7 +1673,18 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
     if (remainingMs <= 0) throw new Error('aborted: deadline');
     attemptTimeout = Math.max(500, Math.min(timeoutMs, remainingMs, IS_TERMUX ? 9000 : 15000));
   }
-  if (useScraperPermit && !(await resolvePublicScraperUrl(url))) {
+  let parsedHttpUrl;
+  try { parsedHttpUrl = new URL(url); } catch { throw Object.assign(new Error('Invalid URL'), { status: 400 }); }
+  const isHubTarget = isInternalHubUrl(parsedHttpUrl);
+  let pinnedHost = null;
+  if (!isHubTarget) {
+    const { resolvePublicHost } = await getMegaPinnedNet();
+    pinnedHost = await resolvePublicHost(parsedHttpUrl.hostname);
+    if (!pinnedHost) {
+      throw Object.assign(new Error('Forbidden target URL'), { status: 403 });
+    }
+  }
+  if (useScraperPermit && !isHubTarget && !pinnedHost) {
     throw Object.assign(new Error('Forbidden scraper target'), { status: 403 });
   }
 
@@ -1661,7 +1703,15 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
       fn(val);
     };
     const lib  = /^https:/i.test(url) ? https : http;
-    const req  = lib.request(url, { method, headers, timeout: attemptTimeout }, (res) => {
+    const reqOpts = { method, headers, timeout: attemptTimeout };
+    if (pinnedHost) {
+      reqOpts.lookup = (_h, lo, cb) => {
+        if (typeof lo === 'function') { cb = lo; lo = {}; }
+        if (lo && lo.all) return cb(null, [{ address: pinnedHost.address, family: pinnedHost.family }]);
+        return cb(null, pinnedHost.address, pinnedHost.family);
+      };
+    }
+    const req  = lib.request(url, reqOpts, (res) => {
       if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if (redirects >= maxRedirects) {
@@ -1734,7 +1784,8 @@ async function httpGet(url, headers = {}, timeoutMs = 25000, retries = 1, opts =
       ? await withScraperHttpPermit(signal, doAttempt)
       : await doAttempt();
     if (outcome && outcome._redirect) {
-      return httpGet(outcome._redirect, headers, timeoutMs, retries, { ...opts, _redirects: redirects + 1 });
+      const nextHeaders = stripSensitiveHeadersForCrossOrigin(headers, url, outcome._redirect);
+      return httpGet(outcome._redirect, nextHeaders, timeoutMs, retries, { ...opts, _redirects: redirects + 1 });
     }
     return outcome._value;
   } catch (err) {
@@ -2237,76 +2288,25 @@ function sanitizeProviderCode(code) {
 }
 
 function loadProvider(code, id) {
-  code = sanitizeProviderCode(code);
-  const fakeRequire = (mod) => {
-    const map = {
-      'cheerio-without-node-native': CHEERIO_WRAP,
-      'react-native-cheerio':        CHEERIO_WRAP,
-      'cheerio':                     CHEERIO_WRAP,
-      'crypto-js':                   CRYPTOJS_SHIM,
-      'axios':                       AXIOS_SHIM,
-      'node-fetch':                  FETCH_SHIM,
-      'cross-fetch':                 FETCH_SHIM,
-    };
-    if (map[mod]) return map[mod];
-    const raw = String(mod || '').trim();
-    if (!raw) return {};
-    if (raw.startsWith('.') || raw.startsWith('/') || raw.startsWith('\\') || /^[a-zA-Z]:/.test(raw)) {
-      throw new Error(`Blocked module: ${raw}`);
-    }
-    const norm = raw.startsWith('node:') ? raw.slice(5) : raw;
-    if (BLOCKED_MODULES.has(norm) || BLOCKED_MODULES.has(norm.split('/')[0])) {
-      throw new Error(`Blocked module: ${raw}`);
-    }
-    if (SAFE_BUILTIN_MODULES.has(norm)) {
-      return require(norm);
-    }
+  const src = sanitizeProviderCode(String(code || ''));
+  if (!src.trim() || !/\bgetStreams\b/.test(src)) {
     return {};
+  }
+  return {
+    _sandbox: 'quickjs-wasm',
+    _id: String(id || ''),
+    async getStreams(tmdbId, mediaType, season, episode, ctx = {}) {
+      const { runScraper } = await import('../kraptor-bridge/nuvio-host.mjs');
+      const timeoutMs = Math.max(3000, Math.min(45000, Number(ctx?.timeoutMs || 25000)));
+      const res = await runScraper({
+        code: src,
+        args: { tmdbId, mediaType, season, episode },
+        timeoutMs,
+        signal: ctx?.signal,
+      });
+      return Array.isArray(res?.results) ? res.results : [];
+    },
   };
-
-  const exports = {};
-  const module_ = { exports };
-
-  const sandboxCtx = vm.createContext({
-    require: fakeRequire,
-    module:  module_,
-    exports,
-    console,
-    fetch: sandboxFetch,
-    setTimeout, clearTimeout, setInterval, clearInterval,
-    Buffer,
-    __sandboxProcessData: SANDBOX_PROCESS,
-    URL, URLSearchParams,
-    AbortController, AbortSignal,
-    Headers, Request, Response, FormData, Blob,
-    TextEncoder, TextDecoder,
-    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
-    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
-    global: {},
-  });
-  vm.runInContext(`
-    (function () {
-      var d = __sandboxProcessData;
-      var p = Object.create(null);
-      p.env = d.env;
-      p.version = d.version;
-      p.versions = d.versions;
-      p.argv = d.argv;
-      p.platform = d.platform;
-      p.nextTick = function nextTick(fn) {
-        if (typeof fn !== 'function') return;
-        var args = Array.prototype.slice.call(arguments, 1);
-        Promise.resolve().then(function () { fn.apply(undefined, args); });
-      };
-      p.exit = function exit() {};
-      Object.freeze(p);
-      globalThis.process = p;
-      delete globalThis.__sandboxProcessData;
-    })();
-  `, sandboxCtx, { filename: 'sandbox-bootstrap.js', timeout: 1000 });
-  vm.runInContext(code, sandboxCtx, { filename: `${id}.js`, timeout: 8000 });
-
-  return module_.exports;
 }
 
 // ─── Fetch & deduplicate providers from all repos ─────────────────────────────
@@ -2741,7 +2741,7 @@ async function syncDynamicCs3(langs, disabledRepos = [], opts = {}) {
     try {
       const r = await fetch(CS_HOST_URL + "/dyn-sync" + (opts.async ? "?async=1" : ""), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(getCsHostToken() ? { "X-CS-Host-Token": getCsHostToken() } : {}) },
         body: JSON.stringify({ langs: desired }),
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -2823,7 +2823,8 @@ async function csHostCallJson(pathWithQuery, timeoutMs, extSignal) {
     const store = scrapeCtx.getStore();
     const dlAt = Math.min(Date.now() + timeoutMs, Number.isFinite(store?.deadlineAt) ? store.deadlineAt : Infinity);
     const dl = pathWithQuery.includes("?") ? "&dl=" + Math.floor(dlAt) : "";
-    const r = await fetch(CS_HOST_URL + pathWithQuery + dl, { signal: sig.signal });
+    const csTok = getCsHostToken();
+    const r = await fetch(CS_HOST_URL + pathWithQuery + dl, { signal: sig.signal, headers: csTok ? { "X-CS-Host-Token": csTok } : undefined });
     const j = await r.json();
     if (j && j.error) throw new Error(String(j.error).slice(0, 140));
     return j;
@@ -6623,9 +6624,21 @@ async function buildMasterOld(type, id, base) {
 // Every response carries an exact Content-Length and honours Range, because Nuvio's
 // player runs ffmpeg with reconnect_streamed=1 and treats unknown-length bodies as
 // broken connections (endless reconnects -> audio only, black video, growing duration).
+function sanitizeProxyContentType(rawCt) {
+  const base = String(rawCt || '').split(';')[0].trim().toLowerCase();
+  if (/^(?:video|audio)\/[a-z0-9.+-]+$/.test(base)) return base;
+  if (base === 'application/vnd.apple.mpegurl' || base === 'application/x-mpegurl' || base === 'text/vtt' || base === 'application/dash+xml' || base === 'image/jpeg' || base === 'image/png' || base === 'image/webp' || base === 'application/octet-stream') return base;
+  return 'application/octet-stream';
+}
 function sendBuf(req, res, buf, type) {
   const len = buf.length;
-  const base = { 'Content-Type': type, 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' };
+  const base = {
+    'Content-Type': sanitizeProxyContentType(type),
+    'Access-Control-Allow-Origin': '*',
+    'Accept-Ranges': 'bytes',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+  };
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (m && (m[1] !== '' || m[2] !== '')) {
     let start = m[1] === '' ? Math.max(0, len - +m[2]) : +m[1];
@@ -6736,9 +6749,19 @@ async function handleProxy(req, res, token) {
       if (!up.ok && up.status !== 206 && up.status !== 416) {
         markPlayCandidateFailed(spec, 'proxy_http_' + up.status, false);
       }
-      const outH = { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes' };
+      const outH = {
+        'Access-Control-Allow-Origin': '*',
+        'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      };
       const hasEnc = Boolean(up.headers.get('content-encoding'));
-      for (const hk of ['content-type', 'content-length', 'content-range']) { if (hk === 'content-length' && hasEnc) continue; const hv = up.headers.get(hk); if (hv) outH[hk] = hv; }
+      for (const hk of ['content-type', 'content-length', 'content-range']) {
+        if (hk === 'content-length' && hasEnc) continue;
+        const hv = up.headers.get(hk);
+        if (hv) outH[hk] = hk === 'content-type' ? sanitizeProxyContentType(hv) : hv;
+      }
+      if (!outH['content-type']) outH['content-type'] = 'application/octet-stream';
       res.writeHead(up.status, outH);
       if (req.method === 'HEAD' || !up.body) { res.end(); return; }
       const src = Readable.fromWeb(up.body);
@@ -6762,9 +6785,19 @@ async function handleProxy(req, res, token) {
       const ct = String(up.headers.get('content-type') || '');
       const cl = parseInt(up.headers.get('content-length') || '0', 10);
       if ((cl === 0 || cl > BODY_CACHE_MAX_ITEM_BYTES) && !/mpegurl/i.test(ct) && !isLikelyHlsUrl(upFinalUrl || spec.u)) {
-        const outH = { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes' };
+        const outH = {
+          'Access-Control-Allow-Origin': '*',
+          'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; sandbox",
+        };
         const hasEnc = Boolean(up.headers.get('content-encoding'));
-        for (const hk of ['content-type', 'content-length', 'content-range']) { if (hk === 'content-length' && hasEnc) continue; const hv = up.headers.get(hk); if (hv) outH[hk] = hv; }
+        for (const hk of ['content-type', 'content-length', 'content-range']) {
+          if (hk === 'content-length' && hasEnc) continue;
+          const hv = up.headers.get(hk);
+          if (hv) outH[hk] = hk === 'content-type' ? sanitizeProxyContentType(hv) : hv;
+        }
+        if (!outH['content-type']) outH['content-type'] = 'application/octet-stream';
         res.writeHead(up.status, outH);
         if (req.method === 'HEAD' || !up.body) { res.end(); return; }
         const src = Readable.fromWeb(up.body);
@@ -7532,8 +7565,13 @@ async function handleHttpRequest(req, res) {
   }
 
   const origin = safeOrigin(req);
-  if (isAdminApiPath && isUiManagedLanOnly() && !isAdminRemoteAllowed(req)) {
-    adminJson(res, 403, { ok: false, error: "Admin API is only accessible from this device (127.0.0.1)" });
+  if (isAdminApiPath && !isAdminAuthenticated(req)) {
+    res.writeHead(401, {
+      "Content-Type": "application/json; charset=utf-8",
+      "WWW-Authenticate": 'Basic realm="Lanettirr Admin"',
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify({ ok: false, error: "Admin authentication required" }));
     return;
   }
   if (isAdminApiPath && !isSameOriginAdminRequest(req)) {
@@ -7609,7 +7647,7 @@ async function handleHttpRequest(req, res) {
     try {
       const p = await readJsonBody(req, 16384);
       const type = (p && p.type === "cs3") ? "cs3" : "nuvio";
-      const chk = validateCustomRepoUrl(p && p.url);
+      const chk = await validateCustomRepoUrlAsync(p && p.url);
       if (!chk.ok) { adminJson(res, 400, { ok: false, error: chk.error }); return; }
       const items = loadCustomRepos();
       if (items.length >= 50) { adminJson(res, 400, { ok: false, error: "En fazla 50 özel depo eklenebilir" }); return; }
@@ -7726,7 +7764,7 @@ async function handleHttpRequest(req, res) {
         const existing = loadCustomRepos();
         for (const r of bk.customRepos.slice(0, 50)) {
           if (!r || (r.type !== "nuvio" && r.type !== "cs3")) continue;
-          const chk = validateCustomRepoUrl(r.url);
+          const chk = await validateCustomRepoUrlAsync(r.url);
           if (!chk.ok) continue;
           const already = existing.some(x => x.type === r.type && x.url === chk.url);
           if (!already) {
@@ -7827,10 +7865,16 @@ async function handleHttpRequest(req, res) {
       }
       const nextHost = p.enabled ? '0.0.0.0' : '127.0.0.1';
       const didRebind = currentBindHost !== nextHost;
-      if (didRebind) {
-        await rebindServerHost(nextHost);
-      }
       saveLanAccessPref(p.enabled);
+      if (didRebind) {
+        res.once('finish', () => {
+          setTimeout(() => {
+            rebindServerHost(nextHost).catch((rbErr) => {
+              console.error("[NET-LAN] Deferred rebind failed:", rbErr && rbErr.message ? rbErr.message : rbErr);
+            });
+          }, 50);
+        });
+      }
       adminJson(res, 200, Object.assign({ ok: true }, getNetworkUiState()), { close: didRebind });
     } catch (e) {
       console.error("[NET-LAN]", e && e.message ? e.message : e);
@@ -7963,9 +8007,15 @@ async function handleHttpRequest(req, res) {
   const cfg = parseConfig(cfgRaw);
 
   if (routeUrl === "/" || routeUrl === "/configure") {
-    if (isUiManagedLanOnly() && !isAdminRemoteAllowed(req)) {
-      const msg = "Admin panel is only accessible on this device (http://127.0.0.1:" + PORT + "/configure). TV Box / LAN devices can use the stream links directly.";
-      res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" });
+    if (!isAdminAuthenticated(req)) {
+      const msg = "Admin authentication required.";
+      res.writeHead(401, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Content-Length": Buffer.byteLength(msg),
+        "WWW-Authenticate": 'Basic realm="Lanettirr Admin"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+      });
       res.end(msg);
       return;
     }
@@ -8728,8 +8778,13 @@ function rebindServerHost(nextHost) {
     const prevHost = currentBindHost;
     const oldSrv = activeServer;
     if (oldSrv) {
-      try { oldSrv.close(); } catch {}
       try { if (typeof oldSrv.closeIdleConnections === 'function') oldSrv.closeIdleConnections(); } catch {}
+      await new Promise((resolve) => {
+        let done = false;
+        const fin = () => { if (!done) { done = true; resolve(); } };
+        const t = setTimeout(fin, 400);
+        try { oldSrv.close(() => { clearTimeout(t); fin(); }); } catch { clearTimeout(t); fin(); }
+      });
     }
     let lastErr = null;
     for (let attempt = 0; attempt < 6; attempt++) {

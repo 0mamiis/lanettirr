@@ -3,6 +3,8 @@ import java.io.*;
 import java.lang.reflect.*;
 import java.net.*;
 import java.net.http.*;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
@@ -95,13 +97,43 @@ public class Host {
   }
   static ExecutorService boundedPool(int maxThreads, String name, boolean daemon) {
     int n = Math.max(2, Math.min(32, maxThreads));
-    ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+    ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64), r -> {
       Thread t = new Thread(r, name);
       t.setDaemon(daemon);
       return t;
     });
     ex.allowCoreThreadTimeOut(true);
     return ex;
+  }
+  static final String CS_HOST_TOKEN = initAuthToken();
+  static String initAuthToken() {
+    String envTok = env("CS_HOST_TOKEN", "").trim();
+    if (!envTok.isEmpty()) return envTok;
+    Path tokFile = Paths.get(env("CS_HOST_TOKEN_FILE", ".cs-host-token")).toAbsolutePath().normalize();
+    try {
+      if (Files.exists(tokFile)) {
+        String existing = Files.readString(tokFile, StandardCharsets.UTF_8).trim();
+        if (existing.length() >= 32) return existing;
+      }
+    } catch (Throwable ignored) {}
+    byte[] rnd = new byte[32];
+    new java.security.SecureRandom().nextBytes(rnd);
+    String fresh = hex(rnd);
+    try {
+      Files.writeString(tokFile, fresh + "\n", StandardCharsets.UTF_8);
+      try {
+        tokFile.toFile().setReadable(false, false);
+        tokFile.toFile().setReadable(true, true);
+        tokFile.toFile().setWritable(false, false);
+        tokFile.toFile().setWritable(true, true);
+      } catch (Throwable ignored) {}
+    } catch (Throwable ignored) {}
+    return fresh;
+  }
+  static boolean hasValidToken(HttpExchange ex) {
+    String got = ex.getRequestHeaders().getFirst("X-CS-Host-Token");
+    if (got == null || got.isBlank()) return false;
+    return MessageDigest.isEqual(got.trim().getBytes(StandardCharsets.UTF_8), CS_HOST_TOKEN.getBytes(StandardCharsets.UTF_8));
   }
   static void log(String m) { System.out.println(java.time.LocalTime.now().withNano(0) + " " + m); System.out.flush(); }
 
@@ -309,7 +341,7 @@ public class Host {
   }
 
   static Map<String, Object> syncDynamic(Map<String, List<String>> langRepos) {
-    synchronized (DYN_SYNC_LOCK) {
+    synchronized (Host.class) {
       Map<String, Object> res = new LinkedHashMap<>();
       try {
         warmUp();
@@ -436,8 +468,19 @@ public class Host {
       String want = hash.replace("sha256-", "").trim().toLowerCase(Locale.ROOT);
       String got = hex(MessageDigest.getInstance("SHA-256").digest(data));
       if (!want.isEmpty() && !want.equals(got)) throw new IOException("hash mismatch (expected " + want.substring(0, Math.min(8, want.length())) + " got " + got.substring(0, Math.min(8, got.length())) + ")");
-      Files.write(cs3, data);
-      dex2jar(cs3, jar);
+      Path tmpCs3 = cacheRoot.resolve("." + safeKey + "." + System.nanoTime() + ".cs3.tmp");
+      Path tmpJar = cacheRoot.resolve("." + safeKey + "." + System.nanoTime() + ".jar.tmp");
+      try {
+        Files.write(tmpCs3, data);
+        dex2jar(tmpCs3, tmpJar);
+        try { Files.move(tmpCs3, cs3, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+        catch (Throwable ignored) { Files.move(tmpCs3, cs3, StandardCopyOption.REPLACE_EXISTING); }
+        try { Files.move(tmpJar, jar, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+        catch (Throwable ignored) { Files.move(tmpJar, jar, StandardCopyOption.REPLACE_EXISTING); }
+      } finally {
+        try { Files.deleteIfExists(tmpCs3); } catch (Throwable ignored) {}
+        try { Files.deleteIfExists(tmpJar); } catch (Throwable ignored) {}
+      }
     }
     String pluginClass;
     try (ZipFile z = new ZipFile(cs3.toFile())) {
@@ -535,6 +578,55 @@ public class Host {
     int pb = b.getPort() > 0 ? b.getPort() : ("https".equalsIgnoreCase(sb) ? 443 : 80);
     return pa == pb;
   }
+  static SSLSocketFactory createPinnedSslSocketFactory(final InetAddress pinnedAddr, final int connectTimeoutMs) {
+    final SSLSocketFactory base = (SSLSocketFactory) SSLSocketFactory.getDefault();
+    return new SSLSocketFactory() {
+      @Override public String[] getDefaultCipherSuites() { return base.getDefaultCipherSuites(); }
+      @Override public String[] getSupportedCipherSuites() { return base.getSupportedCipherSuites(); }
+      @Override public Socket createSocket(Socket s, String host, int port, boolean autoClose) throws IOException {
+        return base.createSocket(s, host, port, autoClose);
+      }
+      @Override public Socket createSocket(String host, int port) throws IOException {
+        Socket raw = new Socket();
+        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+        return base.createSocket(raw, host, port, true);
+      }
+      @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
+        Socket raw = new Socket();
+        raw.bind(new InetSocketAddress(localHost, localPort));
+        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+        return base.createSocket(raw, host, port, true);
+      }
+      @Override public Socket createSocket(InetAddress host, int port) throws IOException {
+        Socket raw = new Socket();
+        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+        return base.createSocket(raw, host.getHostName(), port, true);
+      }
+      @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
+        Socket raw = new Socket();
+        raw.bind(new InetSocketAddress(localAddress, localPort));
+        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+        return base.createSocket(raw, address.getHostName(), port, true);
+      }
+    };
+  }
+  static InetAddress resolveSafePublicAddress(URI u) throws IOException {
+    if (u == null) throw new IOException("null URI");
+    String sch = u.getScheme();
+    if (sch == null || !sch.equalsIgnoreCase("https")) throw new IOException("HTTPS required: " + u);
+    String host = u.getHost();
+    if (host == null || host.isBlank()) throw new IOException("missing host");
+    String lh = host.toLowerCase(Locale.ROOT);
+    if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) {
+      throw new IOException("forbidden host: " + host);
+    }
+    InetAddress[] addrs = InetAddress.getAllByName(host);
+    if (addrs == null || addrs.length == 0) throw new IOException("unresolved host: " + host);
+    for (InetAddress ia : addrs) {
+      if (!isSafePublicInetAddress(ia)) throw new IOException("forbidden address for host: " + host);
+    }
+    return addrs[0];
+  }
   static String get(String url) throws Exception { return new String(getBytes(url), StandardCharsets.UTF_8); }
   static byte[] getBytes(String url) throws Exception {
     String cur = url.trim().replace(" ", "%20");
@@ -542,29 +634,35 @@ public class Host {
     headers.put("User-Agent", "bb-host");
     URI prevUri = null;
     for (int hop = 0; hop <= 5; hop++) {
-      if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden URL: " + cur);
       URI curUri = URI.create(cur);
+      InetAddress pinnedAddr = resolveSafePublicAddress(curUri);
       if (prevUri != null && !sameOrigin(prevUri, curUri)) {
         headers.keySet().removeIf(k -> k.equalsIgnoreCase("Authorization") || k.equalsIgnoreCase("Cookie"));
       }
-      HttpRequest.Builder rb = HttpRequest.newBuilder(curUri).timeout(Duration.ofSeconds(60));
-      for (Map.Entry<String, String> he : headers.entrySet()) rb.header(he.getKey(), he.getValue());
-      HttpResponse<InputStream> r = HTTP.send(rb.build(), HttpResponse.BodyHandlers.ofInputStream());
-      try (InputStream is = r.body()) {
-        int sc = r.statusCode();
+      HttpsURLConnection conn = (HttpsURLConnection) curUri.toURL().openConnection();
+      conn.setSSLSocketFactory(createPinnedSslSocketFactory(pinnedAddr, 15000));
+      conn.setInstanceFollowRedirects(false);
+      conn.setConnectTimeout(15000);
+      conn.setReadTimeout(60000);
+      for (Map.Entry<String, String> he : headers.entrySet()) conn.setRequestProperty(he.getKey(), he.getValue());
+      try {
+        int sc = conn.getResponseCode();
         if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
           if (hop == 5) throw new IOException("too many redirects: " + url);
-          String loc = r.headers().firstValue("location").orElse("");
-          if (loc.isBlank()) throw new IOException("empty redirect from " + cur);
-          String next = curUri.resolve(loc.trim().replace(" ", "%20")).toString();
+          String loc = conn.getHeaderField("Location");
+          if (loc == null || loc.isBlank()) throw new IOException("empty redirect from " + cur);
+          URI nextUri = curUri.resolve(loc.trim().replace(" ", "%20"));
+          if (!"https".equalsIgnoreCase(nextUri.getScheme())) throw new IOException("HTTPS downgrade blocked: " + nextUri);
+          String next = nextUri.toString();
           if (!isSafePublicRepoUrl(next)) throw new IOException("forbidden redirect URL: " + next);
           prevUri = curUri;
           cur = next;
           continue;
         }
         if (sc != 200) throw new IOException("HTTP " + sc + " " + cur);
-        OptionalLong cl = r.headers().firstValueAsLong("content-length");
-        if (cl.isPresent() && cl.getAsLong() > MAX_HTTP_BYTES) throw new IOException("response too large");
+        long cl = conn.getContentLengthLong();
+        if (cl > MAX_HTTP_BYTES) throw new IOException("response too large");
+        try (InputStream is = conn.getInputStream()) {
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[16384];
         int n, total = 0;
@@ -575,6 +673,9 @@ public class Host {
           bos.write(buf, 0, n);
         }
         return bos.toByteArray();
+        }
+      } finally {
+        conn.disconnect();
       }
     }
     throw new IOException("too many redirects: " + url);
@@ -602,10 +703,12 @@ public class Host {
     }
     boolean twoOwn = two != null && two.getDeclaringClass() != Class.forName("com.lagradost.cloudstream3.MainAPI");
     final Method a = twoOwn || three == null ? two : null, b = three;
+    if (a == null && b == null) throw new NoSuchMethodException("search method not found on " + prov.getClass().getName());
     return blocking(c -> a != null ? invoke(a, prov, q, c) : invoke(b, prov, q, 1, c));
   }
   static Object load(Object prov, String url) throws Exception {
     Method m = null; for (Method x : prov.getClass().getMethods()) if (x.getName().equals("load") && x.getParameterCount() == 2 && x.getParameterTypes()[0] == String.class) m = x;
+    if (m == null) throw new NoSuchMethodException("load method not found on " + prov.getClass().getName());
     final Method mm = m; return blocking(c -> invoke(mm, prov, url, c));
   }
   @SuppressWarnings({"rawtypes", "unchecked"})
@@ -616,6 +719,7 @@ public class Host {
   static Map<String, Object> links(Entry e, Object prov, String data, long waitMs) throws Exception {
     List<Object> links = Collections.synchronizedList(new ArrayList<>()), subs = Collections.synchronizedList(new ArrayList<>());
     Method m = null; for (Method x : prov.getClass().getMethods()) if (x.getName().equals("loadLinks") && x.getParameterCount() == 5) m = x;
+    if (m == null) throw new NoSuchMethodException("loadLinks method not found on " + prov.getClass().getName());
     final Method mm = m;
     kotlin.jvm.functions.Function1 onSub = s -> { subs.add(s); return kotlin.Unit.INSTANCE; };
     kotlin.jvm.functions.Function1 onLink = l -> { links.add(l); return kotlin.Unit.INSTANCE; };
@@ -715,48 +819,43 @@ public class Host {
     catch (NumberFormatException nfe) { return Long.MAX_VALUE; }
   }
 
+  static boolean isSafePublicInetAddress(InetAddress ia) {
+    if (ia == null || ia.isAnyLocalAddress() || ia.isLoopbackAddress() || ia.isLinkLocalAddress() || ia.isSiteLocalAddress() || ia.isMulticastAddress()) return false;
+    byte[] b = ia.getAddress();
+    if (b.length == 4) {
+      int a = b[0] & 0xFF, b1 = b[1] & 0xFF, c = b[2] & 0xFF;
+      if (a == 0 || a == 10 || a == 127
+          || (a == 100 && b1 >= 64 && b1 <= 127)
+          || (a == 169 && b1 == 254)
+          || (a == 172 && b1 >= 16 && b1 <= 31)
+          || (a == 192 && b1 == 0 && (c == 0 || c == 2))
+          || (a == 192 && b1 == 168)
+          || (a == 198 && (b1 == 18 || b1 == 19))
+          || (a == 198 && b1 == 51 && c == 100)
+          || (a == 203 && b1 == 0 && c == 113)
+          || a >= 224) return false;
+      return true;
+    } else if (b.length == 16) {
+      int b0 = b[0] & 0xFF, b1 = b[1] & 0xFF, b2 = b[2] & 0xFF, b3 = b[3] & 0xFF;
+      int b4 = b[4] & 0xFF, b5 = b[5] & 0xFF, b6 = b[6] & 0xFF, b7 = b[7] & 0xFF;
+      int b8 = b[8] & 0xFF, b9 = b[9] & 0xFF, b10 = b[10] & 0xFF, b11 = b[11] & 0xFF;
+      if ((b0 & 0xFE) == 0xFC) return false;
+      boolean z0_7 = (b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7) == 0;
+      if (z0_7 && (b8 | b9 | b10 | b11) == 0) return false;
+      if (z0_7 && b8 == 0 && b9 == 0 && b10 == 0xFF && b11 == 0xFF) return false;
+      if (z0_7 && b8 == 0xFF && b9 == 0xFF && b10 == 0 && b11 == 0) return false;
+      if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B && ((b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11) == 0 || (b4 == 0x00 && b5 == 0x01))) return false;
+      if (b0 == 0x01 && b1 == 0x00 && (b2 | b3 | b4 | b5 | b6 | b7) == 0) return false;
+      if (b0 == 0x20 && b1 == 0x02) return false;
+      if (b0 == 0x20 && b1 == 0x01 && ((b2 == 0x00 && b3 == 0x00) || (b2 == 0x0D && b3 == 0xB8))) return false;
+      return true;
+    }
+    return false;
+  }
   static boolean isSafePublicRepoUrl(String raw) {
     try {
       URI u = URI.create(raw.trim().replace(" ", "%20"));
-      String sch = u.getScheme();
-      if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) return false;
-      String host = u.getHost();
-      if (host == null || host.isBlank()) return false;
-      String lh = host.toLowerCase(Locale.ROOT);
-      if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) return false;
-      for (InetAddress ia : InetAddress.getAllByName(host)) {
-        if (ia.isAnyLocalAddress() || ia.isLoopbackAddress() || ia.isLinkLocalAddress() || ia.isSiteLocalAddress() || ia.isMulticastAddress()) return false;
-        byte[] b = ia.getAddress();
-        if (b.length == 4) {
-          int a = b[0] & 0xFF, b1 = b[1] & 0xFF, c = b[2] & 0xFF;
-          if (a == 0 || a == 10 || a == 127
-              || (a == 100 && b1 >= 64 && b1 <= 127)
-              || (a == 169 && b1 == 254)
-              || (a == 172 && b1 >= 16 && b1 <= 31)
-              || (a == 192 && b1 == 0 && (c == 0 || c == 2))
-              || (a == 192 && b1 == 168)
-              || (a == 198 && (b1 == 18 || b1 == 19))
-              || (a == 198 && b1 == 51 && c == 100)
-              || (a == 203 && b1 == 0 && c == 113)
-              || a >= 224) return false;
-        } else if (b.length == 16) {
-          int b0 = b[0] & 0xFF, b1 = b[1] & 0xFF, b2 = b[2] & 0xFF, b3 = b[3] & 0xFF;
-          int b4 = b[4] & 0xFF, b5 = b[5] & 0xFF, b6 = b[6] & 0xFF, b7 = b[7] & 0xFF;
-          int b8 = b[8] & 0xFF, b9 = b[9] & 0xFF, b10 = b[10] & 0xFF, b11 = b[11] & 0xFF;
-          if ((b0 & 0xFE) == 0xFC) return false; // IPv6 Unique Local fc00::/7
-          boolean z0_7 = (b0 | b1 | b2 | b3 | b4 | b5 | b6 | b7) == 0;
-          if (z0_7 && (b8 | b9 | b10 | b11) == 0) return false; // ::/96 (IPv4-compatible, ::127.0.0.1, ::1, ::)
-          if (z0_7 && b8 == 0 && b9 == 0 && b10 == 0xFF && b11 == 0xFF) return false; // ::ffff:0:0/96 (IPv4-mapped)
-          if (z0_7 && b8 == 0xFF && b9 == 0xFF && b10 == 0 && b11 == 0) return false; // ::ffff:0:0:0/96 (SIIT)
-          if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B) {
-            if ((b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11) == 0) return false; // 64:ff9b::/96 (NAT64 well-known)
-            if (b4 == 0x00 && b5 == 0x01) return false; // 64:ff9b:1::/48 (NAT64 local-use)
-          }
-          if (b0 == 0x20 && b1 == 0x02) return false; // 2002::/16 (6to4)
-          if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) return false; // 2001:0::/32 (Teredo)
-          if (b0 == 0x01 && b1 == 0x00 && (b2 | b3 | b4 | b5 | b6 | b7) == 0) return false; // 100::/64 (Discard-Only)
-        }
-      }
+      resolveSafePublicAddress(u);
       return true;
     } catch (Throwable t) { return false; }
   }
@@ -793,11 +892,13 @@ public class Host {
         reply(ex, 200, json(out)); return;
       }
       if (path.equals("/sync")) {
-        if (isBrowserCrossOrigin(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
-        POOL.submit(Host::sync); reply(ex, 200, "{\"started\":true}"); return;
+        if (isBrowserCrossOrigin(ex) || !hasValidToken(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
+        try { POOL.submit(Host::sync); reply(ex, 200, "{\"started\":true}"); }
+        catch (RejectedExecutionException ree) { reply(ex, 503, "{\"error\":\"busy\"}"); }
+        return;
       }
       if (path.equals("/dyn-sync") && "POST".equalsIgnoreCase(ex.getRequestMethod())) {
-        if (isBrowserCrossOrigin(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
+        if (isBrowserCrossOrigin(ex) || !hasValidToken(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
         byte[] bodyBytes = ex.getRequestBody().readNBytes(131072);
         JsonNode root = bodyBytes.length > 0 ? MAPPER.readTree(bodyBytes) : MAPPER.createObjectNode();
         Map<String, List<String>> reqLangs = new LinkedHashMap<>();
@@ -812,13 +913,14 @@ public class Host {
           }
         }
         if ("1".equals(q.get("async"))) {
-          POOL.submit(() -> syncDynamic(reqLangs));
-          reply(ex, 200, "{\"ok\":true,\"started\":true}");
+          try { POOL.submit(() -> syncDynamic(reqLangs)); reply(ex, 200, "{\"ok\":true,\"started\":true}"); }
+          catch (RejectedExecutionException ree) { reply(ex, 503, "{\"error\":\"busy\"}"); }
         } else {
           reply(ex, 200, json(syncDynamic(reqLangs)));
         }
         return;
       }
+      if (isBrowserCrossOrigin(ex) || !hasValidToken(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
       Object prov = findProvider(q.getOrDefault("p", "")); if (prov == null) { reply(ex, 404, "{\"error\":\"unknown provider\"}"); return; }
       Entry en = entryOf(prov);
       final long left = deadlineLeft(q);

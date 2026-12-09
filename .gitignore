@@ -22,6 +22,7 @@ mega-bridge/custom-repos.json
 mega-bridge/custom-m3u.json
 mega-bridge/.proxy-hmac-key
 .proxy-hmac-key
+.cs-host-token
 *.log.old
 cs3-plugin/build/
 .codex-attachments/

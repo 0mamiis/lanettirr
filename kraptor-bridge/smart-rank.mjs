@@ -76,7 +76,7 @@ function providerFrom(stream) {
   }
   candidate = candidate
     .replace(/\b(4k|2160p?|2k|1440p?|1080p?|720p?|480p?|360p?)\b/gi, ' ')
-    .replace(/\b(tr|t[uü]rk[cç]e|dublaj|altyaz[iı]l[iı]?|altyaz[iı]|dil belirsiz|yabanci|orijinal|original|dual|çift ses)\b/gi, ' ')
+    .replace(/(^|[^\p{L}\p{N}_])(tr|t[uü]rk[cç]e|dublaj|altyaz[iı]l[iı]?|altyaz[iı]|dil belirsiz|yabanc[iı]|orijinal|original|dual|çift ses)(?=$|[^\p{L}\p{N}_])/giu, '$1 ')
     .replace(/[|()\[\]•]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -125,10 +125,13 @@ export async function measureLatency(url) {
   const started = Date.now();
   try {
     const looksLikePlaylist = /(?:\.m3u8(?:[?#]|$)|\/px\/)/i.test(url);
-    let response = await fetch(url, {
+    let response = await pinnedFetch(url, {
       method: 'GET',
       headers: looksLikePlaylist ? undefined : { Range: 'bytes=0-0' },
       signal: controller.signal,
+      timeoutMs: 3000,
+      maxRedirects: 5,
+      isAllowedLocal: isAllowedLocalLatencyUrl,
     });
     const ms = Date.now() - started;
     let ok = response.ok || response.status === 206;
@@ -136,8 +139,8 @@ export async function measureLatency(url) {
     let turkishAudio = false;
     let contentType = response.headers.get('content-type') || '';
     if (ok && response.status === 206 && /mpegurl/i.test(contentType)) {
-      try { await response.body?.cancel(); } catch {}
-      response = await fetch(url, { method: 'GET', signal: controller.signal });
+      try { await response.cancel(); } catch {}
+      response = await pinnedFetch(url, { method: 'GET', signal: controller.signal, timeoutMs: 3000, maxRedirects: 5, isAllowedLocal: isAllowedLocalLatencyUrl });
       ok = response.ok || response.status === 206;
       contentType = response.headers.get('content-type') || '';
     }
@@ -145,12 +148,12 @@ export async function measureLatency(url) {
       try {
         const text = await readTextLimited(response, 65536);
         const heights = [...text.matchAll(/RESOLUTION=\d+x(\d+)/g)].map((m) => Number(m[1]));
-        if (heights.length) height = Math.max(...heights);
+        if (heights.length) height = heights.reduce((m, v) => (v > m ? v : m), 0);
         turkishAudio = text.split(/\r?\n/).some((line) => /#EXT-X-MEDIA:TYPE=AUDIO/i.test(line)
           && /(LANGUAGE="(tr|tur)[^"]*"|NAME="[^"]*(t[uü]rk|turkish))/i.test(line));
       } catch {}
     } else {
-      try { await response.body?.cancel(); } catch {}
+      try { await response.cancel(); } catch {}
     }
     probeCache.set(url, { at: Date.now(), ms: ok ? ms : null, height, turkishAudio });
     while (probeCache.size > 300) probeCache.delete(probeCache.keys().next().value);
@@ -255,4 +258,12 @@ export async function rankStreams(streams, { probe = true } = {}) {
       title: `${item.provider}${detail ? ' — ' + detail : ''}${speedText}`,
     };
   });
+}
+import { pinnedFetch } from '../unified/pinned-net.mjs';
+
+function isAllowedLocalLatencyUrl(u) {
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  const bridgePort = String(process.env.BRIDGE_PORT || 7000);
+  return (host === '127.0.0.1' || host === 'localhost') && port === bridgePort && /^\/(?:[0-9a-f]{16,}\/)?px(?:\/|$)/.test(String(u.pathname || ''));
 }

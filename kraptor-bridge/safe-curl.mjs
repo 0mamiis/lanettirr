@@ -1,7 +1,11 @@
 // Shared SSRF-safe curl helpers (async + sync) with hop-by-hop redirect validation.
 import { execFile, execFileSync } from "node:child_process";
+import crypto from "node:crypto";
 import dns from "node:dns";
+import fs from "node:fs";
 import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const CURL_BIN = process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl");
 const DEV_NULL = process.platform === "win32" ? "NUL" : "/dev/null";
@@ -242,6 +246,7 @@ export function buildCurlArgs(url, {
 } = {}) {
 	const args = [
 		"-s",
+		"-g",
 		"-m", String(Math.max(1, Math.min(120, Number(maxTime) || 30))),
 		"--proto", "=http,https",
 		"--proto-redir", "=http,https",
@@ -261,7 +266,11 @@ export function buildCurlArgs(url, {
 	if (compressed && !headOnly) args.push("--compressed");
 	if (headOnly) {
 		args.push("-D", "-", "-o", DEV_NULL);
-		if (range) args.push("-r", cleanHeaderValue(range));
+		if (range) {
+			args.push("-r", cleanHeaderValue(range), "--max-filesize", "65536");
+		} else {
+			args.push("-I");
+		}
 	}
 	if (method && String(method).toUpperCase() !== "GET") {
 		args.push("-X", cleanHeaderValue(String(method).toUpperCase()));
@@ -278,7 +287,7 @@ export function buildCurlArgs(url, {
 	}
 	if (Array.isArray(extraArgs) && extraArgs.length) {
 		for (const a of extraArgs) {
-			if (a === "-L" || a === "--location") continue;
+			if (a === "-L" || a === "--location" || a === "--location-trusted") continue;
 			args.push(String(a));
 		}
 	}
@@ -372,6 +381,64 @@ export async function safeCurlBuffer(url, opts = {}) {
 		return { status: r.status, ct: r.ct, body: r.body, finalUrl: cur };
 	}
 	throw new Error("too many redirects");
+}
+
+const PX_KEY_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), ".proxy-hmac-key");
+let cachedPxHmacKey = null;
+export function getPxHmacKey() {
+	if (cachedPxHmacKey) return cachedPxHmacKey;
+	const envKey = String(process.env.KRAPTOR_PROXY_HMAC_KEY || "").trim();
+	if (envKey) {
+		cachedPxHmacKey = Buffer.from(envKey, "utf8");
+		return cachedPxHmacKey;
+	}
+	try {
+		const existing = fs.readFileSync(PX_KEY_FILE, "utf8").trim();
+		if (existing.length >= 32) {
+			cachedPxHmacKey = Buffer.from(existing, "hex");
+			if (cachedPxHmacKey.length >= 16) return cachedPxHmacKey;
+		}
+	} catch {}
+	const fresh = crypto.randomBytes(32);
+	try {
+		fs.writeFileSync(PX_KEY_FILE, fresh.toString("hex") + "\n", { mode: 0o600, flag: "wx" });
+		cachedPxHmacKey = fresh;
+	} catch {
+		try {
+			const reread = fs.readFileSync(PX_KEY_FILE, "utf8").trim();
+			cachedPxHmacKey = reread.length >= 32 ? Buffer.from(reread, "hex") : fresh;
+		} catch {
+			cachedPxHmacKey = fresh;
+		}
+	}
+	return cachedPxHmacKey;
+}
+
+export function signPxPayload(payload) {
+	return crypto.createHmac("sha256", getPxHmacKey()).update(String(payload || "")).digest("base64url").slice(0, 24);
+}
+
+export function verifyPxPayload(payload, sig) {
+	if (!sig || typeof sig !== "string") return false;
+	const expected = signPxPayload(payload);
+	const a = Buffer.from(sig);
+	const b = Buffer.from(expected);
+	return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function buildSignedPxUrl(originBase, u, r = "", o = "", ext = "") {
+	const uStr = String(u || "");
+	const rStr = String(r || "");
+	const oStr = String(o || "");
+	const sig = signPxPayload("px|" + uStr + "|" + rStr + "|" + oStr);
+	return originBase + "/px" + ext + "?u=" + encodeURIComponent(uStr) + "&r=" + encodeURIComponent(rStr) + "&o=" + encodeURIComponent(oStr) + "&sig=" + encodeURIComponent(sig);
+}
+
+export function buildSignedTxUrl(originBase, u, copy = false) {
+	const uStr = String(u || "");
+	const cFlag = copy ? "1" : "0";
+	const sig = signPxPayload("tx|" + cFlag + "|" + uStr);
+	return originBase + "/tx/start?" + (copy ? "c=1&" : "") + "u=" + encodeURIComponent(uStr) + "&sig=" + encodeURIComponent(sig);
 }
 
 export async function safeCurlText(url, opts = {}) {

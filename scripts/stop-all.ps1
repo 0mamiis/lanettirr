@@ -49,16 +49,7 @@ function Test-PidMatchesService {
     $rootNorm = $Root.TrimEnd('\')
     if ($cmdLine -and ($cmdLine.IndexOf($rootNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { return $true }
     if ($exePath -and ($exePath.IndexOf($rootNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { return $true }
-    switch ($svcName) {
-        'cs-host'        { return (($exeName -match '^(cmd|java)\.exe$') -and ($cmdLine -match 'run-host\.cmd|cs-host|Host')) }
-        'egress'         { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'egress\.mjs')) }
-        'kraptor-bridge' { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'server\.mjs|kraptor-bridge')) }
-        'trhub'          { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'hub\.mjs|trhub')) }
-        'mega-bridge'    { return (($exeName -ieq 'node.exe') -and ($cmdLine -match 'index\.js|mega-bridge')) }
-        'cloudflared'    { return (($exeName -ieq 'cloudflared.exe') -and ($cmdLine -match 'tunnel')) }
-        'watchdog'       { return (($exeName -match '^(powershell|pwsh)\.exe$') -and ($cmdLine -match 'watchdog-all\.ps1')) }
-        default          { return $false }
-    }
+    return $false
 }
 $protected = New-Object 'System.Collections.Generic.HashSet[int]'
 $seedPids = @($PID) + @($ExcludePid | Where-Object { $_ -gt 0 })

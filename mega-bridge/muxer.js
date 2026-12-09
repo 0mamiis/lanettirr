@@ -119,7 +119,11 @@ function isAllowedLocalMuxUrl(u) {
   return false;
 }
 
-const muxDnsCache = new Map();
+let _pinnedNetMod = null;
+async function getPinnedNet() {
+  if (!_pinnedNetMod) _pinnedNetMod = await import('../unified/pinned-net.mjs');
+  return _pinnedNetMod;
+}
 async function isSafeMuxTargetAsync(rawUrl) {
   let u;
   try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
@@ -129,40 +133,18 @@ async function isSafeMuxTargetAsync(rawUrl) {
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
   const ver = net.isIP(host);
   if (ver) return !isPrivateOrLoopbackIp(host);
-  const now = Date.now();
-  const hit = muxDnsCache.get(host);
-  if (hit && now - hit.t < 60000) return hit.ok;
   try {
     const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivateOrLoopbackIp(a.address));
-    muxDnsCache.set(host, { ok, t: now });
-    while (muxDnsCache.size > 512) muxDnsCache.delete(muxDnsCache.keys().next().value);
-    return ok;
+    return Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivateOrLoopbackIp(a.address));
   } catch {
     return false;
   }
 }
 
 async function safeMuxFetch(rawUrl, init = {}, maxRedirects = 5) {
-  let cur = String(rawUrl || '').trim();
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    if (!(await isSafeMuxTargetAsync(cur))) {
-      throw Object.assign(new Error('Forbidden mux target'), { status: 403 });
-    }
-    const r = await fetch(cur, { ...init, redirect: 'manual' });
-    if (r.status >= 300 && r.status < 400) {
-      const loc = r.headers.get('location');
-      if (loc) {
-        try { await r.body?.cancel(); } catch {}
-        let nxt;
-        try { nxt = new URL(loc, cur).href; } catch { throw Object.assign(new Error('Invalid redirect target'), { status: 403 }); }
-        cur = nxt;
-        continue;
-      }
-    }
-    return { res: r, finalUrl: cur };
-  }
-  throw Object.assign(new Error('Too many redirects'), { status: 502 });
+  const { pinnedFetch } = await getPinnedNet();
+  const r = await pinnedFetch(rawUrl, { ...init, maxRedirects, isAllowedLocal: isAllowedLocalMuxUrl });
+  return { res: r, finalUrl: r.url || String(rawUrl || '').trim() };
 }
 
 function isSafeLocalMediaPath(rawPath) {
@@ -435,6 +417,15 @@ function assertSafeFfmpegInput(u) {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw new Error('Forbidden media protocol');
     }
+    if (!isAllowedLocalMuxUrl(parsed)) {
+      const host = String(parsed.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+      if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') {
+        throw new Error('Forbidden media host');
+      }
+      if (net.isIP(host) && isPrivateOrLoopbackIp(host)) {
+        throw new Error('Forbidden private media IP');
+      }
+    }
     return s;
   }
   if (isSafeLocalMediaPath(s)) return s;
@@ -534,10 +525,28 @@ function buildFfprobeHeaderArgs(url, rawHeaders) {
   return args;
 }
 
-function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, expectTs = false, maxBytes = 96 * 1024 * 1024 } = {}) {
+async function rewriteProcMediaArgs(cmd, args) {
+  const base = path.basename(String(cmd || '')).toLowerCase();
+  if (!base.includes('ffmpeg') && !base.includes('ffprobe')) return args;
+  const out = [...args];
+  const { toPinnedFfmpegUrl } = await getPinnedNet();
+  for (let i = 0; i < out.length; i++) {
+    const a = String(out[i] || '');
+    if (!/^https?:\/\//i.test(a)) continue;
+    const prev = i > 0 ? String(out[i - 1] || '') : '';
+    if (prev === '-headers' || prev === '-user_agent' || prev === '-referer') continue;
+    const safe = await toPinnedFfmpegUrl(a, isAllowedLocalMuxUrl);
+    if (!safe) throw Object.assign(new Error('Forbidden mux media target'), { status: 403 });
+    out[i] = safe;
+  }
+  return out;
+}
+
+async function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, expectTs = false, maxBytes = 96 * 1024 * 1024 } = {}) {
+  const safeArgs = await rewriteProcMediaArgs(cmd, args);
   return new Promise((resolve, reject) => {
     let p;
-    try { p = spawn(cmd, args, { windowsHide: true, stdio: [inputBuf != null ? 'pipe' : 'ignore', 'pipe', 'pipe'] }); }
+    try { p = spawn(cmd, safeArgs, { windowsHide: true, stdio: [inputBuf != null ? 'pipe' : 'ignore', 'pipe', 'pipe'] }); }
     catch (e) { reject(e); return; }
     const out = [];
     let outBytes = 0;

@@ -8,8 +8,10 @@ import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { isPrivV4, isPrivV6, pinnedFetch, toPinnedFfmpegUrl } from './pinned-net.mjs';
 
-const ALLOWED_SYNC_LOCAL_PORTS = new Set([String(process.env.BRIDGE_PORT || 7000), String(process.env.HUB_PORT || 7100), String(process.env.EGRESS_PORT || 7301), String(process.env.MEGA_PORT || 17410)]);
+const TL_PORT_STR = () => String(process.env.TL_PORT || 18100);
+const ALLOWED_SYNC_LOCAL_PORTS = new Set([String(process.env.BRIDGE_PORT || 7000), String(process.env.HUB_PORT || 7100), String(process.env.EGRESS_PORT || 7301), String(process.env.MEGA_PORT || 17410), TL_PORT_STR()]);
 const ALLOWED_SYNC_LOCAL_PATH = /^\/(?:px(?:\/|$)|(?:tx|p|tl|mx)\/)/;
 
 function parseIpv6Groups(raw) {
@@ -39,42 +41,19 @@ function parseIpv6Groups(raw) {
   return groups;
 }
 function isPrivSyncV4(ip) {
-  const p = String(ip || '').split('.').map(Number);
-  return p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)
-    || p[0] === 0 || p[0] === 10 || p[0] === 127
-    || (p[0] === 100 && p[1] >= 64 && p[1] <= 127)
-    || (p[0] === 169 && p[1] === 254)
-    || (p[0] === 172 && p[1] >= 16 && p[1] <= 31)
-    || (p[0] === 192 && p[1] === 168)
-    || p[0] >= 224;
+  return isPrivV4(ip);
 }
 function isPrivSyncV6(raw) {
-  const g = parseIpv6Groups(raw);
-  if (!g) return true;
-  // ::/96 (unspecified, ::1 loopback, IPv4-compatible ::x.x.x.x)
-  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) return true;
-  // ::ffff:0:0/96 (IPv4-mapped, both dotted and hex like ::ffff:7f00:1)
-  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0xffff) return true;
-  // ::ffff:0:0:0/96 (SIIT)
-  if (g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0xffff && g[5] === 0) return true;
-  // 64:ff9b::/96 (NAT64 well-known) and 64:ff9b:1::/48 (NAT64 local)
-  if (g[0] === 0x0064 && g[1] === 0xff9b && ((g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) || g[2] === 0x0001)) return true;
-  // 2002::/16 (6to4)
-  if (g[0] === 0x2002) return true;
-  // 2001::/32 (Teredo)
-  if (g[0] === 0x2001 && g[1] === 0x0000) return true;
-  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true;
-  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
-  // 100::/64 (discard-only)
-  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
-  // fc00::/7 (ULA), fe80::/10 (link-local), ff00::/8 (multicast)
-  if ((g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xff00) === 0xff00) return true;
-  return false;
+  return isPrivV6(raw);
 }
 function isAllowedLocalSyncUrl(u) {
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
-  return host === '127.0.0.1' && ALLOWED_SYNC_LOCAL_PORTS.has(port) && ALLOWED_SYNC_LOCAL_PATH.test(u.pathname || '');
+  if (host !== '127.0.0.1') return false;
+  const p = String(u.pathname || '');
+  const tlPort = TL_PORT_STR();
+  if (port === tlPort && /^\/webtorrent\//.test(p)) return true;
+  return ALLOWED_SYNC_LOCAL_PORTS.has(port) && ALLOWED_SYNC_LOCAL_PATH.test(p);
 }
 
 export function isSafeSyncSource(raw) {
@@ -121,21 +100,21 @@ async function resolveSafeSyncSource(raw, maxRedirects = 5) {
     if (!(await isSafeSyncSourceAsync(cur))) return null;
     let r;
     try {
-      r = await fetch(cur, { method: 'GET', headers: { Range: 'bytes=0-0' }, redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      r = await pinnedFetch(cur, { method: 'GET', headers: { Range: 'bytes=0-0' }, redirect: 'manual', timeoutMs: 10000, isAllowedLocal: isAllowedLocalSyncUrl });
     } catch {
       return null;
     }
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
-      try { await r.body?.cancel(); } catch {}
-      if (!loc) return cur;
+      try { await r.cancel(); } catch {}
+      if (!loc) return await toPinnedFfmpegUrl(cur, isAllowedLocalSyncUrl);
       let nxt;
       try { nxt = new URL(loc, cur).href; } catch { return null; }
       cur = nxt;
       continue;
     }
-    try { await r.body?.cancel(); } catch {}
-    return cur;
+    try { await r.cancel(); } catch {}
+    return await toPinnedFfmpegUrl(cur, isAllowedLocalSyncUrl);
   }
   return null;
 }
@@ -191,7 +170,11 @@ function runFfmpeg(args, timeoutMs) {
     }, timeoutMs);
     p.stdout.on('data', d => chunks.push(d));
     p.on('error', e => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); reject(e); });
-    p.on('close', () => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve(Buffer.concat(chunks)); });
+    p.on('close', (code) => {
+      clearTimeout(timer); if (killTimer) clearTimeout(killTimer);
+      if (code !== 0) return reject(new Error('ffmpeg exited with code ' + code));
+      resolve(Buffer.concat(chunks));
+    });
   });
 }
 

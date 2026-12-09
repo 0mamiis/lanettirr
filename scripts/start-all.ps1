@@ -19,6 +19,13 @@ New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
 
 # 1. Opsiyonel .env yukle
 $envFile = Join-Path $Root '.env'
+$blockedEnvKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($bk in @(
+    'PATH', 'WINDIR', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'PSMODULEPATH',
+    'NODE_OPTIONS', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS',
+    'LD_PRELOAD', 'LD_LIBRARY_PATH', 'OPENSSL_CONF', 'NODE_EXTRA_CA_CERTS',
+    'NODE_TLS_REJECT_UNAUTHORIZED', 'FFMPEG_PATH', 'FFPROBE_PATH', 'CURL_BIN'
+)) { [void]$blockedEnvKeys.Add($bk) }
 if (Test-Path -LiteralPath $envFile) {
     foreach ($rawLine in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {
         $line = $rawLine.Trim()
@@ -28,6 +35,8 @@ if (Test-Path -LiteralPath $envFile) {
         $idx = $line.IndexOf('=')
         if ($idx -le 0) { continue }
         $key = $line.Substring(0, $idx).Trim()
+        if ($key -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { continue }
+        if ($blockedEnvKeys.Contains($key)) { continue }
         $val = $line.Substring($idx + 1).Trim()
         $isQuoted = $false
         if (($val.Length -ge 2) -and ((($val.StartsWith('"')) -and ($val.EndsWith('"'))) -or (($val.StartsWith("'")) -and ($val.EndsWith("'"))))) {
@@ -41,6 +50,11 @@ if (Test-Path -LiteralPath $envFile) {
             [Environment]::SetEnvironmentVariable($key, $val, 'Process')
         }
     }
+}
+if ([string]::IsNullOrWhiteSpace($env:CS_HOST_TOKEN)) {
+    $tokBytes = New-Object byte[] 32
+    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($tokBytes)
+    $env:CS_HOST_TOKEN = ([System.BitConverter]::ToString($tokBytes) -replace '-', '').ToLowerInvariant()
 }
 
 function Resolve-Port {
@@ -304,7 +318,12 @@ if ($tunnelEnabled) {
 if ((-not $NoLoops) -and ($watchSpecs.Count -gt 0)) {
     $existingWd = $tracked | Where-Object { $_.name -eq 'watchdog' } | Select-Object -First 1
     if ($existingWd -and $existingWd.pid) {
-        try { Stop-Process -Id ([int]$existingWd.pid) -Force -ErrorAction SilentlyContinue } catch {}
+        try {
+            $wdCim = Get-CimInstance Win32_Process -Filter ("ProcessId = " + [int]$existingWd.pid) -ErrorAction SilentlyContinue
+            if ($wdCim -and ($wdCim.Name -match '^(powershell|pwsh)\.exe$') -and ($wdCim.CommandLine -match 'watchdog-all\.ps1')) {
+                Stop-Process -Id ([int]$existingWd.pid) -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
         $tracked.Remove($existingWd) | Out-Null
     }
     $specFile = Join-Path $RuntimeDir 'watchdog-specs.json'
@@ -378,7 +397,9 @@ $stateObj = [ordered]@{
     updatedAt = (Get-Date).ToString('o')
     processes = $procArray
 }
-($stateObj | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $PidFile -Encoding UTF8
+$tmpPidFile = $PidFile + '.' + $PID + '.tmp'
+($stateObj | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $tmpPidFile -Encoding UTF8
+Move-Item -LiteralPath $tmpPidFile -Destination $PidFile -Force
 
 Write-Host ''
 Write-Host '=== Servis Durumu ===' -ForegroundColor Cyan

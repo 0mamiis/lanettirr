@@ -25,10 +25,11 @@ export function matchesEpisode(result, season, episode) {
   for (const match of text.matchAll(/(?:^|\W)S(\d{1,3})\s*E(\d{1,3})(?:\W|$)/gi)) {
     if (Number(match[1]) !== season || Number(match[2]) !== episode) return false;
   }
-  for (const match of text.matchAll(/(?:^|\W)(\d{1,2})[xX](\d{1,3})(?:\W|$)/g)) {
+  for (const match of text.matchAll(/(?:^|\W)(\d{1,4})[xX](\d{1,4})(?:\W|$)/g)) {
     const s = Number(match[1]);
     const e = Number(match[2]);
     if (s >= 240 && e >= 240) continue;
+    if ((s === 16 && e === 9) || (s === 4 && e === 3) || (s === 21 && e === 9)) continue;
     if (s !== season || e !== episode) return false;
   }
   return true;

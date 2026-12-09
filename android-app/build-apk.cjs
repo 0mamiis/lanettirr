@@ -41,13 +41,14 @@ function findSdk() {
 }
 
 function findPython() {
-  for (const bin of ['python3', 'python']) {
+  const bins = process.platform === 'win32' ? ['py', 'python3', 'python'] : ['python3', 'python'];
+  for (const bin of bins) {
     try {
       execFileSync(bin, ['--version'], { stdio: 'ignore', windowsHide: true });
       return bin;
     } catch (_) {}
   }
-  throw new Error('Python 3 not found in PATH (tried python3, python).');
+  throw new Error('Python 3 not found in PATH (tried ' + bins.join(', ') + ').');
 }
 
 function highestSubdir(parent) {
@@ -107,20 +108,20 @@ function loadKeystoreConfig() {
   if (!fs.existsSync(ks)) {
     if (!pass) {
       pass = require('crypto').randomBytes(16).toString('hex');
-      fs.writeFileSync(envFile, 'LANETTIRR_KS_PASS=' + pass + '\nLANETTIRR_KS_ALIAS=' + alias + '\n', 'utf8');
+      fs.writeFileSync(envFile, 'LANETTIRR_KS_PASS=' + pass + '\nLANETTIRR_KS_ALIAS=' + alias + '\n', { encoding: 'utf8', mode: 0o600 });
       console.log('[INFO] Generated local dev keystore credentials in .build-cache/keystore.env (gitignored)');
     }
     run('keytool', [
       '-genkeypair', '-v',
       '-keystore', ks,
-      '-storepass', pass,
-      '-keypass', pass,
+      '-storepass:env', 'LANETTIRR_KS_PASS',
+      '-keypass:env', 'LANETTIRR_KS_PASS',
       '-alias', alias,
       '-keyalg', 'RSA',
       '-keysize', '2048',
       '-validity', '10000',
       '-dname', 'CN=Lanettirr, OU=Mobile, O=Lanettirr, L=TR, C=TR'
-    ], { label: 'keytool' });
+    ], { label: 'keytool', env: { ...process.env, LANETTIRR_KS_PASS: pass } });
   } else if (!pass) {
     throw new Error('Keystore exists at ' + ks + ' but LANETTIRR_KS_PASS is not set (set env var or android-app/.build-cache/keystore.env)');
   }

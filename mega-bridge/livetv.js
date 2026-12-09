@@ -175,12 +175,22 @@ function parseM3u(text) {
       const eq = opt.indexOf("=");
       if (eq > 0) {
         const k = opt.slice(0, eq).trim().toLowerCase();
-        const v = opt.slice(eq + 1).trim();
+        const v = opt.slice(eq + 1).replace(/[\r\n\0]+/g, "").trim().slice(0, 512);
         if (k === "http-user-agent" && v) cur.headers["User-Agent"] = v;
         if (k === "http-referrer" && v) cur.headers["Referer"] = v;
       }
     } else if (!line.startsWith("#") && cur) {
-      if (/^https?:\/\//i.test(line)) { cur.url = line; out.push(cur); }
+      if (/^https?:\/\//i.test(line)) {
+        let safeCh = false;
+        try {
+          const cu = new URL(line);
+          const chHost = String(cu.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+          if (chHost && chHost !== "localhost" && !chHost.endsWith(".localhost") && chHost !== "metadata.google.internal" && chHost !== "metadata") {
+            safeCh = !(net.isIP(chHost) && isPrivateOrLoopbackIp(chHost));
+          }
+        } catch {}
+        if (safeCh) { cur.url = line; out.push(cur); }
+      }
       cur = null;
     }
   }
@@ -332,53 +342,19 @@ function createLiveTvManager(opts = {}) {
   }
 
   async function fetchPlaylistSafe(url, timeoutMs = 9000) {
-    let cur = String(url || "").trim();
-    for (let hop = 0; hop <= 5; hop++) {
-      if (!(await checkPublic(cur))) return "";
-      const r = await fetch(cur, {
+    try {
+      const { pinnedFetch } = await import("../unified/pinned-net.mjs");
+      const r = await pinnedFetch(String(url || "").trim(), {
         headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" },
-        redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
+        timeoutMs,
+        maxRedirects: 5,
+        maxBytes: MAX_PLAYLIST_BYTES,
       });
-      if (r.status >= 300 && r.status < 400) {
-        const loc = r.headers.get("location");
-        try { await r.body?.cancel(); } catch {}
-        if (!loc || hop === 5) return "";
-        try { cur = new URL(loc, cur).href; } catch { return ""; }
-        continue;
-      }
-      if (!r.ok) {
-        try { await r.body?.cancel(); } catch {}
-        return "";
-      }
-      if (r.body && typeof r.body.getReader === "function") {
-        const reader = r.body.getReader();
-        const chunks = [];
-        let total = 0;
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (!value || !value.byteLength) continue;
-            const remaining = MAX_PLAYLIST_BYTES - total;
-            if (value.byteLength >= remaining) {
-              chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining));
-              total += remaining;
-              try { await reader.cancel(); } catch {}
-              break;
-            }
-            chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
-            total += value.byteLength;
-          }
-        } finally {
-          try { reader.releaseLock(); } catch {}
-        }
-        return Buffer.concat(chunks, total).toString("utf8");
-      }
-      const txt = await r.text();
-      return txt.length > MAX_PLAYLIST_BYTES ? txt.slice(0, MAX_PLAYLIST_BYTES) : txt;
+      if (!r.ok) { await r.cancel(); return ""; }
+      return await r.text();
+    } catch {
+      return "";
     }
-    return "";
   }
 
   function hasLangSupport(code) {

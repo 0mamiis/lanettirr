@@ -1,14 +1,18 @@
 // Tek kaynak döndüren Stremio uyumlu toplayıcı. Nuvio tek bir adresi eklenti olarak kurar.
 // Ayarlar Nuvio'daki "Ayarla" düğmesiyle açılan /configure sayfasından kaydedilir.
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pinnedFetch } from './pinned-net.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UPSTREAM = process.env.UNIFIED_UPSTREAM || 'http://127.0.0.1:7000';
 const PORT = Number(process.env.UNIFIED_PORT || 7100);
 const HOST = process.env.UNIFIED_HOST || '127.0.0.1';
+const AUTH_TOKEN = process.env.UNIFIED_AUTH_TOKEN || (HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1' ? '' : crypto.randomBytes(24).toString('hex'));
+const VALID_ID_RE = /^(?:tt\d+)(?::\d+:\d+)?$/;
 const LOG = path.join(HERE, 'unified.log');
 const SETTINGS = path.join(HERE, 'settings.json');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
@@ -28,9 +32,15 @@ const TIERS = {
 const LANG_CLASS = { 'TR Dublaj': 'dub', 'Çift Ses': 'dual', 'TR Altyazı': 'sub', 'Yabancı': 'foreign', 'Dil belirsiz': 'unknown' };
 const RES_CLASS = { '4K': 2160, '2K': 1440, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360 };
 
+let aggLogWrites = 0;
 function log(...a) {
-  const line = new Date().toISOString() + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ');
-  try { fs.appendFileSync(LOG, line + '\n'); } catch {}
+  const line = new Date().toISOString() + ' ' + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ').replace(/[\r\n]+/g, ' ') + '\n';
+  fs.promises.appendFile(LOG, line).then(() => {
+    if (++aggLogWrites % 64 !== 0) return;
+    return fs.promises.stat(LOG).then((st) => {
+      if (st.size > 2 * 1024 * 1024) return fs.promises.rename(LOG, LOG + '.old').catch(() => fs.promises.truncate(LOG, 0).catch(() => {}));
+    }).catch(() => {});
+  }).catch(() => {});
 }
 
 export function normalize(c = {}) {
@@ -110,14 +120,14 @@ function cacheSet(map, key, val, max) {
 const upstreamCache = new Map();
 const upstreamInflight = new Map();
 async function upstreamList(type, id) {
-  try { id = decodeURIComponent(id); } catch {}
+  if (!VALID_ID_RE.test(String(id || ''))) throw Object.assign(new Error('invalid id'), { status: 400 });
   const key = type + '|' + id;
   const hit = upstreamCache.get(key);
   if (hit && Date.now() - hit.t < (hit.ttl ?? UPSTREAM_TTL)) return hit.v;
   if (upstreamInflight.has(key)) return upstreamInflight.get(key);
   const p = (async () => {
     const getOnce = async () => {
-      const r = await fetch(UPSTREAM + '/stream/' + type + '/' + id + '.json?bb=1', { signal: AbortSignal.timeout(120000), headers: { 'User-Agent': UA } });
+      const r = await fetch(UPSTREAM + '/stream/' + encodeURIComponent(type) + '/' + encodeURIComponent(id) + '.json?bb=1', { signal: AbortSignal.timeout(120000), headers: { 'User-Agent': UA } });
       return (await r.json()).streams || [];
     };
     // Bridge ilk yanıtta kısmi liste döner; tam liste arka planda birkaç saniye sonra önbelleğe düşer.
@@ -175,7 +185,28 @@ export async function dubsFor(type, id) {
   return p;
 }
 
+const syncInflight = new Map();
+const syncQueue = [];
+let syncRunning = 0;
+const SYNC_MAX_CONC = 2;
+function withSyncSlot(fn) {
+  return new Promise((resolve, reject) => {
+    const run = () => {
+      syncRunning++;
+      Promise.resolve().then(fn).then(resolve, reject).finally(() => {
+        syncRunning--;
+        const next = syncQueue.shift();
+        if (next) next();
+      });
+    };
+    if (syncRunning < SYNC_MAX_CONC) run();
+    else syncQueue.push(run);
+  });
+}
 export async function measureDelay(type, id, index, src) {
+  const dedupKey = type + '|' + id + '|' + index + '|' + String(src || '');
+  if (syncInflight.has(dedupKey)) return syncInflight.get(dedupKey);
+  const p = withSyncSlot(async () => {
   const dubs = await dubsFor(type, id);
   const dub = dubs[index];
   if (!dub) return { ok: false, error: 'no such dub' };
@@ -192,11 +223,18 @@ export async function measureDelay(type, id, index, src) {
     log('sync error', e.message);
     return { ok: false, error: e.message };
   }
+  });
+  syncInflight.set(dedupKey, p);
+  p.finally(() => { if (syncInflight.get(dedupKey) === p) syncInflight.delete(dedupKey); });
+  return p;
 }
 
 function decodeId(s) {
-  try { return decodeURIComponent(s); }
+  let d;
+  try { d = decodeURIComponent(s); }
   catch (e) { throw Object.assign(new Error('invalid encoding'), { status: 400, cause: e }); }
+  if (!VALID_ID_RE.test(d)) throw Object.assign(new Error('invalid id'), { status: 400 });
+  return d;
 }
 
 const probeCache = new Map();
@@ -205,18 +243,23 @@ async function alive(url) {
   if (hit && Date.now() - hit.t < PROBE_TTL) return hit.ok;
   let ok = false;
   try {
-    const { isSafeSyncSourceAsync } = await import('./audiosync.mjs');
+    const { isSafeSyncSourceAsync, isSafeSyncSource } = await import('./audiosync.mjs');
     let cur = String(url || '').trim();
     for (let hop = 0; hop <= 5; hop++) {
       if (!(await isSafeSyncSourceAsync(cur))) { ok = false; break; }
-      const r = await fetch(cur, { headers: { 'User-Agent': UA, Range: 'bytes=0-2047' }, signal: AbortSignal.timeout(8000), redirect: 'manual' });
+      const r = await pinnedFetch(cur, {
+        headers: { 'User-Agent': UA, Range: 'bytes=0-2047' },
+        timeoutMs: 8000,
+        redirect: 'manual',
+        isAllowedLocal: (u) => u.hostname === '127.0.0.1' && isSafeSyncSource(u.href),
+      });
       if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
-        try { await r.body?.cancel(); } catch {}
+        try { await r.cancel(); } catch {}
         cur = new URL(r.headers.get('location'), cur).href;
         continue;
       }
       ok = r.status === 200 || r.status === 206;
-      try { await r.body?.cancel(); } catch {}
+      try { await r.cancel(); } catch {}
       break;
     }
   } catch {}
@@ -365,6 +408,17 @@ function isLoopbackHost(h) {
   const c = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
   return c === '127.0.0.1' || c === 'localhost' || c === '::1';
 }
+function hasValidAuthToken(req, url) {
+  if (isLoopbackHost(HOST) && !AUTH_TOKEN) return true;
+  const hdr = String(req.headers['x-auth-token'] || '').trim();
+  const auth = String(req.headers.authorization || '').trim();
+  const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  const qTok = url ? String(url.searchParams.get('token') || '').trim() : '';
+  const cand = hdr || bearer || qTok;
+  if (!cand || !AUTH_TOKEN) return false;
+  const a = Buffer.from(cand), b = Buffer.from(AUTH_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 function isSameOriginPost(req) {
   const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
   if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
@@ -372,7 +426,13 @@ function isSameOriginPost(req) {
   let hu; try { hu = new URL('http://' + rawHost); } catch { return false; }
   if (isLoopbackHost(HOST) && !isLoopbackHost(hu.hostname)) return false;
   const rawOrigin = String(req.headers.origin || '').trim();
-  if (!rawOrigin) return true;
+  if (!rawOrigin) {
+    if (!isLoopbackHost(HOST)) return false;
+    const rawRef = String(req.headers.referer || '').trim();
+    if (!rawRef) return sfs === 'same-origin' || sfs === 'none';
+    let ru; try { ru = new URL(rawRef); } catch { return false; }
+    return ru.host.toLowerCase() === rawHost;
+  }
   if (rawOrigin === 'null') return false;
   let ou; try { ou = new URL(rawOrigin); } catch { return false; }
   if (ou.protocol !== 'http:' && ou.protocol !== 'https:') return false;
@@ -396,7 +456,7 @@ export function createServer() {
       const p = url.pathname;
       if (p === '/' || (p === '/configure' && req.method === 'GET')) return html(200, renderConfigure(loadSettings(), url.searchParams.get('saved') === '1'));
       if (p === '/configure' && req.method === 'POST') {
-        if (!isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
+        if (!hasValidAuthToken(req, url) || !isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
         let body;
         try { body = await readBody(req); }
         catch (e) {
@@ -423,7 +483,7 @@ export function createServer() {
       if (m) { try { return send(200, { dubs: await dubsFor(m[1], decodeId(m[2])) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
       m = p.match(/^\/sync\/(movie|series)\/(.+)\.json$/);
       if (m) {
-        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { ok: false, error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
+        if (!hasValidAuthToken(req, url) || String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { ok: false, error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
         const srcParam = url.searchParams.get('src');
         const { isSafeSyncSourceAsync } = await import('./audiosync.mjs');
         if (srcParam && !(await isSafeSyncSourceAsync(srcParam))) return send(403, { ok: false, error: 'forbidden source' }, { 'content-type': 'application/json; charset=utf-8' });

@@ -58,8 +58,14 @@ function main() {
   verifySidecar(depsZipPath, depsShaPath);
 
   // Verify embedded assets/lanettirr-bundle.zip VERSION inside both APKs matches vRoot
+  const pyCmd = (() => {
+    for (const c of (process.platform === "win32" ? ["py", "python3", "python"] : ["python3", "python"])) {
+      try { execFileSync(c, ["--version"], { stdio: "ignore" }); return c; } catch {}
+    }
+    return "python";
+  })();
   for (const ap of [apkPath, apk32Path]) {
-    const bVer = execFileSync("python", ["-c", "import io,sys,zipfile; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(io.BytesIO(a.read('assets/lanettirr-bundle.zip'))); print(b.read('VERSION').decode().strip() + '|' + b.read('mega-bridge/VERSION').decode().strip())", ap], { encoding: "utf8" }).trim();
+    const bVer = execFileSync(pyCmd, ["-c", "import io,sys,zipfile; a=zipfile.ZipFile(sys.argv[1]); b=zipfile.ZipFile(io.BytesIO(a.read('assets/lanettirr-bundle.zip'))); print(b.read('VERSION').decode().strip() + '|' + b.read('mega-bridge/VERSION').decode().strip())", ap], { encoding: "utf8" }).trim();
     if (bVer !== vRoot + "|" + vRoot) {
       throw new Error("Stale bundle inside " + path.basename(ap) + ": expected " + vRoot + ", got " + bVer);
     }
@@ -80,10 +86,10 @@ function main() {
   } catch {}
 
   if (exists) {
-    console.log("[PUB] Release " + tag + " exists; uploading all 4 assets (--clobber)...");
+    console.log("[PUB] Release " + tag + " exists; uploading all " + assets.length + " assets (--clobber)...");
     execFileSync("gh", ["release", "upload", tag, ...assets, "--clobber"], { cwd: REPO_ROOT, stdio: "inherit" });
   } else {
-    console.log("[PUB] Creating release " + tag + " with all 4 assets...");
+    console.log("[PUB] Creating release " + tag + " with all " + assets.length + " assets...");
     execFileSync("gh", [
       "release", "create", tag, ...assets,
       "--title", tag + " - Lanettirr",

@@ -26,6 +26,10 @@ const LIBS_DIR = path.join(ANDROID_ROOT, 'app', 'libs');
 
 const TERMUX_BASE = 'https://packages-cf.termux.dev/apt/termux-main';
 const HUSEN_FFMPEG_URL = 'https://github.com/husen-hn/ffmpeg-android-binary/releases/download/v2.0.0/' + TARGET_ABI + '.zip';
+const PINNED_HUSEN_FFMPEG_SHA256 = {
+  'arm64-v8a': 'a7085d380586aed79f8d12a294ee294025a4ce05ebb2e44caad4928073a64293',
+  'armeabi-v7a': '8e8d858e0277ee12d4217599fbf7e6a309efef9f60c8972e915fa3d9148bd4d7',
+};
 
 const ANDROID_SYSTEM_LIBS = new Set([
   'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libz.so',
@@ -300,13 +304,15 @@ async function fetchTermuxNodeAndCurl() {
     const info = pkgs.get(name);
     const debFile = path.join(CACHE_DIR, path.basename(info.Filename).replace(/[:*?"<>|]/g, '_'));
     await downloadFile(TERMUX_BASE + '/' + info.Filename, debFile);
-    if (info.SHA256) {
-      const expected = info.SHA256.trim().toLowerCase();
-      const actual = sha256File(debFile);
-      if (actual !== expected) {
-        try { fs.unlinkSync(debFile); } catch (_) {}
-        throw new Error('SHA-256 mismatch for ' + path.basename(debFile) + ': expected ' + expected + ', got ' + actual);
-      }
+    if (!info.SHA256 || !/^[a-f0-9]{64}$/i.test(info.SHA256.trim())) {
+      try { fs.unlinkSync(debFile); } catch (_) {}
+      throw new Error('Missing or invalid SHA-256 in Termux package index for ' + path.basename(debFile));
+    }
+    const expected = info.SHA256.trim().toLowerCase();
+    const actual = sha256File(debFile);
+    if (actual !== expected) {
+      try { fs.unlinkSync(debFile); } catch (_) {}
+      throw new Error('SHA-256 mismatch for ' + path.basename(debFile) + ': expected ' + expected + ', got ' + actual);
     }
     const { name: tarName, buf: compBuf } = extractDebDataTar(fs.readFileSync(debFile));
     const tarBuf = decompressDataTar(tarName, compBuf);
@@ -394,6 +400,7 @@ async function fetchHusenFfmpeg() {
   const expectedZipSha = (
     process.env.LANETTIRR_FFMPEG_SHA256 ||
     (IS_ARM32 ? process.env.LANETTIRR_FFMPEG_SHA256_ARM32 : process.env.LANETTIRR_FFMPEG_SHA256_ARM64) ||
+    PINNED_HUSEN_FFMPEG_SHA256[TARGET_ABI] ||
     ''
   ).trim().toLowerCase();
   if (expectedZipSha) {
@@ -406,7 +413,11 @@ async function fetchHusenFfmpeg() {
     }
     console.log('[SHA256] Verified husen-ffmpeg zip:', actualZipSha);
   } else {
-    console.log('[SHA256] husen-ffmpeg zip:', actualZipSha, '(set LANETTIRR_FFMPEG_SHA256 to pin)');
+    if (process.env.LANETTIRR_ALLOW_UNPINNED_FFMPEG !== '1') {
+      try { fs.unlinkSync(zipPath); } catch (_) {}
+      throw new Error('Refusing unpinned husen-ffmpeg zip (actual SHA-256: ' + actualZipSha + '). Set LANETTIRR_FFMPEG_SHA256 or LANETTIRR_FFMPEG_SHA256_' + (IS_ARM32 ? 'ARM32' : 'ARM64') + ' to pin.');
+    }
+    console.log('[SHA256] husen-ffmpeg zip:', actualZipSha, '(unpinned override enabled)');
   }
   const extractDir = path.join(CACHE_DIR, 'husen-ff-out-' + TARGET_ABI);
   fs.rmSync(extractDir, { recursive: true, force: true });

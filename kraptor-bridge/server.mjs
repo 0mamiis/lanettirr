@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { canPlayDirect, fixTargetDuration, createMediaCache } from './playback-compat.mjs';
 import { rankStreams } from './smart-rank.mjs';
 import { nativeRepoResponse } from './native-repo-gateway.mjs';
-import { assertSafeHttpUrlSync, assertPublicUrlAsync } from './safe-curl.mjs';
+import { assertSafeHttpUrlSync, assertPublicUrlAsync, safeCurlBuffer, buildSignedPxUrl, buildSignedTxUrl, verifyPxPayload } from './safe-curl.mjs';
 const TXDIR = process.env.BRIDGE_TXDIR || pathMod.join(pathMod.dirname(fileURLToPath(import.meta.url)), "tx");
 fs.mkdirSync(TXDIR, { recursive: true });
 function resolveFfmpeg() {
@@ -37,6 +37,7 @@ function resolveFfmpeg() {
 }
 const FFMPEG = resolveFfmpeg();
 process.on("uncaughtException", (e) => console.log("uncaught", e && e.message));
+process.on("unhandledRejection", (e) => console.log("unhandledRejection", e && e.message || e));
 if (process.platform !== "win32") { try { process.on("SIGHUP", () => {}); } catch {} }
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === "1" || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes("com.termux")));
@@ -347,40 +348,24 @@ function isSafeProxyTarget(raw) {
 async function isSafeProxyTargetAsync(raw) {
 	try { await assertPublicUrlAsync(raw); return true; } catch { return false; }
 }
-function curlBufOnce(url, referer, origin) {
-	const cleanRef = String(referer || "").replace(/[\r\n\0]+/g, "").trim();
-	const cleanOrg = String(origin || "").replace(/[\r\n\0]+/g, "").trim();
-	const args = ["-s", "-m", "40", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-A", PROXY_UA, "-w", "\n__STATUS__%{http_code}__CT__%{content_type}__RED__%{redirect_url}"];
-	if (cleanRef) args.push("-e", cleanRef);
-	if (cleanOrg) args.push("-H", "Origin: " + cleanOrg);
-	args.push("--", url);
-	return new Promise((resolve, reject) => {
-		execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: CURL_MAX_BYTES, encoding: "buffer", windowsHide: true }, (e, out) => {
-			if (e) return reject(new Error("curl transport failed: " + (e.code || e.message)));
-			if (!out || !out.length) return reject(new Error("curl returned an empty response"));
-			const idx = out.lastIndexOf("\n__STATUS__");
-			const m = out.subarray(idx).toString("utf8").match(/__STATUS__(\d+)__CT__(.*?)__RED__(.*)/);
-			if (idx < 0 || !m || Number(m[1]) < 100) return reject(new Error("curl response ended without a valid HTTP status"));
-			resolve({ status: Number(m[1]), ct: m[2].trim(), redirectUrl: m[3].trim(), body: out.subarray(0, idx) });
-		});
-	});
-}
 async function curlBuf(url, referer, origin, maxRedirects = 5) {
-	let cur = String(url || "").trim();
-	for (let hop = 0; hop <= maxRedirects; hop++) {
-		if (!(await isSafeProxyTargetAsync(cur))) throw Object.assign(new Error("forbidden target"), { status: 403 });
-		const r = await curlBufOnce(cur, referer, origin);
-		if (r.status >= 300 && r.status < 400 && r.redirectUrl) {
-			let nextUrl;
-			try { nextUrl = new URL(r.redirectUrl, cur).href; } catch { throw Object.assign(new Error("forbidden redirect"), { status: 403 }); }
-			cur = nextUrl;
-			continue;
-		}
-		return { status: r.status, ct: r.ct, body: r.body };
-	}
-	throw new Error("too many redirects");
+	const r = await safeCurlBuffer(url, {
+		referer,
+		origin,
+		userAgent: PROXY_UA,
+		maxTime: 40,
+		maxBytes: CURL_MAX_BYTES,
+		maxRedirects,
+	});
+	return { status: r.status, ct: r.ct, body: r.body };
 }
-const pxUrl = (u, r, o, ext = "") => ORIGIN + "/px" + ext + "?u=" + encodeURIComponent(u) + "&r=" + encodeURIComponent(r || "") + "&o=" + encodeURIComponent(o || "");
+const pxUrl = (u, r, o, ext = "") => buildSignedPxUrl(ORIGIN, u, r, o, ext);
+function sanitizeProxyContentType(rawCt) {
+	const base = String(rawCt || "").split(";")[0].trim().toLowerCase();
+	if (/^(?:video|audio)\/[a-z0-9.+-]+$/.test(base)) return base;
+	if (base === "application/vnd.apple.mpegurl" || base === "application/x-mpegurl" || base === "text/vtt" || base === "application/dash+xml" || base === "image/jpeg" || base === "image/png" || base === "image/webp" || base === "application/octet-stream") return base;
+	return "application/octet-stream";
+}
 // FFmpeg/mpv re-reads playlists with Range requests. Without 206 + Content-Length it hits a false EOF,
 // which shows up as a black player with a 1 second duration.
 function sendBody(req, res, body, contentType, status, baseHeaders) {
@@ -511,7 +496,7 @@ async function baseStreams(type, id, metaPromise) {
 	const streams = out.filter((s) => s.url).map((s) => ({
 		name: "Kraptor · FHD",
 		title: found.name + "\n" + s.label + " (RapidVid)",
-		url: ORIGIN + "/tx/start?c=1&u=" + encodeURIComponent(ORIGIN + "/px?u=" + encodeURIComponent(s.url) + (s.referer ? "&r=" + encodeURIComponent(s.referer) + "&o=" + encodeURIComponent(s.referer.replace(/\/+$/, "")) : "")),
+		url: buildSignedTxUrl(ORIGIN, pxUrl(s.url, s.referer || "", s.referer ? s.referer.replace(/\/+$/, "") : ""), true),
 		subtitles: (s.subs || []).map((x, i) => ({ id: "fhd" + i, url: x.url, lang: x.lang })),
 	}));
 	log("streams:", streams.length);
@@ -567,8 +552,12 @@ const server = http.createServer(async (req, res) => {
 		if (await nativeRepoResponse(path, req, res)) return;
 		if (path === "/tx/start") {
 			if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") { res.writeHead(403, { "content-type": "application/json; charset=utf-8" }); return res.end(JSON.stringify({ error: "cross-site request blocked" })); }
-			const u = new URL(req.url, "http://x").searchParams.get("u");
+			const txQ = new URL(req.url, "http://x").searchParams;
+			const u = txQ.get("u");
+			const copyFlag = txQ.get("c") === "1" ? "1" : "0";
+			const txSig = txQ.get("sig") || "";
 			if (!u) { res.writeHead(400, h); return res.end("{}"); }
+			if (!verifyPxPayload("tx|" + copyFlag + "|" + u, txSig)) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "invalid signature" })); }
 			{ let host = "?"; try { host = new URL(u).hostname; } catch {}
 				log("txstart", new URL(req.url, "http://x").searchParams.get("c") === "1" ? "copy" : "transcode", host, req.headers.range || ""); }
 			if (new URL(req.url, "http://x").searchParams.get("c") === "1") {
@@ -588,7 +577,7 @@ const server = http.createServer(async (req, res) => {
 				log('direct compatible VOD; transcoding bypassed');
 				res.writeHead(302, {location:parsedInput.href, 'access-control-allow-origin':'*', 'cache-control':'no-store'}); return res.end();
 			}
-			const txInput = localProxy ? parsedInput.href : ("http://127.0.0.1:" + PORT + "/px?u=" + encodeURIComponent(parsedInput.href));
+			const txInput = localProxy ? parsedInput.href : buildSignedPxUrl("http://127.0.0.1:" + PORT, parsedInput.href);
 			const job = await txStart(txInput, false);
 			job.lastAccess = Date.now();
 			for (let i = 0; i < 80; i++) {
@@ -618,8 +607,10 @@ const server = http.createServer(async (req, res) => {
 
 		if (path === "/px/s.ts" && !process.env.NO_CLIENT_PX) {   // video parcasi: izleyen cihazin kendi internetinden cekilsin
 			if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") { res.writeHead(403, { "content-type": "application/json; charset=utf-8" }); return res.end(JSON.stringify({ error: "cross-site request blocked" })); }
-			const pxTarget = new URL(req.url, "http://x").searchParams.get("u");
+			const sQ = new URL(req.url, "http://x").searchParams;
+			const pxTarget = sQ.get("u");
 			if (!pxTarget || !/^https?:\/\//.test(pxTarget)) { res.writeHead(400, h); return res.end("{}"); }
+			if (!verifyPxPayload("px|" + pxTarget + "|" + (sQ.get("r") || "") + "|" + (sQ.get("o") || ""), sQ.get("sig") || "")) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "invalid signature" })); }
 			if (!(await isSafeProxyTargetAsync(pxTarget))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
 			const ip = String(req.socket.remoteAddress || "").trim().replace(/^::ffff:/, "").replace(/^::1$/, "127.0.0.1");
 			if (net.isIP(ip) && CLIENT_PX[ip] && await clientUp(ip)) { const qs = req.url.slice(req.url.indexOf("?") + 1); const nx = NEXT_SEG.get(qs); const hostPort = net.isIP(ip) === 6 ? "[" + ip + "]:" + EGRESS_PORT : ip + ":" + EGRESS_PORT; res.writeHead(302, { location: "http://" + hostPort + "/px/s.ts?" + qs + (nx && nx.length ? "&nx=" + encodeURIComponent(JSON.stringify(nx)) : ""), "access-control-allow-origin": "*", "cache-control": "no-store" }); return res.end(); }
@@ -630,6 +621,7 @@ const server = http.createServer(async (req, res) => {
 			const q = new URL(req.url, "http://x").searchParams;
 			const target = q.get("u");
 			if (!target || !/^https?:\/\//.test(target)) { res.writeHead(400, h); return res.end("{}"); }
+			if (!verifyPxPayload("px|" + target + "|" + (q.get("r") || "") + "|" + (q.get("o") || ""), q.get("sig") || "")) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "invalid signature" })); }
 			if (!(await isSafeProxyTargetAsync(target))) { res.writeHead(403, h); return res.end(JSON.stringify({ error: "forbidden target" })); }
 			const load = async () => {
 				try { return await curlBuf(target, q.get('r') || '', q.get('o') || ''); }
@@ -641,10 +633,17 @@ const server = http.createServer(async (req, res) => {
 			};
 			const isMedia = /\/px\/(s\.ts|i\.mp4|k\.key)$/.test(path);
 			const r = isMedia ? await mediaCache(JSON.stringify([target,q.get('r'),q.get('o')]),load) : await load();
-			const isPl = r.body.subarray(0, 7).toString("utf8") === "#EXTM3U";
-			const ph = { "access-control-allow-origin": "*", "access-control-allow-headers": "*", "cache-control": "no-store" };
+			const headProbe = r.body.subarray(0, 64).toString("utf8").replace(/^\uFEFF/, "").trimStart();
+			const isPl = headProbe.startsWith("#EXTM3U");
+			const ph = {
+				"access-control-allow-origin": "*",
+				"access-control-allow-headers": "*",
+				"cache-control": "no-store",
+				"x-content-type-options": "nosniff",
+				"content-security-policy": "default-src 'none'; sandbox",
+			};
 			if (isPl) {
-				let pl = fixTargetDuration(muxFix(rewritePlaylist(r.body.toString("utf8"), target, q.get("r") || "", q.get("o") || "")));
+				let pl = fixTargetDuration(muxFix(rewritePlaylist(r.body.toString("utf8").replace(/^\uFEFF/, "").trimStart(), target, q.get("r") || "", q.get("o") || "")));
 				if (/#EXT-X-STREAM-INF/.test(pl)) { // drop absurdly heavy (remux-size) variants so playback does not stall
 					const ls = pl.split(/\r?\n/), keep = []; let cnt = 0;
 					for (let i = 0; i < ls.length; i++) if (ls[i].startsWith("#EXT-X-STREAM-INF")) cnt++;
@@ -675,7 +674,7 @@ const server = http.createServer(async (req, res) => {
 				try { rememberSegs(pl); } catch {}
 				return sendBody(req, res, Buffer.from(pl, "utf8"), "application/vnd.apple.mpegurl", r.status || 200, ph);
 			}
-			return sendBody(req, res, r.body, r.ct || "application/octet-stream", r.status || 200, ph);
+			return sendBody(req, res, r.body, sanitizeProxyContentType(r.ct), r.status || 200, ph);
 		}
 		const tvm = path.match(/^\/(meta|stream)\/(?:movie|tv|channel)\/(tv:.+)\.json$/);
 		if (tvm) {
@@ -705,6 +704,7 @@ const server = http.createServer(async (req, res) => {
 			}
 			await Promise.race([e.done, new Promise((r) => setTimeout(r, 50000))]);
 			const list = e.out.map((s) => ({ name: s.name, title: s.title, url: s.url, subtitles: s.subtitles })).sort((a, b) => a.name.localeCompare(b.name, "tr"));
+			if (!list.length) bbRaw.delete(bbKey);
 			res.writeHead(200, h); return res.end(JSON.stringify({ streams: list }));
 		}
 		if (path === "/manifest.json") { res.writeHead(200, h); return res.end(JSON.stringify(MANIFEST)); }

@@ -170,10 +170,16 @@ public final class TvCursorOverlay extends View {
                 postDelayed(clearClickingRunnable, 140L);
                 return true;
             }
-            return action == KeyEvent.ACTION_UP;
+            return action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP;
         }
 
         return false;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(clearClickingRunnable);
+        super.onDetachedFromWindow();
     }
 
     private void dispatchTap(float x, float y) {

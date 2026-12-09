@@ -169,13 +169,21 @@ if [ -d "$ROOT/.git" ] && command -v git >/dev/null 2>&1; then
 else
   say "[2/5] Son surum indiriliyor..."
   write_status true "download" 35 "Downloading latest package..." false ""
-  TAR_URL="https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
+  if [ -n "${LANETTIRR_RELEASE_TAG:-}" ]; then
+    TAR_URL="https://github.com/${REPO}/archive/refs/tags/${LANETTIRR_RELEASE_TAG}.tar.gz"
+  else
+    TAR_URL="https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
+  fi
   TAR_PATH="$TMP_WORK/repo.tar.gz"
   EXT_DIR="$TMP_WORK/extract"
   mkdir -p "$EXT_DIR"
   curl -fsSL --retry 3 --retry-delay 2 -o "$TAR_PATH" "$TAR_URL"
   say "[3/5] Dosyalar cikariliyor ve uygulaniyor..."
   write_status true "extract" 55 "Extracting and applying files..." false ""
+  if tar -tzf "$TAR_PATH" | grep -Eq '(^/|^\.\./|/\.\./|/\.\.$)'; then
+    echo "[HATA] Guvensiz tar girisi engellendi (Tar-Slip)" >&2
+    exit 1
+  fi
   tar -xzf "$TAR_PATH" -C "$EXT_DIR"
   SRC_ROOT="$(find "$EXT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
   if [ -z "$SRC_ROOT" ]; then exit 1; fi
@@ -275,13 +283,21 @@ if [ "$SKIP_NPM" -eq 0 ] && command -v npm >/dev/null 2>&1; then
   if [ -f "$ROOT/trhub/package.json" ]; then
     if [ ! -d "$ROOT/trhub/node_modules" ] || [ "$TR_PKG_B" != "$(hash_file "$ROOT/trhub/package.json")" ] || [ "$TR_LCK_B" != "$(hash_file "$ROOT/trhub/package-lock.json")" ]; then
       say "[4/5] trhub paketleri guncelleniyor..."
-      (cd "$ROOT/trhub" && npm install --no-audit --no-fund >/dev/null 2>&1)
+      if [ -f "$ROOT/trhub/package-lock.json" ]; then
+        (cd "$ROOT/trhub" && npm ci --no-audit --no-fund >/dev/null 2>&1)
+      else
+        (cd "$ROOT/trhub" && npm install --no-audit --no-fund >/dev/null 2>&1)
+      fi
     fi
   fi
   if [ -f "$MB_DIR/package.json" ]; then
     if [ ! -d "$MB_DIR/node_modules" ] || [ "$MB_PKG_B" != "$(hash_file "$MB_DIR/package.json")" ] || [ "$MB_LCK_B" != "$(hash_file "$MB_DIR/package-lock.json")" ]; then
       say "[4/5] mega-bridge paketleri guncelleniyor..."
-      (cd "$MB_DIR" && npm install --no-audit --no-fund >/dev/null 2>&1)
+      if [ -f "$MB_DIR/package-lock.json" ]; then
+        (cd "$MB_DIR" && npm ci --no-audit --no-fund >/dev/null 2>&1)
+      else
+        (cd "$MB_DIR" && npm install --no-audit --no-fund >/dev/null 2>&1)
+      fi
     fi
   fi
 fi
@@ -324,7 +340,7 @@ if [ "$NO_RESTART" -eq 0 ]; then
       return 1
     fi
   else
-    pkill -f "mega-bridge/index.js" >/dev/null 2>&1 || pkill -f "$MB_DIR/index.js" >/dev/null 2>&1 || true
+    pkill -f "$MB_DIR/index.js" >/dev/null 2>&1 || true
     sleep 1
     if command -v setsid >/dev/null 2>&1; then
       setsid nohup node "$MB_DIR/index.js" >"$RUNTIME_DIR/mega-bridge.out.log" 2>"$RUNTIME_DIR/mega-bridge.err.log" </dev/null &

@@ -1,35 +1,7 @@
 @echo off
-setlocal EnableDelayedExpansion
-set "LANETTIRR_PORT="
-set "FALLBACK_PORT="
+setlocal
+set "LANETTIRR_PORT=17410"
 if exist "%~dp0.env" (
-  for /f "usebackq eol=# tokens=1,* delims==" %%A in ("%~dp0.env") do (
-    set "K=%%~A"
-    set "V=%%~B"
-    set "K=!K: =!"
-    set "K=!K:	=!"
-    if defined V (
-      set "V=!V:"=!"
-      set "V=!V:'=!"
-      set "V=!V: =!"
-      set "V=!V:	=!"
-      if "!V:~0,1!"=="#" (
-        set "V="
-      ) else (
-        for /f "tokens=1 delims=#" %%C in ("!V!") do set "V=%%C"
-      )
-    )
-    if /i "!K!"=="MEGA_PORT" if not "!V!"=="" set "LANETTIRR_PORT=!V!"
-    if /i "!K!"=="PORT" if not "!V!"=="" set "FALLBACK_PORT=!V!"
-  )
+  for /f "usebackq delims=" %%P in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$p=17410;$fb=0;foreach($r in (Get-Content -LiteralPath '%~dp0.env' -Encoding UTF8)){$l=$r.Trim();if(-not $l -or $l.StartsWith('#')){continue};$i=$l.IndexOf('=');if($i -le 0){continue};$k=$l.Substring(0,$i).Trim();$v=$l.Substring($i+1).Trim();if(($v.Length -ge 2) -and (($v.StartsWith([char]34) -and $v.EndsWith([char]34)) -or ($v.StartsWith([char]39) -and $v.EndsWith([char]39)))){$v=$v.Substring(1,$v.Length-2)}else{$v=($v -replace '\s+#.*$','').Trim()};if($v -match '^\d{1,5}$'){$n=[int]$v;if($n -ge 1 -and $n -le 65535){if($k -ieq 'MEGA_PORT'){$p=$n}elseif($k -ieq 'PORT'){$fb=$n}}}};if($p -eq 17410 -and $fb -gt 0){$p=$fb};Write-Output $p"`) do set "LANETTIRR_PORT=%%P"
 )
-if "!LANETTIRR_PORT!"=="" set "LANETTIRR_PORT=!FALLBACK_PORT!"
-if "!LANETTIRR_PORT!"=="" set "LANETTIRR_PORT=17410"
-for /f "delims=0123456789" %%X in ("!LANETTIRR_PORT!") do set "LANETTIRR_PORT=17410"
-for /f "tokens=* delims=0" %%Z in ("!LANETTIRR_PORT!") do set "LANETTIRR_PORT=%%Z"
-if "!LANETTIRR_PORT!"=="" set "LANETTIRR_PORT=17410"
-if not "!LANETTIRR_PORT:~5,1!"=="" set "LANETTIRR_PORT=17410"
-set /a "PORT_NUM=!LANETTIRR_PORT!" 2>nul
-if !PORT_NUM! LSS 1 set "LANETTIRR_PORT=17410"
-if !PORT_NUM! GTR 65535 set "LANETTIRR_PORT=17410"
-start "" "http://127.0.0.1:!LANETTIRR_PORT!/configure"
+start "" "http://127.0.0.1:%LANETTIRR_PORT%/configure"

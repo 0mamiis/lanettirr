@@ -199,6 +199,7 @@ public class LanettirrProvider extends TmdbProvider {
             }
             return Boolean.valueOf(emitted > 0);
         } catch (Throwable t) {
+            System.err.println("[LanettirrProvider] loadLinks error: " + t);
             return Boolean.FALSE;
         }
     }
@@ -299,6 +300,7 @@ public class LanettirrProvider extends TmdbProvider {
                     return new String(bos.toByteArray(), StandardCharsets.UTF_8);
                 }
             } catch (Throwable t) {
+                System.err.println("[LanettirrProvider] httpGet error: " + t);
                 return null;
             } finally {
                 if (conn != null) {

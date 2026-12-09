@@ -1,6 +1,7 @@
 import {wrapNativeProvider} from './native-special-guard.mjs';
 import {promises as dns} from 'node:dns';
 import net from 'node:net';
+import {pinnedFetch} from '../unified/pinned-net.mjs';
 export const NATIVE_REPOS={
  anthology:'https://raw.githubusercontent.com/falsisdev/anthology/main/manifest.json',
  tapframe:'https://raw.githubusercontent.com/phisher98/nuvio-providers/main/manifest.json',
@@ -34,7 +35,7 @@ function isPrivateIp(ip){
  const clean=String(ip||'').replace(/^\[|\]$/g,'').toLowerCase().split('%')[0];
  if(net.isIPv4(clean)){
   const [a,b,c]=clean.split('.').map(Number);
-  return a===10||a===127||a===0||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===192&&b===0&&(c===0||c===2))||(a===198&&(b===18||b===19))||(a===100&&b>=64&&b<=127)||a>=224;
+  return a===10||a===127||a===0||(a===169&&b===254)||(a===172&&b>=16&&b<=31)||(a===192&&b===168)||(a===192&&b===0&&(c===0||c===2))||(a===198&&(b===18||b===19))||(a===198&&b===51&&c===100)||(a===203&&b===0&&c===113)||(a===100&&b>=64&&b<=127)||a>=224;
  }
  const w=parseIPv6(clean);
  if(!w)return true;
@@ -62,7 +63,7 @@ export async function resolveSafeScraperUrl(filename,upstream){
 }
 async function get(url){
  const old=cache.get(url);if(old&&Date.now()-old.time<3600000)return old.text;
- try{const r=await fetch(url,{signal:AbortSignal.timeout(18000)});if(!r.ok)throw Error('upstream HTTP '+r.status);const text=await r.text();cache.set(url,{time:Date.now(),text});while(cache.size>100)cache.delete(cache.keys().next().value);return text;}
+ try{const r=await pinnedFetch(url,{timeoutMs:18000,maxRedirects:5,maxBytes:5*1024*1024});if(!r.ok){await r.cancel();throw Error('upstream HTTP '+r.status);}const text=await r.text();cache.set(url,{time:Date.now(),text});while(cache.size>100)cache.delete(cache.keys().next().value);return text;}
  catch(e){if(old)return old.text;throw e;}
 }
 export async function nativeRepoResponse(route,req,res){

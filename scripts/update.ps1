@@ -258,7 +258,31 @@ try {
 
         Say "[3/5] Dosyalar cikariliyor ve uygulaniyor..." "Cyan"
         Write-UpdateStatus -Running $true -Stage "extract" -Percent 55 -Message "Extracting and applying files..."
-        Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+        $extractFull = [System.IO.Path]::GetFullPath($extractDir).TrimEnd('\') + '\'
+        $zipArch = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+        try {
+            foreach ($ze in $zipArch.Entries) {
+                $rawName = $ze.FullName
+                if ($rawName -match '(^|[\\/])\.\.([\\/]|$)' -or $rawName.StartsWith('/') -or $rawName.StartsWith('\') -or $rawName -match '^[A-Za-z]:') {
+                    throw ("Guvensiz arsiv girisi engellendi: " + $rawName)
+                }
+                $targetPath = [System.IO.Path]::GetFullPath((Join-Path $extractDir $rawName))
+                if (-not $targetPath.StartsWith($extractFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw ("Zip-Slip engellendi: " + $rawName)
+                }
+                if ($rawName.EndsWith('/') -or $rawName.EndsWith('\')) {
+                    New-Item -ItemType Directory -Path $targetPath -Force | Out-Null
+                } else {
+                    $parent = Split-Path -Parent $targetPath
+                    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($ze, $targetPath, $true)
+                }
+            }
+        } finally {
+            $zipArch.Dispose()
+        }
         $srcRoot = Get-ChildItem -LiteralPath $extractDir -Directory | Select-Object -First 1
         if (-not $srcRoot) { throw "Indirilen arsiv bos veya gecersiz." }
 

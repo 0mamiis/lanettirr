@@ -215,9 +215,10 @@ async function restartAndVerifyLocal(expectedVersion) {
   }
   const deadline = Date.now() + 75000;
   let lastHealth = null;
+  const healthPort = Number(process.env.MEGA_PORT || process.env.PORT || 17410) || 17410;
   while (Date.now() < deadline) {
     try {
-      const r = await fetch('http://127.0.0.1:17410/health', { signal: AbortSignal.timeout(4000) });
+      const r = await fetch('http://127.0.0.1:' + healthPort + '/health', { signal: AbortSignal.timeout(4000) });
       if (r.ok) {
         const j = await r.json();
         lastHealth = j;
@@ -237,6 +238,8 @@ async function main() {
     throw new Error('Missing --message "<summary>" argument.');
   }
   const changed = preflightChecks();
+  const versionFiles = ['VERSION', 'mega-bridge/VERSION', 'mega-bridge/package.json', 'mega-bridge/package-lock.json', 'android-app/app/src/main/AndroidManifest.xml'];
+  const preBumpSnapshots = Object.fromEntries(versionFiles.map((f) => [f, fs.readFileSync(path.join(REPO_ROOT, f))]));
   const { next } = bumpPatchVersion();
   const tag = 'v' + next;
 
@@ -247,13 +250,20 @@ async function main() {
     return;
   }
 
-  run(process.execPath, [path.join(REPO_ROOT, 'android-app/build-apk.cjs'), '--abi=arm64-v8a']);
-  run(process.execPath, [path.join(REPO_ROOT, 'android-app/build-apk.cjs'), '--abi=armeabi-v7a']);
+  try {
+    run(process.execPath, [path.join(REPO_ROOT, 'android-app/build-apk.cjs'), '--abi=arm64-v8a']);
+    run(process.execPath, [path.join(REPO_ROOT, 'android-app/build-apk.cjs'), '--abi=armeabi-v7a']);
 
-  run(process.execPath, [path.join(REPO_ROOT, 'scripts/publish-release.cjs')]);
+    run(process.execPath, [path.join(REPO_ROOT, 'scripts/publish-release.cjs')]);
 
-  syncToLiveDir();
-  await restartAndVerifyLocal(next);
+    syncToLiveDir();
+    await restartAndVerifyLocal(next);
+  } catch (err) {
+    for (const f of versionFiles) {
+      try { fs.writeFileSync(path.join(REPO_ROOT, f), preBumpSnapshots[f]); } catch {}
+    }
+    throw err;
+  }
 
   run('git', ['add', '-u']);
   run('git', ['add', '--', 'VERSION', 'mega-bridge/VERSION', 'mega-bridge/package.json', 'mega-bridge/package-lock.json', 'android-app/app/src/main/AndroidManifest.xml']);

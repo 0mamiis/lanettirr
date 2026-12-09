@@ -41,7 +41,7 @@ BAK_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t lanettirr-bak)"
 cleanup() { rm -rf "$BAK_DIR" 2>/dev/null || true; }
 trap cleanup EXIT
 
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key; do
   if [ -f "$INSTALL_DIR/$rel" ]; then
     mkdir -p "$BAK_DIR/$(dirname "$rel")"
     cp -f "$INSTALL_DIR/$rel" "$BAK_DIR/$rel"
@@ -57,7 +57,15 @@ else
     TAR_PATH="$BAK_DIR/repo.tar.gz"
     EXT_DIR="$BAK_DIR/extract"
     mkdir -p "$EXT_DIR"
-    curl -fsSL --retry 3 --retry-delay 2 -o "$TAR_PATH" "https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
+    if [ -n "${RELEASE_TAG:-}" ]; then
+      curl -fsSL --retry 3 --retry-delay 2 -o "$TAR_PATH" "https://github.com/${REPO}/archive/refs/tags/${RELEASE_TAG}.tar.gz"
+    else
+      curl -fsSL --retry 3 --retry-delay 2 -o "$TAR_PATH" "https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
+    fi
+    if tar -tzf "$TAR_PATH" | grep -Eq '(^/|^\.\./|/\.\./|/\.\.$)'; then
+      echo "[ERROR] Unsafe tar entry detected (Tar-Slip blocked)" >&2
+      exit 1
+    fi
     tar -xzf "$TAR_PATH" -C "$EXT_DIR"
     SRC_ROOT="$(find "$EXT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
     cp -rf "$SRC_ROOT"/. "$INSTALL_DIR"/
@@ -66,7 +74,7 @@ else
   fi
 fi
 
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key; do
   if [ -f "$BAK_DIR/$rel" ]; then
     mkdir -p "$INSTALL_DIR/$(dirname "$rel")"
     cp -f "$BAK_DIR/$rel" "$INSTALL_DIR/$rel"

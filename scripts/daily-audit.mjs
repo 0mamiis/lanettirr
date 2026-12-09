@@ -33,14 +33,24 @@ function normRepoUrl(u) {
     .replace(/\/+$/, '');
 }
 
+import { pinnedFetch } from '../unified/pinned-net.mjs';
+
+function isLocalAuditUrl(u) {
+  const h = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1';
+}
+
 async function fetchT(url, ms = 12000, ua = UA_BROWSER) {
   const ac = new AbortController();
   const tm = setTimeout(() => ac.abort(), ms);
   const t0 = Date.now();
   try {
-    const r = await fetch(url, {
-      redirect: 'follow',
+    const r = await pinnedFetch(url, {
       signal: ac.signal,
+      timeoutMs: ms,
+      maxRedirects: 5,
+      maxBytes: 4 * 1024 * 1024,
+      isAllowedLocal: isLocalAuditUrl,
       headers: { 'User-Agent': ua, Accept: '*/*' }
     });
     const text = await r.text();
@@ -133,7 +143,8 @@ function readDotEnvPort(names, fallback) {
     const v = Number(process.env[n]);
     if (Number.isInteger(v) && v >= 1 && v <= 65535) return v;
   }
-  const envPath = path.join(REPO_ROOT, '.env');
+  const liveRoot = String(process.env.LANETTIRR_LIVE_DIR || '').trim();
+  const envPath = (liveRoot && fs.existsSync(path.join(liveRoot, '.env'))) ? path.join(liveRoot, '.env') : path.join(REPO_ROOT, '.env');
   if (fs.existsSync(envPath)) {
     try {
       const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
@@ -394,7 +405,6 @@ async function main() {
         return { ok: true, ms: r.ms + vr.ms };
       }
       lastReason = 'VARIANT_' + (vr.ok ? 'BAD_BODY' : String(vr.status || vr.err));
-      if (vr.ok) break;
     }
     return { ok: false, reason: lastReason };
   }

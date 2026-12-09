@@ -1,5 +1,16 @@
 // BigBullApp (CloudStream .cs3) providers served through the local JVM host (cs-host, port 7200).
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 const HOST = process.env.BB_HOST || 'http://127.0.0.1:7200';
+function getCsHostToken() {
+  const envTok = String(process.env.CS_HOST_TOKEN || '').trim();
+  if (envTok) return envTok;
+  try {
+    const p = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cs-host', '.cs-host-token');
+    return fs.readFileSync(p, 'utf8').trim();
+  } catch { return ''; }
+}
 const BB_CONC = Math.max(1, Math.min(12, Number(process.env.BB_CONC) || 10));
 // Kuyruk doluyken, henuz hic kaynak getirmemis saglayicinin bir slotu tutabilecegi en uzun sure.
 // Kaynak getiren CS3 saglayicilari 1-4 sn'de biter; hic yanit vermeyen siteler ise 20+ sn slot tutup kuyrugu durduruyordu.
@@ -23,7 +34,9 @@ async function call(path, ms, opts) {
   const signal = buildSignal(ms, opts);
   // cs-host son tarihi bilsin: istemci vazgecince is kuyrukta beklese bile baslamaz, calisan is de iptal edilir
   const dl = opts && opts.deadlineAt && path.includes('?') ? '&dl=' + Math.floor(opts.deadlineAt) : '';
-  const r = await fetch(HOST + path + dl, { signal });
+  const tok = getCsHostToken();
+  const headers = tok ? { 'X-CS-Host-Token': tok } : undefined;
+  const r = await fetch(HOST + path + dl, { signal, headers });
   const j = await r.json();
   if (j && j.error) throw new Error(String(j.error).slice(0, 160));
   return j;
@@ -87,7 +100,7 @@ async function hlsHeight(url, opts) {
     const t = (await r.text()).slice(0, 200000);
     if (!t.startsWith('#EXTM3U')) return 0;
     const hs = [...t.matchAll(/RESOLUTION=\d+x(\d+)/g)].map((m) => Number(m[1]));
-    return hs.length ? Math.max(...hs) : 0;
+    return hs.length ? hs.reduce((m, v) => (v > m ? v : m), 0) : 0;
   } catch { return 0; }
 }
 

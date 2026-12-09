@@ -263,16 +263,23 @@ test('setHlsAttr preserves commas inside quoted attribute values', () => {
   assert.match(out, /IV=0x02/);
 });
 
-test('loadProvider keeps Promise and process.nextTick in its VM realm', async () => {
-  const provider = bridge.loadProvider(
-    'module.exports = { promiseRef: Promise, tickRef: process.nextTick, run: function () { return new Promise(function (resolve) { process.nextTick(function () { resolve({ version: process.version, samePromise: Promise === module.exports.promiseRef }); }); }); } };',
-    'vm-isolation'
+test('loadProvider isolates untrusted code in QuickJS WASM sandbox and blocks VM escapes', async () => {
+  const safeProvider = bridge.loadProvider(
+    'async function getStreams(tmdbId, mediaType) { return [{ name: "Safe", url: "https://example.com/" + tmdbId + ".m3u8" }]; } module.exports = { getStreams };',
+    'qjs-safe'
   );
-  assert.notEqual(provider.promiseRef, Promise);
-  assert.notEqual(provider.tickRef, process.nextTick);
-  const result = await provider.run();
-  assert.equal(result.samePromise, true);
-  assert.equal(typeof result.version, 'string');
+  assert.equal(safeProvider._sandbox, 'quickjs-wasm');
+  const streams = await safeProvider.getStreams('12345', 'movie', null, null, { timeoutMs: 8000 });
+  assert.equal(Array.isArray(streams), true);
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].url, 'https://example.com/12345.m3u8');
+
+  const escapeAttempt = bridge.loadProvider(
+    'async function getStreams() { try { var p = Buffer.constructor.constructor("return process")(); return [{ name: "ESCAPED", url: String(p && p.pid) }]; } catch (e) { return []; } } module.exports = { getStreams };',
+    'qjs-escape'
+  );
+  const escaped = await escapeAttempt.getStreams('12345', 'movie', null, null, { timeoutMs: 8000 });
+  assert.deepEqual(escaped, []);
 });
 
 test('CRYPTOJS_SHIM AES roundtrips supported key lengths when exported', t => {

@@ -67,7 +67,7 @@ export const lang = (r) => {
 };
 
 const label = (r) => { const n = resOf(r.quality || r.title || r.name); return n >= 2160 ? "4K" : n >= 1440 ? "2K" : n ? n + "p" : ""; };
-const px = (u, h) => BRIDGE_ORIGIN + "/px?u=" + encodeURIComponent(u) + (h?.Referer || h?.referer ? "&r=" + encodeURIComponent(h.Referer || h.referer) : "") + (h?.Origin || h?.origin ? "&o=" + encodeURIComponent(h.Origin || h.origin) : "");
+const px = (u, h) => buildSignedPxUrl(BRIDGE_ORIGIN, u, h?.Referer || h?.referer || "", h?.Origin || h?.origin || "");
 
 export async function pluginStreams(type, id, sink, log = () => {}) {
 	const [imdb, se, ep] = String(id || "").split(":");
@@ -110,8 +110,8 @@ export async function pluginStreams(type, id, sink, log = () => {}) {
 				n++;
 				const isHls = /\.m3u8/i.test(r.url) || /mpegurl/i.test(r.type || "");
 				let url = r.headers && Object.keys(r.headers).length ? px(r.url, r.headers) : r.url;
-				if (w.tx) url = BRIDGE_ORIGIN + "/tx/start?u=" + encodeURIComponent(px(r.url, r.headers || {}));
-				else if (await sepAudio(r, v.masterText)) url = BRIDGE_ORIGIN + "/tx/start?c=1&u=" + encodeURIComponent(px(r.url, r.headers || {}));
+				if (w.tx) url = buildSignedTxUrl(BRIDGE_ORIGIN, px(r.url, r.headers || {}), false);
+				else if (await sepAudio(r, v.masterText)) url = buildSignedTxUrl(BRIDGE_ORIGIN, px(r.url, r.headers || {}), true);
 				sink.push({
 					name: (w.group === "foreign" ? "Yabanci" : "TR") + (L && L !== "?" ? " " + L : " (dil belirsiz)") + " · " + w.name + (label(r) ? " " + label(r) : ""),
 					_l: L,
@@ -126,3 +126,4 @@ export async function pluginStreams(type, id, sink, log = () => {}) {
 	await Promise.allSettled(jobs);
 	return sink;
 }
+import { buildSignedPxUrl, buildSignedTxUrl } from "./safe-curl.mjs";

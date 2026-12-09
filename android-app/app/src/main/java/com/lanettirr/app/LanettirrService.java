@@ -192,6 +192,8 @@ public final class LanettirrService extends Service {
                 started = false;
                 releaseLocks();
                 publishState("ERROR", msg);
+                try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                stopSelf();
                 return;
             }
             // Ic portlardan biri baska bir uygulamada ise (or. Google TV'de AirPlay alicisi :7000) bos bir porta gec
@@ -199,7 +201,7 @@ public final class LanettirrService extends Service {
             if (!moved.isEmpty()) LogBuffer.add("service", "Dolu port atlandi, yeni portlar: " + moved);
 
             publishState("STARTING", null);
-            csHost = new CsHostNativeServer(this, nodeManager.getAppRootDir(), NodeProcessManager.getBbPort());
+            csHost = new CsHostNativeServer(this, nodeManager.getAppRootDir(), NodeProcessManager.getBbPort(), nodeManager.getCsHostToken());
             try {
                 csHost.start();
                 LogBuffer.add("cs-host", "Native ART CS host started on :" + NodeProcessManager.getBbPort());
@@ -218,11 +220,15 @@ public final class LanettirrService extends Service {
                 if (err == null) err = "Servisler başlatılamadı";
                 cleanupFailedStart();
                 publishState("ERROR", err);
+                try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                stopSelf();
             }
         } catch (Throwable e) {
             LogBuffer.add("service", "ERROR: " + e.getMessage());
             cleanupFailedStart();
             publishState("ERROR", e.getMessage());
+            try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+            stopSelf();
         }
     }
 
@@ -345,7 +351,11 @@ public final class LanettirrService extends Service {
             }
         } catch (Throwable e) {
             LogBuffer.add("service", "startForeground warning: " + e.getMessage());
-            startForeground(NOTIF_ID, n);
+            if (Build.VERSION.SDK_INT >= 34) {
+                stopSelf();
+            } else {
+                startForeground(NOTIF_ID, n);
+            }
         }
     }
 

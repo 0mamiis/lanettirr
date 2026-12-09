@@ -3,12 +3,14 @@
 //  - EGRESS_UPSTREAMS set    -> chooser: sends traffic through the first reachable upstream, falls back to direct
 import http from 'node:http';
 import https from 'node:https';
+import crypto from 'node:crypto';
 import net from 'node:net';
 import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolvePublicHost, makePinnedLookup, pinnedFetch } from '../unified/pinned-net.mjs';
 
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
 function detectLowMem() {
@@ -37,6 +39,18 @@ const IS_LOW_MEM = detectLowMem();
 
 const HOST = process.env.EGRESS_HOST || '127.0.0.1';
 const PORT = Number(process.env.EGRESS_PORT || 7301);
+const isLoopbackBind = (h) => { const c = String(h || '').replace(/^\[|\]$/g, '').toLowerCase(); return c === '127.0.0.1' || c === 'localhost' || c === '::1'; };
+const EGRESS_AUTH_TOKEN = process.env.EGRESS_AUTH_TOKEN || (isLoopbackBind(HOST) ? '' : crypto.randomBytes(24).toString('hex'));
+function isEgressAuthorized(req) {
+  if (isLoopbackBind(HOST) && !EGRESS_AUTH_TOKEN) return true;
+  const hdr = String(req.headers['x-egress-token'] || '').trim();
+  const pauth = String(req.headers['proxy-authorization'] || '').trim();
+  const bearer = pauth.toLowerCase().startsWith('bearer ') ? pauth.slice(7).trim() : '';
+  const cand = hdr || bearer;
+  if (!cand || !EGRESS_AUTH_TOKEN) return false;
+  const a = Buffer.from(cand), b = Buffer.from(EGRESS_AUTH_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 export function parseUpstreams(raw = '') {
   const out = [];
   for (const item of String(raw || '').split(',')) {
@@ -179,23 +193,9 @@ function isSafeTargetUrl(raw) {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
   return isSafeHost(u.hostname);
 }
-const dnsSafeCache = new Map();
 async function isSafeHostAsync(rawHost) {
   if (!isSafeHost(rawHost)) return false;
-  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase();
-  if (net.isIP(host)) return !isPrivIp(host);
-  const now = Date.now();
-  const hit = dnsSafeCache.get(host);
-  if (hit && now - hit.t < 60000) return hit.ok;
-  try {
-    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIp(a.address));
-    dnsSafeCache.set(host, { ok, t: now });
-    while (dnsSafeCache.size > 512) dnsSafeCache.delete(dnsSafeCache.keys().next().value);
-    return ok;
-  } catch {
-    return false;
-  }
+  return Boolean(await resolvePublicHost(rawHost));
 }
 async function isSafeTargetUrlAsync(raw) {
   if (!isSafeTargetUrl(raw)) return false;
@@ -203,23 +203,7 @@ async function isSafeTargetUrlAsync(raw) {
   return isSafeHostAsync(u.hostname);
 }
 async function safeFetch(rawUrl, init = {}, maxRedirects = 5) {
-  let cur = String(rawUrl || '').trim();
-  for (let hop = 0; hop <= maxRedirects; hop++) {
-    if (!(await isSafeTargetUrlAsync(cur))) throw Object.assign(new Error('forbidden target'), { status: 403 });
-    const r = await fetch(cur, { ...init, redirect: 'manual' });
-    if (r.status >= 300 && r.status < 400) {
-      const loc = r.headers.get('location');
-      if (loc) {
-        try { await r.body?.cancel(); } catch {}
-        let nxt;
-        try { nxt = new URL(loc, cur).href; } catch { throw Object.assign(new Error('forbidden redirect'), { status: 403 }); }
-        cur = nxt;
-        continue;
-      }
-    }
-    return r;
-  }
-  throw Object.assign(new Error('too many redirects'), { status: 502 });
+  return pinnedFetch(rawUrl, { ...init, maxRedirects, timeoutMs: 60000 });
 }
 const pxEvict = () => {
   const now = Date.now();
@@ -310,7 +294,7 @@ async function localPx(req, res) {
     res.on('close', () => ac.abort());
     let r;
     try {
-      r = await safeFetch(u, { headers: h, signal: AbortSignal.any([ac.signal, AbortSignal.timeout(60000)]) });
+      r = await safeFetch(u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: h, signal: AbortSignal.any([ac.signal, AbortSignal.timeout(60000)]) });
     } catch (err) {
       if (err && err.status === 403) { res.writeHead(403, cors); return res.end(); }
       throw err;
@@ -319,7 +303,7 @@ async function localPx(req, res) {
     for (const k of ['content-length', 'content-range', 'accept-ranges']) { const v = r.headers.get(k); if (v) out[k] = v; }
     if (r.headers.get('content-encoding')) delete out['content-length'];
     res.writeHead(r.status, out);
-    if (!r.body || req.method === 'HEAD') return res.end();
+    if (!r.body || req.method === 'HEAD') { try { await r.cancel?.(); await r.body?.cancel?.(); } catch {} return res.end(); }
     const rd = r.body.getReader();
     for (;;) {
       if (res.destroyed || res.writableEnded) { try { await rd.cancel(); } catch {} break; }
@@ -338,17 +322,23 @@ async function localPx(req, res) {
 
 const server = http.createServer(async (req, res) => {
   if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') { res.writeHead(403); return res.end('forbidden'); }
+  if (!isEgressAuthorized(req)) { res.writeHead(407, { 'proxy-authenticate': 'Bearer realm="egress"' }); return res.end('proxy auth required'); }
   if (req.url.startsWith('/px')) return localPx(req, res);
   let target;
   try { target = new URL(req.url); } catch { res.writeHead(400); return res.end('absolute URI required'); }
-  if (!(await isSafeTargetUrlAsync(target.href))) { res.writeHead(403); return res.end('forbidden target'); }
+  if (!isSafeTargetUrl(target.href)) { res.writeHead(403); return res.end('forbidden target'); }
+  const pinned = await resolvePublicHost(target.hostname);
+  if (!pinned) { res.writeHead(403); return res.end('forbidden target'); }
   const up = await pick();
   const headers = { ...req.headers };
   delete headers['proxy-connection'];
+  delete headers['proxy-authorization'];
+  delete headers['x-egress-token'];
   const isHttpsDirect = !up && target.protocol === 'https:';
+  const cleanTargetHost = target.hostname.replace(/^\[|\]$/g, '');
   const opts = up
     ? { host: up.host, port: up.port, method: req.method, path: req.url, headers }
-    : { host: target.hostname, port: target.port || (isHttpsDirect ? 443 : 80), method: req.method, path: target.pathname + target.search, headers };
+    : { host: cleanTargetHost, port: target.port || (isHttpsDirect ? 443 : 80), method: req.method, path: target.pathname + target.search, headers, lookup: makePinnedLookup(pinned), ...(isHttpsDirect && !net.isIP(cleanTargetHost) ? { servername: cleanTargetHost } : {}) };
   const out = (isHttpsDirect ? https : http).request(opts, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
   out.setTimeout(30000, () => out.destroy(new Error('timeout')));
   out.on('error', (e) => {
@@ -375,6 +365,10 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.on('connect', async (req, cs, head) => {
+  if (!isEgressAuthorized(req)) {
+    try { cs.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Bearer realm="egress"\r\n\r\n'); } catch {}
+    return;
+  }
   const authority = String(req.url || '').trim();
   if (!/^(?:\[[0-9a-f:]+\]|[a-z0-9.-]+):\d{1,5}$/i.test(authority)) {
     try { cs.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch {}
@@ -382,13 +376,13 @@ server.on('connect', async (req, cs, head) => {
   }
   const i = authority.lastIndexOf(':');
   const h = authority.slice(0, i); const p = Number(authority.slice(i + 1));
-  if (!Number.isInteger(p) || p < 1 || p > 65535 || !(await isSafeHostAsync(h))) {
+  const pinned = (Number.isInteger(p) && p >= 1 && p <= 65535 && isSafeHost(h)) ? await resolvePublicHost(h) : null;
+  if (!pinned) {
     try { cs.end('HTTP/1.1 403 Forbidden\r\n\r\n'); } catch {}
     return;
   }
   const up = await pick();
-  const cleanHost = h.replace(/^\[|\]$/g, '');
-  const t = up ? net.connect(up.port, up.host) : net.connect(p, cleanHost);
+  const t = up ? net.connect(up.port, up.host) : net.connect(p, pinned.address);
   t.setTimeout(60000, () => t.destroy());
   cs.setTimeout(60000, () => cs.destroy());
   let established = false;

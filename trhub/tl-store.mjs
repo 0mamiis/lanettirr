@@ -51,7 +51,7 @@ export function makePieceStore(root) {
       if (!Number.isInteger(index) || index < 0) return queueMicrotask(() => cb(new Error('Invalid chunk index')));
       fs.readFile(path.join(this.dir, String(index)), (e, buf) => {
         if (e) { const err = new Error('Chunk not found'); err.notFound = true; return cb(err); }
-        const o = (opts && opts.offset) || 0, len = (opts && opts.length) || (buf.length - o);
+        const o = (opts && opts.offset) || 0, len = (opts && opts.length !== undefined) ? opts.length : (buf.length - o);
         cb(null, (o !== 0 || len !== buf.length) ? buf.subarray(o, o + len) : buf);
       });
     }

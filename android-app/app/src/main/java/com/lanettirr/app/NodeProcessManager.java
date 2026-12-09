@@ -54,8 +54,19 @@ public final class NodeProcessManager {
         "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
         "BASH_ENV", "ENV", "IFS", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS",
         "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PATH",
-        "NODE_OPTIONS", "FFMPEG_PATH", "CURL_BIN", "PORT", "BB_PORT"
+        "NODE_OPTIONS", "FFMPEG_PATH", "FFPROBE_PATH", "MEGA_FFPROBE", "CURL_BIN",
+        "OPENSSL_CONF", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
+        "PORT", "BB_PORT", "HUB_PORT", "BRIDGE_PORT", "EGRESS_PORT", "CS_HOST_TOKEN"
     )));
+    private final String csHostToken = generateRandomHex(32);
+    private static String generateRandomHex(int bytes) {
+        byte[] b = new byte[bytes];
+        new java.security.SecureRandom().nextBytes(b);
+        StringBuilder sb = new StringBuilder(bytes * 2);
+        for (byte x : b) sb.append(String.format("%02x", x));
+        return sb.toString();
+    }
+    public String getCsHostToken() { return csHostToken; }
 
     private final Context appContext;
     private final File appRootDir;
@@ -510,6 +521,7 @@ public final class NodeProcessManager {
 
         env.put("BB_PORT", String.valueOf(bbPort));
         env.put("BB_HOST", "http://127.0.0.1:" + bbPort);
+        env.put("CS_HOST_TOKEN", csHostToken);
         env.put("EGRESS_PORT", String.valueOf(egressPort));
         env.put("EGRESS_HOST", "127.0.0.1");
         env.put("BRIDGE_PORT", String.valueOf(bridgePort));

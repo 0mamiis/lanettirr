@@ -1,5 +1,6 @@
 // TR Hub: Turk CS3 + Nuvio saglayicilarini birlestirir, TorrentLIO kaynagini ekler, Torrentio tarzi ayar sayfasi sunar.
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { runScraper } from '../kraptor-bridge/nuvio-host.mjs';
 import { loadScrapersAsync, cachedTextAsync } from '../kraptor-bridge/plugins.mjs';
 import * as bb from '../kraptor-bridge/bigbull.mjs';
+import { buildSignedPxUrl } from '../kraptor-bridge/safe-curl.mjs';
+import { pinnedFetch } from '../unified/pinned-net.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.HUB_PORT || 7100);
@@ -48,7 +51,18 @@ const SETTINGS = path.join(HERE, 'settings.json');
 const LOG = path.join(HERE, 'hub.log');
 const CS_HOST = process.env.BB_HOST || 'http://127.0.0.1:7200';
 const CS_REPOS_FILE = path.join(HERE, '..', 'cs-host', 'repos.txt');
-const TMDB = process.env.TMDB_API_KEY || '8265bd1679663a7ea12ac168da84d2e8';
+function getCsHostHeaders() {
+  const envTok = String(process.env.CS_HOST_TOKEN || '').trim();
+  if (envTok) return { 'X-CS-Host-Token': envTok };
+  try {
+    const tok = fs.readFileSync(path.join(HERE, '..', 'cs-host', '.cs-host-token'), 'utf8').trim();
+    return tok ? { 'X-CS-Host-Token': tok } : {};
+  } catch { return {}; }
+}
+const TMDB = String(process.env.TMDB_API_KEY || '').trim();
+const VALID_ID_RE = /^(?:tt\d+)(?::\d+:\d+)?$/;
+const VALID_IMDB_RE = /^tt\d+$/;
+const HUB_AUTH_TOKEN = process.env.HUB_AUTH_TOKEN || (HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1' ? '' : crypto.randomBytes(24).toString('hex'));
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
 const JSON_H = { 'access-control-allow-origin': '*', 'content-type': 'application/json; charset=utf-8' };
 const TTL = 30 * 60 * 1000;
@@ -93,23 +107,19 @@ function writeFileAtomicSync(file, data) {
   const dir = path.dirname(file);
   const tmp = path.join(dir, '.' + path.basename(file) + '.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2) + '.tmp');
   fs.writeFileSync(tmp, data);
-  let lastErr = null;
-  for (let i = 0; i < 4; i++) {
-    try {
-      fs.renameSync(tmp, file);
-      return;
-    } catch (e) {
-      lastErr = e;
-      if (e && (e.code === 'EPERM' || e.code === 'EBUSY')) {
-        const until = Date.now() + 25 * (i + 1);
-        while (Date.now() < until) {}
-        continue;
-      }
-      break;
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    if (e && (e.code === 'EPERM' || e.code === 'EBUSY' || e.code === 'EACCES')) {
+      try {
+        fs.copyFileSync(tmp, file);
+        try { fs.unlinkSync(tmp); } catch {}
+        return;
+      } catch {}
     }
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
   }
-  try { fs.unlinkSync(tmp); } catch {}
-  if (lastErr) throw lastErr;
 }
 
 // ---------- meta ----------
@@ -120,13 +130,15 @@ const META_HIT_TTL = 6 * 3600e3;
 const META_MISS_TTL = 15e3;
 const metaCache = new Map();
 export async function metaFor(type, imdb) {
+  if (!VALID_IMDB_RE.test(String(imdb || ''))) return { name: '', tr: '', year: 0, tmdbId: null };
   const ck = type + ':' + imdb;
   const cached = metaCache.get(ck);
   if (cached && Date.now() - cached.t < cached.ttl) return cached.m;
   const f = (u) => fetch(u, { signal: AbortSignal.timeout(12000) }).then((r) => r.json());
+  const safeImdb = encodeURIComponent(imdb);
   const [cin, tm] = await Promise.all([
-    f('https://v3-cinemeta.strem.io/meta/' + (type === 'series' ? 'series' : 'movie') + '/' + imdb + '.json').catch(() => ({})),
-    f('https://api.themoviedb.org/3/find/' + imdb + '?external_source=imdb_id&language=tr-TR&api_key=' + TMDB).catch(() => ({})),
+    f('https://v3-cinemeta.strem.io/meta/' + (type === 'series' ? 'series' : 'movie') + '/' + safeImdb + '.json').catch(() => ({})),
+    TMDB ? f('https://api.themoviedb.org/3/find/' + safeImdb + '?external_source=imdb_id&language=tr-TR&api_key=' + encodeURIComponent(TMDB)).catch(() => ({})) : Promise.resolve({}),
   ]);
   const t = (type === 'series' ? tm.tv_results : tm.movie_results)?.[0] || {};
   const m = {
@@ -157,8 +169,8 @@ const langOf = (t) => {
   if (/altyaz|subtitle|\bsub\b/.test(x)) return 'TR Altyazı';
   return '';
 };
-const px = (u, h = {}) => BRIDGE_ORIGIN + '/px?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent(h.Referer || h.referer || '') + '&o=' + encodeURIComponent(h.Origin || h.origin || '');
-const pxExtra = (u, r, o) => BRIDGE_ORIGIN + '/px?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent(r || '') + '&o=' + encodeURIComponent(o || '');
+const px = (u, h = {}) => buildSignedPxUrl(BRIDGE_ORIGIN, u, h.Referer || h.referer || '', h.Origin || h.origin || '');
+const pxExtra = (u, r, o) => buildSignedPxUrl(BRIDGE_ORIGIN, u, r || '', o || '');
 
 export function innerUrl(url) { try { const u = new URL(url); if (u.pathname === '/px' || u.pathname.startsWith('/tx/')) return u.searchParams.get('u') || url; } catch {} return url; }
 
@@ -175,7 +187,7 @@ async function nuvioScrapers(st) {
 
 export async function listProviders(st) {
   const out = [];
-  try { const j = await (await fetch(CS_HOST + '/providers', { signal: AbortSignal.timeout(8000) })).json(); for (const p of j) if (p.status !== 0 && p.scope !== 'dyn') out.push({ name: p.name, kind: 'cs3', lang: p.lang || '', ok: p.ok, fail: p.fail }); } catch {}
+  try { const j = await (await fetch(CS_HOST + '/providers', { headers: getCsHostHeaders(), signal: AbortSignal.timeout(8000) })).json(); for (const p of j) if (p.status !== 0 && p.scope !== 'dyn') out.push({ name: p.name, kind: 'cs3', lang: p.lang || '', ok: p.ok, fail: p.fail }); } catch {}
   for (const s of await nuvioScrapers(st)) out.push({ id: s.id, name: s.name, kind: 'nuvio', lang: '', repo: s.repo, repoUrl: s.repoUrl || '' });
   return out;
 }
@@ -409,28 +421,26 @@ export function isPrivIpProbe(ip) {
   const v = net.isIP(ip);
   return v === 4 ? isPriv4Probe(ip) : v === 6 ? isPriv6Probe(ip) : true;
 }
-const probeDnsCache = new Map();
-export async function isSafeProbeUrlAsync(rawUrl) {
-  let u;
-  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+function isAllowedLocalProbeUrl(u) {
   const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
   const p = String(u.pathname || '');
   const bridgePort = String(process.env.BRIDGE_PORT || '7000');
   if ((host === '127.0.0.1' || host === 'localhost') && port === bridgePort && /^\/(?:[0-9a-f]{16,}\/)?(?:px(?:\/|$)|tx\/)/.test(p)) return true;
   if ((host === '127.0.0.1' || host === 'localhost') && port === String(PORT) && p.startsWith('/tl/')) return true;
+  return false;
+}
+export async function isSafeProbeUrlAsync(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (isAllowedLocalProbeUrl(u)) return true;
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
   if (net.isIP(host)) return !isPrivIpProbe(host);
-  const now = Date.now();
-  const hit = probeDnsCache.get(host);
-  if (hit && now - hit.t < 60000) return hit.ok;
   try {
     const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const ok = Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIpProbe(a.address));
-    probeDnsCache.set(host, { ok, t: now });
-    while (probeDnsCache.size > 512) probeDnsCache.delete(probeDnsCache.keys().next().value);
-    return ok;
+    return Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIpProbe(a.address));
   } catch {
     return false;
   }
@@ -439,11 +449,11 @@ async function safeProbeFetch(rawUrl, init = {}, maxRedirects = 5) {
   let cur = String(rawUrl || '').trim();
   for (let hop = 0; hop <= maxRedirects; hop++) {
     if (!(await isSafeProbeUrlAsync(cur))) throw new Error('forbidden probe target');
-    const r = await fetch(cur, { ...init, redirect: 'manual' });
+    const r = await pinnedFetch(cur, { ...init, redirect: 'manual', isAllowedLocal: isAllowedLocalProbeUrl });
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
       if (loc) {
-        try { await r.body?.cancel(); } catch {}
+        try { await r.cancel(); } catch {}
         cur = new URL(loc, cur).href;
         continue;
       }
@@ -610,7 +620,8 @@ function torrentioPath(t) {
 export async function torrentlio(type, id, st) {
   const t = st.torrentlio;
   if (!t.enabled) return [];
-  const url = t.base.replace(/\/$/, '') + '/' + torrentioPath(t) + '/stream/' + type + '/' + id + '.json';
+  if (!VALID_ID_RE.test(String(id || ''))) return [];
+  const url = t.base.replace(/\/$/, '') + '/' + torrentioPath(t) + '/stream/' + encodeURIComponent(type) + '/' + encodeURIComponent(id) + '.json';
   try {
     const { res: r } = await safeProbeFetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
     const j = await r.json();
@@ -629,8 +640,9 @@ export async function torrentlio(type, id, st) {
 }
 
 export async function mxStreams(type, id) {
+  if (!VALID_ID_RE.test(String(id || ''))) return [];
   const base = process.env.TR_UPSTREAM_PUBLIC || ('http://127.0.0.1:' + PORT + '/g/tr');
-  const r = await fetch(base + '/stream/' + type + '/' + id + '.json', { signal: AbortSignal.timeout(90000), headers: { 'User-Agent': UA } });
+  const r = await fetch(base + '/stream/' + encodeURIComponent(type) + '/' + encodeURIComponent(id) + '.json', { signal: AbortSignal.timeout(90000), headers: { 'User-Agent': UA } });
   const j = await r.json();
   return (j.streams || []).filter((s) => /^https?:/.test(s.url || '') && !/^TorrentLIO/.test(s.name || '')).map((s) => {
     const b64 = Buffer.from(s.url).toString('base64url');
@@ -991,7 +1003,7 @@ async function applyForm(form) {
   };
   saveSettings(next);
   cache.clear(); nuvioCache.t = 0; repoCatalogCache.t = 0; provSessions.clear();
-  if (csChanged) fetch(CS_HOST + '/sync', { signal: AbortSignal.timeout(5000) }).catch(() => {});
+  if (csChanged) fetch(CS_HOST + '/sync', { headers: getCsHostHeaders(), signal: AbortSignal.timeout(5000) }).catch(() => {});
   log('settings saved');
 }
 
@@ -1008,6 +1020,17 @@ function isLoopbackHost(h) {
   const c = String(h || '').replace(/^\[|\]$/g, '').toLowerCase();
   return c === '127.0.0.1' || c === 'localhost' || c === '::1';
 }
+function hasValidHubAuth(req, url) {
+  if (isLoopbackHost(HOST) && !HUB_AUTH_TOKEN) return true;
+  const hdr = String(req.headers['x-auth-token'] || '').trim();
+  const auth = String(req.headers.authorization || '').trim();
+  const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  const qTok = url ? String(url.searchParams.get('token') || '').trim() : '';
+  const cand = hdr || bearer || qTok;
+  if (!cand || !HUB_AUTH_TOKEN) return false;
+  const a = Buffer.from(cand), b = Buffer.from(HUB_AUTH_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 function isSameOriginPost(req) {
   const sfs = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
   if (sfs && sfs !== 'same-origin' && sfs !== 'none') return false;
@@ -1015,7 +1038,13 @@ function isSameOriginPost(req) {
   let hu; try { hu = new URL('http://' + rawHost); } catch { return false; }
   if (isLoopbackHost(HOST) && !isLoopbackHost(hu.hostname)) return false;
   const rawOrigin = String(req.headers.origin || '').trim();
-  if (!rawOrigin) return true;
+  if (!rawOrigin) {
+    if (!isLoopbackHost(HOST)) return false;
+    const rawRef = String(req.headers.referer || '').trim();
+    if (!rawRef) return sfs === 'same-origin' || sfs === 'none';
+    let ru; try { ru = new URL(rawRef); } catch { return false; }
+    return ru.host.toLowerCase() === rawHost;
+  }
   if (rawOrigin === 'null') return false;
   let ou; try { ou = new URL(rawOrigin); } catch { return false; }
   if (ou.protocol !== 'http:' && ou.protocol !== 'https:') return false;
@@ -1033,8 +1062,11 @@ export function createServer() {
     };
     const html = (code, body) => send(code, body, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer' });
     const decodeParam = (s) => {
-      try { return decodeURIComponent(s); }
+      let d;
+      try { d = decodeURIComponent(s); }
       catch (e) { throw Object.assign(new Error('invalid encoding'), { status: 400 }); }
+      if (!VALID_ID_RE.test(d)) throw Object.assign(new Error('invalid id'), { status: 400 });
+      return d;
     };
     const parseWaitOpts = (sp) => {
       const wRaw = Number(sp.get('wait'));
@@ -1048,11 +1080,14 @@ export function createServer() {
       try { url = new URL(req.url, 'http://x'); }
       catch { return send(400, { error: 'invalid url' }); }
       const p = url.pathname;
-      if (/^\/(tl|mx)\//.test(p)) { appendLogCapped(path.join(HERE, 'req.log'), new Date().toISOString() + ' ' + req.method + ' ' + p.slice(-60) + ' range=' + (req.headers.range || '-') + ' ua=' + String(req.headers['user-agent'] || '').slice(0, 40) + '\n'); }
+      if (/^\/(tl|mx)\//.test(p)) {
+        const cleanLog = (v) => String(v || '').replace(/[\r\n]+/g, ' ');
+        appendLogCapped(path.join(HERE, 'req.log'), new Date().toISOString() + ' ' + cleanLog(req.method) + ' ' + cleanLog(p.slice(-60)) + ' range=' + cleanLog(req.headers.range || '-') + ' ua=' + cleanLog(String(req.headers['user-agent'] || '').slice(0, 40)) + '\n');
+      }
       const st = loadSettings();
       if (p === '/' || (p === '/configure' && req.method === 'GET')) return html(200, await renderConfigure(st, url.searchParams.get('saved') === '1'));
       if (p === '/configure' && req.method === 'POST') {
-        if (!isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
+        if (!hasValidHubAuth(req, url) || !isSameOriginPost(req)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('Forbidden cross-origin request'); }
         let rawBody;
         try { rawBody = await readBody(req); }
         catch (e) { return send(e?.status === 413 ? 413 : 400, { error: e?.message || 'bad body' }); }
@@ -1093,14 +1128,14 @@ export function createServer() {
       if (m) return await serveTl(req, res, st, m, url);
       m = p.match(/^\/internal\/stream\/(movie|series)\/(.+)\.json$/);
       if (m) {
-        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
+        if (!hasValidHubAuth(req, url) || String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
         return send(200, { streams: await internalList(m[1], decodeParam(m[2]), st) }, { 'content-type': 'application/json; charset=utf-8' });
       }
       m = p.match(/^\/dubs\/(movie|series)\/(.+)\.json$/);
       if (m) { const decId = decodeParam(m[2]); const a = await getAgg(); try { return send(200, { dubs: await a.dubsFor(m[1], decId) }); } catch (e) { return send(200, { dubs: [], error: e.message }); } }
       m = p.match(/^\/sync\/(movie|series)\/(.+)\.json$/);
       if (m) {
-        if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { ok: false, error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
+        if (!hasValidHubAuth(req, url) || String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') return send(403, { ok: false, error: 'forbidden' }, { 'content-type': 'application/json; charset=utf-8' });
         const srcParam = url.searchParams.get('src');
         const { isSafeSyncSourceAsync } = await import('../unified/audiosync.mjs');
         if (srcParam && !(await isSafeSyncSourceAsync(srcParam))) return send(403, { ok: false, error: 'forbidden source' }, { 'content-type': 'application/json; charset=utf-8' });
@@ -1117,7 +1152,7 @@ export function createServer() {
       send(code, { error: e?.message || 'error' });
     }
   });
-  srv.keepAliveTimeout = 300000; srv.headersTimeout = 305000; srv.requestTimeout = 0;   // oynatici bagliyi uzun sure bos tutup yeniden kullanir
+  srv.keepAliveTimeout = 300000; srv.headersTimeout = 30000; srv.requestTimeout = 30000;
   return srv;
 }
 

@@ -1,5 +1,12 @@
 import { execFile } from 'node:child_process';
+import { pinnedFetch, toPinnedFfmpegUrl } from '../unified/pinned-net.mjs';
 const probes = new Map();
+function isAllowedLocalCompat(u) {
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+  const bridgePort = String(process.env.BRIDGE_PORT || 7000);
+  return (host === '127.0.0.1' || host === 'localhost') && port === bridgePort && /^\/(?:[0-9a-f]{16,}\/)?px(?:\/|$)/.test(String(u.pathname || ''));
+}
 // Prefer original VOD timelines for formats the native player already decodes.
 export async function canPlayDirect(url, ffprobe) {
   let parsed;
@@ -10,17 +17,19 @@ export async function canPlayDirect(url, ffprobe) {
   if (prior && Date.now() - prior.time < 300000) return prior.promise;
   const promise = (async () => {
     try {
-      const r = await fetch(safeUrl, { redirect: 'manual', signal: AbortSignal.timeout(10000) });
-      if (!r.ok) { try { await r.body?.cancel(); } catch {} return false; }
+      const r = await pinnedFetch(safeUrl, { redirect: 'manual', timeoutMs: 10000, maxBytes: 2 * 1024 * 1024, isAllowedLocal: isAllowedLocalCompat });
+      if (!r.ok) { try { await r.cancel(); } catch {} return false; }
       const text = await r.text();
-      if (!text.trimStart().startsWith('#EXTM3U')) return false;
+      if (!text.replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U')) return false;
       const variants = text.split(/\r?\n/).filter(l => l.startsWith('#EXT-X-STREAM-INF:'));
       if (variants.length) {
         const codecs = variants.map(l => l.match(/CODECS="([^"]+)"/)?.[1]);
         if (codecs.every(c => c && c.split(',').every(x => /^(avc[13]\.|mp4a\.)/i.test(x.trim())))) return true;
       }
+      const probeTarget = await toPinnedFfmpegUrl(safeUrl, isAllowedLocalCompat);
+      if (!probeTarget) return false;
       return await new Promise(resolve => {
-        execFile(ffprobe, ['-v','error','-protocol_whitelist','http,https,tcp,tls,crypto','-analyzeduration','1000000','-probesize','1000000','-show_entries','stream=codec_type,codec_name','-of','json','-i',safeUrl],
+        execFile(ffprobe, ['-v','error','-protocol_whitelist','http,https,tcp,tls,crypto','-analyzeduration','1000000','-probesize','1000000','-show_entries','stream=codec_type,codec_name','-of','json','-i',probeTarget],
           {windowsHide:true, timeout:18000, maxBuffer:1048576}, (error,out) => {
             if(error) return resolve(false);
             try {
@@ -48,7 +57,7 @@ export function fixTargetDuration(playlist) {
   const values = [...playlist.matchAll(/^#EXTINF:([\d.]+)/gm)].map(m=>Number(m[1]));
   const current = playlist.match(/^#EXT-X-TARGETDURATION:(\d+)/m);
   if(!values.length || !current) return playlist;
-  const target=Math.ceil(Math.max(...values));
+  const target=Math.ceil(values.reduce((m, v) => (v > m ? v : m), 0));
   return target>Number(current[1]) ? playlist.replace(/^#EXT-X-TARGETDURATION:\d+/m,'#EXT-X-TARGETDURATION:'+target) : playlist;
 }
 export function createMediaCache({maxBytes=64*1024*1024,ttl=120000}={}) {

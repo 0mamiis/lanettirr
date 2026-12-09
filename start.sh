@@ -231,8 +231,10 @@ start_svc() {
     return 0
   fi
   if [ -f "$PID_FILE" ]; then
-    grep -v "^$name " "$PID_FILE" > "$PID_FILE.tmp" 2>/dev/null || true
-    mv -f "$PID_FILE.tmp" "$PID_FILE"
+    local tmp_pid
+    tmp_pid="$(mktemp "${PID_FILE}.XXXXXX")"
+    grep -v "^$name " "$PID_FILE" > "$tmp_pid" 2>/dev/null || true
+    mv -f "$tmp_pid" "$PID_FILE"
   fi
   local svc_nopts=""
   svc_nopts="$(svc_node_options "$name")"
@@ -259,15 +261,20 @@ start_svc() {
 }
 
 if [ -f "$PID_FILE" ]; then
-  : > "$PID_FILE.keep"
+  PID_KEEP="$(mktemp "${PID_FILE}.keep.XXXXXX")"
+  : > "$PID_KEEP"
   while read -r pname ppid; do
     if [ -n "${ppid:-}" ] && kill -0 "$ppid" >/dev/null 2>&1; then
-      printf '%s %s\n' "$pname" "$ppid" >> "$PID_FILE.keep"
+      printf '%s %s\n' "$pname" "$ppid" >> "$PID_KEEP"
     fi
   done < "$PID_FILE"
-  mv -f "$PID_FILE.keep" "$PID_FILE"
+  mv -f "$PID_KEEP" "$PID_FILE"
 else
   : > "$PID_FILE"
+fi
+if [ -z "${CS_HOST_TOKEN:-}" ]; then
+  CS_HOST_TOKEN="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" 2>/dev/null || true)"
+  if [ -n "$CS_HOST_TOKEN" ]; then export CS_HOST_TOKEN; fi
 fi
 echo "=== Starting Lanettirr ==="
 

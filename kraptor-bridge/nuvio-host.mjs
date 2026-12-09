@@ -1,12 +1,14 @@
 // Host side of the Nuvio plugin runtime: spawns a sandboxed worker per execution and serves its fetch bridge.
 import { Worker } from "node:worker_threads";
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import { promises as dns } from "node:dns";
 import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { pinnedFetch } from "../unified/pinned-net.mjs";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY = 6 * 1024 * 1024;
@@ -59,7 +61,7 @@ function privateIp(ip) {
 	const clean = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
 	if (net.isIPv4(clean)) {
 		const [a, b, c] = clean.split(".").map(Number);
-		return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+		return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
 	}
 	const w = parseIPv6(clean);
 	if (!w) return true;
@@ -78,9 +80,19 @@ function privateIp(ip) {
 }
 async function assertPublic(host) {
 	const clean = String(host || "").replace(/^\[|\]$/g, "");
-	if (net.isIP(clean)) { if (privateIp(clean)) throw new Error("blocked private address"); return; }
+	if (net.isIP(clean)) { if (privateIp(clean)) throw new Error("blocked private address"); return clean; }
 	const answers = await dns.lookup(clean, { all: true });
 	if (!answers.length || answers.some((a) => privateIp(a.address))) throw new Error("blocked private address");
+	const pick = answers.find((a) => a.family === 4) || answers[0];
+	return pick.address;
+}
+function stripSensitiveHeaders(obj) {
+	const out = {};
+	for (const [k, v] of Object.entries(obj || {})) {
+		if (/^(authorization|cookie|proxy-authorization)$/i.test(k)) continue;
+		out[k] = v;
+	}
+	return out;
 }
 
 async function readBodyCapped(res, maxBytes) {
@@ -145,6 +157,7 @@ async function nodeFetch(p, ua, ctx) {
 	if (p.bodyKind === "text" && p.body) body = String(p.body);
 	else if (p.bodyKind === "base64" && p.bodyBase64) body = Buffer.from(String(p.bodyBase64), "base64");
 	let curMethod = method, curBody = body;
+	let curHeaders = { ...headers };
 	for (let hop = 0; hop < 8; hop++) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		await assertPublic(url.hostname);
@@ -154,16 +167,18 @@ async function nodeFetch(p, ua, ctx) {
 		const t = setTimeout(() => ctrl.abort(), 25000);
 		const fetchSig = ctx?.signal ? AbortSignal.any([ctrl.signal, ctx.signal]) : ctrl.signal;
 		try {
-			const res = await fetch(url, { method: curMethod, headers, body: curBody, redirect: "manual", signal: fetchSig });
+			const res = await pinnedFetch(url.toString(), { method: curMethod, headers: curHeaders, body: curBody, redirect: "manual", signal: fetchSig, timeoutMs: 25000, maxBytes: MAX_BODY });
 			if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
-				try { await res.body?.cancel(); } catch {}
-				url = new URL(res.headers.get("location"), url);
-				if (!/^https?:$/.test(url.protocol)) throw new Error("bad redirect");
+				try { await res.cancel(); } catch {}
+				const nextUrl = new URL(res.headers.get("location"), url);
+				if (!/^https?:$/.test(nextUrl.protocol)) throw new Error("bad redirect");
+				if (nextUrl.origin !== url.origin) curHeaders = stripSensitiveHeaders(curHeaders);
+				url = nextUrl;
 				if (res.status === 303 || ((res.status === 301 || res.status === 302) && curMethod === "POST")) { curMethod = "GET"; curBody = undefined; }
 				continue;
 			}
 			const buf = await readBodyCapped(res, MAX_BODY);
-			const h = {}; res.headers.forEach((v, k) => { h[k.toLowerCase()] = v; });
+			const h = {}; for (const [k, v] of res.headers.entries()) { h[k.toLowerCase()] = v; }
 			return { returnValue: true, ok: res.status >= 200 && res.status < 300, status: res.status, statusText: res.statusText || "", url: url.toString(), headers: h, body: buf.toString("utf8"), bodyBase64: buf.toString("base64") };
 		} finally {
 			clearTimeout(t);
@@ -191,19 +206,29 @@ async function curlFetch(p, ua, ctx) {
 	let curUrl = new URL(String(p.url));
 	let curMethod = String(p.method || "GET").toUpperCase();
 	if (!/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(curMethod)) curMethod = "GET";
+	let curHeaders = { ...(p.headers || {}) };
 	let curInput = null;
 	if (p.bodyKind === "text" && p.body) curInput = Buffer.from(String(p.body), "utf8");
 	else if (p.bodyKind === "base64" && p.bodyBase64) curInput = Buffer.from(String(p.bodyBase64), "base64");
+	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nvh-"));
+	try { fs.chmodSync(tmpDir, 0o700); } catch {}
+	try {
 	for (let hop = 0; hop < 8; hop++) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		if (!/^https?:$/.test(curUrl.protocol)) throw new Error("unsupported scheme");
-		await assertPublic(curUrl.hostname);
+		const pinnedIp = await assertPublic(curUrl.hostname);
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
-		const id = process.pid + "-" + Date.now() + "-" + ++counter;
-		const hdr = path.join(os.tmpdir(), "nvh-" + id + ".hdr"), out = path.join(os.tmpdir(), "nvh-" + id + ".bin");
-		const args = ["-s", "-m", "30", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-X", curMethod, "-D", hdr, "-o", out, "--max-filesize", String(MAX_BODY), "-w", "%{http_code}|%{redirect_url}"];
+		const id = crypto.randomBytes(12).toString("hex");
+		const hdr = path.join(tmpDir, id + ".hdr"), out = path.join(tmpDir, id + ".bin");
+		const args = ["-s", "-g", "-m", "30", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-X", curMethod, "-D", hdr, "-o", out, "--max-filesize", String(MAX_BODY), "-w", "%{http_code}|%{redirect_url}"];
+		const bareHost = String(curUrl.hostname || "").replace(/^\[|\]$/g, "");
+		if (bareHost && !net.isIP(bareHost) && pinnedIp) {
+			const port = curUrl.port || (curUrl.protocol === "https:" ? "443" : "80");
+			const ipTok = pinnedIp.includes(":") ? "[" + pinnedIp + "]" : pinnedIp;
+			args.push("--resolve", bareHost + ":" + port + ":" + ipTok);
+		}
 		let hasUA = false;
-		for (const [k, v] of Object.entries(p.headers || {})) {
+		for (const [k, v] of Object.entries(curHeaders)) {
 			const ck = String(k || "").trim();
 			if (!/^[!#$%&'*+\-.^_\x60|~0-9a-z]+$/i.test(ck)) continue;
 			if (/^user-agent$/i.test(ck)) hasUA = true;
@@ -256,8 +281,10 @@ async function curlFetch(p, ua, ctx) {
 		const status = m ? Number(m[1]) : 0;
 		const redir = m ? m[2].trim() : "";
 		if (status >= 300 && status < 400 && redir) {
-			curUrl = new URL(redir, curUrl);
-			if (!/^https?:$/.test(curUrl.protocol)) throw new Error("bad redirect");
+			const nextUrl = new URL(redir, curUrl);
+			if (!/^https?:$/.test(nextUrl.protocol)) throw new Error("bad redirect");
+			if (nextUrl.origin !== curUrl.origin) curHeaders = stripSensitiveHeaders(curHeaders);
+			curUrl = nextUrl;
 			if (status === 303 || ((status === 301 || status === 302) && curMethod === "POST")) { curMethod = "GET"; curInput = null; }
 			continue;
 		}
@@ -268,6 +295,9 @@ async function curlFetch(p, ua, ctx) {
 		return { returnValue: true, ok: status >= 200 && status < 300, status, statusText: "", url: curUrl.toString(), headers, body: body.toString("utf8"), bodyBase64: body.toString("base64") };
 	}
 	throw new Error("too many redirects");
+	} finally {
+		try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+	}
 }
 
 const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";

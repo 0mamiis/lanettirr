@@ -30,6 +30,7 @@ import javax.net.ssl.SSLSocketFactory;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -79,6 +80,7 @@ public final class CsHostNativeServer {
     private final File appRootDir;
     private final File cacheDir;
     private final File reposFile;
+    private final String authToken;
     private final Map<String, Entry> reg = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> failedKeys = new ConcurrentHashMap<>();
     private final AtomicBoolean okHttpConfigured = new AtomicBoolean(false);
@@ -116,16 +118,42 @@ public final class CsHostNativeServer {
     }
 
     public CsHostNativeServer(Context context, File appRootDir, int port) {
+        this(context, appRootDir, port, null);
+    }
+
+    public CsHostNativeServer(Context context, File appRootDir, int port, String authToken) {
         this.appContext = context.getApplicationContext();
         this.appRootDir = appRootDir;
         this.cacheDir = new File(appRootDir, "cs-cache");
         this.reposFile = new File(new File(appRootDir, "cs-host"), "repos.txt");
         this.port = port;
+        this.authToken = initAuthToken(appRootDir, authToken);
+    }
+
+    private static String initAuthToken(File appRootDir, String provided) {
+        if (provided != null && !provided.trim().isEmpty()) return provided.trim();
+        byte[] rnd = new byte[32];
+        new java.security.SecureRandom().nextBytes(rnd);
+        String fresh = hex(rnd);
+        try {
+            File tf = new File(new File(appRootDir, "cs-host"), ".cs-host-token");
+            tf.getParentFile().mkdirs();
+            try (FileOutputStream fos = new FileOutputStream(tf)) { fos.write((fresh + "\n").getBytes(StandardCharsets.UTF_8)); }
+            tf.setReadable(false, false); tf.setReadable(true, true);
+            tf.setWritable(false, false); tf.setWritable(true, true);
+        } catch (Throwable ignored) {}
+        return fresh;
+    }
+
+    private boolean hasValidToken(Map<String, String> hdrs) {
+        String got = hdrs.get("x-cs-host-token");
+        if (got == null || got.trim().isEmpty()) return false;
+        return MessageDigest.isEqual(got.trim().getBytes(StandardCharsets.UTF_8), authToken.getBytes(StandardCharsets.UTF_8));
     }
 
     private static ExecutorService boundedPool(int maxThreads, final String name, final boolean daemon) {
         int n = Math.max(1, maxThreads);
-        ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+        ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64), r -> {
             Thread t = new Thread(r, name);
             t.setDaemon(daemon);
             return t;
@@ -185,7 +213,16 @@ public final class CsHostNativeServer {
         while (running) {
             try {
                 final Socket sock = serverSocket.accept();
-                httpPool.submit(() -> handleSocket(sock));
+                try {
+                    httpPool.submit(() -> handleSocket(sock));
+                } catch (RejectedExecutionException ree) {
+                    try {
+                        writeReply(sock.getOutputStream(), 503, "{\"error\":\"busy\"}");
+                    } catch (Throwable ignored) {
+                    } finally {
+                        try { sock.close(); } catch (Throwable ignored) {}
+                    }
+                }
             } catch (IOException e) {
                 if (running) log("accept error: " + e.getMessage());
             }
@@ -377,13 +414,13 @@ public final class CsHostNativeServer {
                 return;
             }
             if ("/sync".equals(path)) {
-                if (isBrowserCrossOrigin(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
-                workerPool.submit(this::sync);
-                writeReply(out, 200, "{\"started\":true}");
+                if (isBrowserCrossOrigin(hdrs) || !hasValidToken(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
+                try { workerPool.submit(this::sync); writeReply(out, 200, "{\"started\":true}"); }
+                catch (RejectedExecutionException ree) { writeReply(out, 503, "{\"error\":\"busy\"}"); }
                 return;
             }
             if ("/dyn-sync".equals(path) && "POST".equals(method)) {
-                if (isBrowserCrossOrigin(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
+                if (isBrowserCrossOrigin(hdrs) || !hasValidToken(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
                 JsonNode root = bodyBytes.length > 0 ? MAPPER.readTree(bodyBytes) : MAPPER.createObjectNode();
                 Map<String, List<String>> reqLangs = new LinkedHashMap<>();
                 JsonNode langsNode = root.path("langs");
@@ -402,14 +439,15 @@ public final class CsHostNativeServer {
                     }
                 }
                 if ("1".equals(q.get("async"))) {
-                    workerPool.submit(() -> syncDynamic(reqLangs));
-                    writeReply(out, 200, "{\"ok\":true,\"started\":true}");
+                    try { workerPool.submit(() -> syncDynamic(reqLangs)); writeReply(out, 200, "{\"ok\":true,\"started\":true}"); }
+                    catch (RejectedExecutionException ree) { writeReply(out, 503, "{\"error\":\"busy\"}"); }
                 } else {
                     writeReply(out, 200, json(syncDynamic(reqLangs)));
                 }
                 return;
             }
 
+            if (isBrowserCrossOrigin(hdrs) || !hasValidToken(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
             Object prov = findProvider(q.containsKey("p") ? q.get("p") : "");
             if (prov == null) { writeReply(out, 404, "{\"error\":\"unknown provider\"}"); return; }
             Entry en = entryOf(prov);
@@ -980,8 +1018,8 @@ public final class CsHostNativeServer {
     private static InetAddress resolveSafePublicAddress(URI u) throws IOException {
         if (u == null) throw new IOException("invalid URL");
         String sch = u.getScheme();
-        if (sch == null || (!sch.equalsIgnoreCase("http") && !sch.equalsIgnoreCase("https"))) {
-            throw new IOException("forbidden scheme");
+        if (sch == null || !sch.equalsIgnoreCase("https")) {
+            throw new IOException("HTTPS required: " + sch);
         }
         String host = u.getHost();
         if (host == null || host.trim().isEmpty()) throw new IOException("missing host");
@@ -1073,7 +1111,9 @@ public final class CsHostNativeServer {
                 if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) {
                     String loc = conn.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) throw new IOException("empty redirect");
-                    cur = uri.resolve(loc.trim().replace(" ", "%20")).toString();
+                    URI nextUri = uri.resolve(loc.trim().replace(" ", "%20"));
+                    if (!"https".equalsIgnoreCase(nextUri.getScheme())) throw new IOException("HTTPS downgrade blocked: " + nextUri);
+                    cur = nextUri.toString();
                     if (!isSafePublicRepoUrl(cur)) throw new IOException("forbidden redirect URL: " + cur);
                     continue;
                 }

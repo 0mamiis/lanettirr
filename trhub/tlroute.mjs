@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns';
 import net from 'node:net';
 import { isPrivateOrLoopbackIp } from '../kraptor-bridge/safe-curl.mjs';
+import { pinnedFetch, toPinnedFfmpegUrl } from '../unified/pinned-net.mjs';
 
 const ALLOWED_LOCAL_PORTS = new Set([String(process.env.BRIDGE_PORT || 7000), String(process.env.EGRESS_PORT || 7301), String(process.env.MEGA_PORT || 17410)]);
 const ALLOWED_LOCAL_PATH_RE = /^\/(?:[0-9a-f]{16,}\/)?(?:px(?:\/|$)|tx\/|p\/|tl\/|mx\/)/;
@@ -47,25 +48,25 @@ async function resolveSafeMxSourceUrl(raw, maxRedirects = 5) {
   for (let hop = 0; hop < maxRedirects; hop++) {
     let r;
     try {
-      r = await fetch(cur, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(10000) });
+      r = await pinnedFetch(cur, { method: 'HEAD', redirect: 'manual', timeoutMs: 10000, isAllowedLocal: isAllowedLocalMxUrl });
       if (r.status === 405 || r.status === 501) {
-        try { await r.body?.cancel(); } catch {}
-        r = await fetch(cur, { method: 'GET', headers: { range: 'bytes=0-0' }, redirect: 'manual', signal: AbortSignal.timeout(10000) });
+        try { await r.cancel(); } catch {}
+        r = await pinnedFetch(cur, { method: 'GET', headers: { range: 'bytes=0-0' }, redirect: 'manual', timeoutMs: 10000, isAllowedLocal: isAllowedLocalMxUrl });
       }
     } catch {
-      return cur;
+      return null;
     }
-    try { await r.body?.cancel(); } catch {}
+    try { await r.cancel(); } catch {}
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
-      if (!loc) return cur;
+      if (!loc) return await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
       let next;
       try { next = new URL(loc, cur).href; } catch { return null; }
       if (!(await isSafeMxSourceAsync(next))) return null;
       cur = next;
       continue;
     }
-    return cur;
+    return await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
   }
   return null;
 }
