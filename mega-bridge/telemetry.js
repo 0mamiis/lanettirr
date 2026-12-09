@@ -176,15 +176,24 @@ function createTelemetryManager(opts = {}) {
     return id;
   }
 
+  const CONSENT_POLICY_VERSION = 2;
+
   function getPersistedState() {
     const prefs = readPrefsSafe();
-    const diskConsent = typeof prefs.telemetryConsent === 'boolean' ? prefs.telemetryConsent : null;
-    const diskConsentAt = Number.isFinite(prefs.telemetryConsentAt) ? prefs.telemetryConsentAt : null;
+    const policyVer = Number(prefs.telemetryPolicyVersion) || 0;
+    const diskConsent = (policyVer >= CONSENT_POLICY_VERSION && typeof prefs.telemetryConsent === 'boolean')
+      ? prefs.telemetryConsent
+      : null;
+    const diskConsentAt = (policyVer >= CONSENT_POLICY_VERSION && Number.isFinite(prefs.telemetryConsentAt))
+      ? prefs.telemetryConsentAt
+      : null;
     if (diskConsent !== null) {
       memConsent = diskConsent;
       if (diskConsentAt !== null) memConsentAt = diskConsentAt;
+    } else if (memConsent === null) {
+      memConsent = true;
     }
-    const consent = diskConsent !== null ? diskConsent : memConsent;
+    const consent = diskConsent !== null ? diskConsent : (memConsent !== null ? memConsent : true);
     const consentAt = diskConsentAt !== null ? diskConsentAt : memConsentAt;
     const diskLastTelemetryAt = Number.isFinite(prefs.lastTelemetryAt) ? prefs.lastTelemetryAt : null;
     if (diskLastTelemetryAt !== null && (memLastTelemetryAt === null || diskLastTelemetryAt > memLastTelemetryAt)) {
@@ -531,6 +540,7 @@ function createTelemetryManager(opts = {}) {
         installId,
         telemetryConsent: consent,
         telemetryConsentAt: now,
+        telemetryPolicyVersion: CONSENT_POLICY_VERSION,
       });
     } catch (err) {
       persisted = false;
@@ -554,6 +564,9 @@ function createTelemetryManager(opts = {}) {
     const cleanReason = typeof reason === 'string' ? reason.trim() : '';
     if (!cleanReason) {
       return { ok: false, status: 400, error: 'A bug report reason is required.' };
+    }
+    if (acceptLogs !== true) {
+      return { ok: false, status: 400, error: 'Including logs is required to submit a bug report.' };
     }
     const ingest = getIngestConfig();
     if (!ingest.enabled) {

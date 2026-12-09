@@ -468,3 +468,59 @@ test('PROXY_HMAC_KEY persists across restarts so restored mux/proxy tokens stay 
   const parsed = JSON.parse(String(res.stdout || '').trim());
   assert.equal(parsed?.u, 'https://cdn.example.com/ep6.m3u8');
 });
+
+test('mixOnly skips individual language hubs on /nuvio-repo/hub/* and bare /nuvio-repo/manifest.json uses saved config', async () => {
+  const prevSaved = JSON.parse((await request('/api/saved-config')).body).cfg || '';
+  try {
+    const saveRes = await request('/api/save-config', 'POST', JSON.stringify({
+      cfg: 'langs=en,tr&mix=1&mixm=mixhub&mixonly=1',
+    }));
+    assert.equal(saveRes.status, 200);
+
+    // Both /saved/nuvio-repo/manifest.json and bare /nuvio-repo/manifest.json reflect saved mixonly=1
+    for (const manifestPath of ['/saved/nuvio-repo/manifest.json', '/nuvio-repo/manifest.json']) {
+      const mRes = await request(manifestPath);
+      assert.equal(mRes.status, 200);
+      const ids = JSON.parse(mRes.body).scrapers.map(s => s.id);
+      assert.ok(ids.includes('hub_mix'), manifestPath + ' should include hub_mix');
+      assert.ok(!ids.includes('hub_en'), manifestPath + ' should omit hub_en when mixonly=1');
+      assert.ok(!ids.includes('hub_tr'), manifestPath + ' should omit hub_tr when mixonly=1');
+    }
+
+    // Explicit /c/<cfg> URL still uses URL-baked config independently of saved-config.json
+    const bakedRes = await request('/c/langs=en,tr&mix=1&mixm=mixhub/nuvio-repo/manifest.json');
+    assert.equal(bakedRes.status, 200);
+    const bakedIds = JSON.parse(bakedRes.body).scrapers.map(s => s.id);
+    assert.ok(bakedIds.includes('hub_mix') && bakedIds.includes('hub_en') && bakedIds.includes('hub_tr'));
+
+    // Cached Nuvio scrapers hitting /hub/en or /hub/tr return [] immediately when mixonly=1 is enabled
+    for (const hubPath of [
+      '/saved/nuvio-repo/hub/en?tmdbId=66732&mediaType=tv&season=1&episode=1',
+      '/saved/nuvio-repo/hub/tr?tmdbId=66732&mediaType=tv&season=1&episode=1',
+      '/nuvio-repo/hub/en?tmdbId=1300968&mediaType=movie',
+      '/nuvio-repo/hub/tr?tmdbId=1300968&mediaType=movie',
+      '/c/langs=en,tr&mix=1&mixm=mixhub&mixonly=1/nuvio-repo/hub/en?tmdbId=1300968&mediaType=movie',
+    ]) {
+      const t0 = Date.now();
+      const hRes = await request(hubPath);
+      assert.equal(hRes.status, 200, hubPath);
+      assert.deepEqual(JSON.parse(hRes.body), [], hubPath + ' must skip individual hub when mixonly=1');
+      assert.ok(Date.now() - t0 < 2000, hubPath + ' should return immediately without scraping');
+    }
+
+    // Disabled language hub and disabled Mix Hub also return [] immediately
+    const disabledLangRes = await request('/c/langs=tr&mix=0/nuvio-repo/hub/en?tmdbId=1300968&mediaType=movie');
+    assert.equal(disabledLangRes.status, 200);
+    assert.deepEqual(JSON.parse(disabledLangRes.body), []);
+
+    const disabledMixRes = await request('/c/langs=en,tr&mix=0/nuvio-repo/hub/mix?tmdbId=1300968&mediaType=movie');
+    assert.equal(disabledMixRes.status, 200);
+    assert.deepEqual(JSON.parse(disabledMixRes.body), []);
+
+    const hubModeMixRes = await request('/c/langs=en,tr&mix=1&mixm=hub/nuvio-repo/hub/mix?tmdbId=1300968&mediaType=movie');
+    assert.equal(hubModeMixRes.status, 200);
+    assert.deepEqual(JSON.parse(hubModeMixRes.body), []);
+  } finally {
+    await request('/api/save-config', 'POST', JSON.stringify({ cfg: prevSaved }));
+  }
+});

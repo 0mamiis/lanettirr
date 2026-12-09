@@ -194,9 +194,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const hubSeqOn = cfg.hubSeq ? 'checked' : '';
   const failoverOn = cfg.failover ? 'checked' : '';
   const failoverSec = Number.isInteger(cfg.failoverSec) ? cfg.failoverSec : 15;
-  const timeoutSec = Number.isInteger(cfg.timeoutSec) ? cfg.timeoutSec : 25;
+  const timeoutSec = Number.isInteger(cfg.timeoutSec) ? cfg.timeoutSec : 20;
   const mixOn = cfg.mixOn ? 'checked' : '';
-  const mixMode = cfg.mixMode === 'mixhub' ? 'mixhub' : 'hub';
+  const mixMode = cfg.mixMode === 'hub' ? 'hub' : 'mixhub';
   const mixOnlyOn = cfg.mixOnly ? 'checked' : '';
   const mixLim = Math.min(3, Math.max(1, Number.isInteger(cfg.mixLim) ? cfg.mixLim : 1));
   const mixBy = cfg.mixBy || 'qual';
@@ -426,18 +426,35 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.h-chip.is-drag{opacity:.45;border-color:var(--primary)}' +
     '.h-chip.is-over{border-color:var(--primary);background:var(--primary-soft)}' +
     '.h-num{font-size:11px;font-weight:700;color:var(--primary);font-variant-numeric:tabular-nums}' +
-    '.sort-box{padding:14px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);margin-bottom:14px}' +
-    '.sort-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}' +
-    '.sort-list{display:flex;flex-wrap:wrap;gap:7px}' +
-    '.s-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:5px;font-size:12px;font-weight:600;background:var(--surface);border:1px solid var(--primary);color:var(--fg);cursor:grab;user-select:none;box-shadow:var(--shadow-sm)}' +
-    '.s-chip.is-off{border-color:var(--border);opacity:.55;box-shadow:none}' +
+    '.sort-box{padding:12px 14px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);margin-bottom:12px}' +
+    '.hub-sort-ctrl{min-width:220px;flex:0 1 280px}' +
+    '@media (max-width:680px){.hub-sort-ctrl{min-width:0;width:100%;flex:1 1 auto}}' +
+    '.sort-top{display:flex;flex-direction:column;align-items:stretch;gap:7px;margin-bottom:10px}' +
+    '.sort-list{display:flex;flex-direction:column;gap:0;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden}' +
+    '.s-chip{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 10px;border-radius:0;font-size:12.5px;font-weight:600;background:transparent;border:0;color:var(--fg);cursor:grab;user-select:none;transition:background .12s,opacity .12s}' +
+    '.s-chip + .s-chip{border-top:1px solid var(--border)}' +
+    '.s-chip:active{cursor:grabbing}' +
+    '.s-chip:hover{background:var(--surface-2)}' +
+    '.s-chip.is-off{background:var(--surface-2);opacity:.52}' +
     '.s-chip.is-drag{opacity:.4}' +
-    '.s-chip.is-over{background:var(--primary-soft)}' +
-    '.s-dir{border:1px solid var(--border-strong);border-radius:3px;background:var(--surface-2);color:var(--primary);font-size:11px;font-weight:600;padding:2px 7px;cursor:pointer;font-family:inherit;transition:border-color .12s}' +
-    '.s-dir:hover{border-color:var(--primary)}' +
-    '.s-on{border:0;border-radius:3px;background:transparent;color:var(--fg-muted);font-size:12px;cursor:pointer;padding:2px 4px;font-family:inherit}' +
-    '.s-on:hover{color:var(--fg);background:var(--surface-2)}' +
-    '.repo-groups{display:flex;flex-direction:column;gap:8px;max-height:540px;overflow-y:auto;overflow-x:hidden;padding-inline-end:4px;-webkit-overflow-scrolling:touch}' +
+    '.s-chip.is-over{background:var(--sel-bg)}' +
+    '.s-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1}' +
+    '.s-grip{display:inline-flex;align-items:center;color:var(--fg-muted);opacity:.5;flex-shrink:0}' +
+    '.s-rank{display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:6px;font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;background:var(--primary);color:var(--primary-fg);flex-shrink:0}' +
+    '.s-chip.is-off .s-rank{background:var(--surface-3);color:var(--fg-muted)}' +
+    '.s-name{font-size:12.5px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.s-right{display:flex;align-items:center;gap:6px;flex-shrink:0}' +
+    '.s-dir{min-width:54px;height:24px;border:1px solid var(--border);border-radius:7px;background:var(--surface-2);color:var(--fg);font-size:11px;font-weight:600;padding:0 8px;cursor:pointer;font-family:inherit;text-align:center;transition:border-color .12s,background .12s}' +
+    '.s-dir:hover{border-color:var(--border-sel);background:var(--surface-3)}' +
+    '.s-move{display:inline-flex;align-items:center;border:1px solid var(--border);border-radius:7px;overflow:hidden;background:var(--surface-2)}' +
+    '.s-move .mv-btn{width:22px;height:22px;padding:0;border:0;border-radius:0;background:transparent;color:var(--fg-muted);font-size:11px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer}' +
+    '.s-move .mv-btn + .mv-btn{border-inline-start:1px solid var(--border)}' +
+    '.s-move .mv-btn:hover:not(:disabled){background:var(--surface-3);color:var(--fg)}' +
+    '.s-move .mv-btn:disabled{opacity:.3;cursor:default}' +
+    '.s-on{width:19px;height:19px;border-radius:5px;border:1.5px solid var(--primary);background:var(--primary);color:var(--primary-fg);font-size:11px;font-weight:700;cursor:pointer;padding:0;display:inline-flex;align-items:center;justify-content:center;font-family:inherit;transition:background .12s,border-color .12s}' +
+    '.s-chip.is-off .s-on{background:transparent;border-color:var(--border-strong);color:transparent}' +
+    '.s-chip.is-off .s-on:hover{border-color:var(--fg-muted)}' +
+    '.repo-groups{display:flex;flex-direction:column;gap:8px;max-height:540px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}' +
     '.repo-group{border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-2);flex-shrink:0;overflow:hidden}' +
     '.repo-ghead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;background:var(--surface);cursor:pointer;user-select:none;transition:background .12s}' +
     '.repo-ghead:hover{background:var(--surface-2)}' +
@@ -572,19 +589,19 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.don-status.is-show{display:inline-flex;align-items:center}' +
     '.don-row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px;padding:11px 12px;border-radius:6px;transition:transform .12s,filter .12s}' +
     '.don-row.is-xlayer{background:#3f3f46;border:1px solid #71717a}' +
-    '.don-row.is-tron{background:#b91c1c;border:1px solid #f87171}' +
+    '.don-row.is-arbitrum{background:#1b4d89;border:1px solid #28a0f0}' +
     '.don-net-lbl{display:inline-flex;align-items:center;gap:7px;font-size:12px;font-weight:800;color:#fff;letter-spacing:.01em}' +
     '.don-net-ico{display:block;flex-shrink:0;color:#fff}' +
     '.don-copy{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:4px;border:0;color:#fff;font:inherit;font-size:11.5px;font-weight:700;cursor:pointer;transition:background .15s,transform .08s}' +
     '.don-copy:active{transform:translateY(1px)}' +
     '.don-row.is-xlayer .don-copy{background:#52525b}' +
     '.don-row.is-xlayer .don-copy:hover{background:#71717a}' +
-    '.don-row.is-tron .don-copy{background:#dc2626}' +
-    '.don-row.is-tron .don-copy:hover{background:#ef4444}' +
+    '.don-row.is-arbitrum .don-copy{background:#28a0f0}' +
+    '.don-row.is-arbitrum .don-copy:hover{background:#38bdf8}' +
     '.don-copy.is-done{background:#22c55e!important}' +
     '.don-addr{grid-column:1/-1;display:block;padding:8px 10px;border-radius:4px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11.5px;font-weight:600;word-break:break-all;user-select:all;line-height:1.4}' +
     '.don-row.is-xlayer .don-addr{background:#18181b;border:1px solid #52525b;color:#f4f4f5}' +
-    '.don-row.is-tron .don-addr{background:#450a0a;border:1px solid #ef4444;color:#fee2e2}' +
+    '.don-row.is-arbitrum .don-addr{background:#0d223d;border:1px solid #28a0f0;color:#e0f2fe}' +
     '.tel-badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:var(--r-sm);font-size:11.5px;font-weight:700;border:1px solid var(--border);white-space:nowrap}' +
     '.tel-badge.is-on{background:var(--ok);border-color:var(--ok);color:#fff}' +
     '.tel-badge.is-off{background:var(--surface-3);border-color:var(--border-strong);color:var(--fg-muted)}' +
@@ -593,6 +610,18 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.support-row .lim-info{flex:1;min-width:220px}' +
     '.support-btn{height:38px;padding:0 15px;flex-shrink:0}' +
     '.tel-inline-msg{font-size:12px;font-weight:600;color:var(--ok);min-height:0}' +
+    '.sup-social-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}' +
+    '.sup-social-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px;border-radius:16px;text-decoration:none;color:#fff;transition:transform .12s,filter .15s,border-color .15s}' +
+    '.sup-social-card:hover{transform:translateY(-1px);filter:brightness(1.07)}' +
+    '.sup-social-card.is-discord{background:linear-gradient(135deg,#5865f2 0%,#4752c4 100%);border:1px solid rgba(165,180,252,.32)}' +
+    '.sup-social-card.is-github{background:linear-gradient(135deg,#27272a 0%,#18181b 100%);border:1px solid rgba(161,161,170,.28)}' +
+    '.sup-social-left{display:flex;align-items:center;gap:12px;min-width:0}' +
+    '.sup-social-ico{width:38px;height:38px;border-radius:11px;background:rgba(255,255,255,.14);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:#fff}' +
+    '.sup-social-txt{display:flex;flex-direction:column;gap:2px;min-width:0}' +
+    '.sup-social-name{font-size:14px;font-weight:700;color:#fff;line-height:1.2}' +
+    '.sup-social-sub{font-size:11.5px;color:rgba(255,255,255,.82);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.sup-social-arr{flex-shrink:0;opacity:.75;color:#fff}' +
+    '@media (max-width:600px){.sup-social-grid{grid-template-columns:1fr}}' +
     '.tel-inline-msg.is-err{color:var(--danger)}' +
     '.tel-inline-msg:empty{display:none}' +
     '.modal-backdrop{position:fixed;top:0;right:0;bottom:0;left:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(7,10,18,.74)}' +
@@ -682,9 +711,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '.seg{display:flex;width:100%}' +
       '.seg button{flex:1;padding:10px 6px;min-height:40px;font-size:12.5px;text-align:center}' +
       '.switch-wrap{min-height:36px}' +
-      '.h-chip,.s-chip{padding:6px 8px;gap:6px}' +
+      '.h-chip{padding:6px 8px;gap:6px}' +
+      '.s-chip{padding:8px 10px;gap:8px}' +
       '.mv-btn{min-width:28px;min-height:28px;font-size:16px;display:inline-flex;align-items:center;justify-content:center;background:var(--surface-2);border:1px solid var(--border)}' +
-      '.s-dir,.s-on{min-height:28px;padding:4px 8px;font-size:12px}' +
+      '.s-move .mv-btn{min-width:30px;min-height:30px;font-size:13px;border:0;background:transparent}' +
+      '.s-dir{min-height:30px;padding:0 10px;font-size:12px}' +
+      '.s-on{width:24px;height:24px}' +
       '.inst-url{padding:10px;font-size:11.5px;line-height:1.45}' +
       '.btn{min-height:44px;font-size:14px}' +
       '.inst-actions{grid-template-columns:1fr}' +
@@ -712,14 +744,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.topnav-home:focus-visible{outline:2px solid var(--border-sel);outline-offset:3px}' +
     '.topnav-brand .brand-logo{width:36px;height:36px;border-radius:12px;border-color:var(--border)}' +
     '.side-name{font-size:18px;font-weight:700;color:var(--fg)}' +
-    '.topnav-brand .hdr-discord{margin-inline-start:2px;width:32px;height:32px;border-radius:10px;background:rgba(88,101,242,.12);filter:none}' +
-    '.topnav-brand .hdr-discord:hover{background:rgba(88,101,242,.22);transform:translateY(-1px);filter:none}' +
-    '.topnav-brand .hdr-discord svg{width:18px;height:18px}' +
-    '.topnav-social{display:inline-flex;align-items:center;gap:6px;margin-inline-start:2px}' +
-    '.topnav-brand .hdr-github{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:10px;background:var(--sel-chip);color:var(--fg);text-decoration:none;flex-shrink:0;transition:transform .14s ease,background .14s ease,color .14s ease}' +
-    '.topnav-brand .hdr-github:hover{background:var(--border-strong);transform:translateY(-1px)}' +
+    '.topnav-brand .hdr-discord{margin-inline-start:0;width:auto;height:auto;padding:2px;border-radius:0;background:transparent;filter:none}' +
+    '.topnav-brand .hdr-discord:hover{background:transparent;color:#7983f5;transform:scale(1.12);filter:none}' +
+    '.topnav-brand .hdr-discord svg{width:23px;height:23px;display:block}' +
+    '.topnav-social{display:inline-flex;align-items:center;gap:10px;margin-inline-start:6px}' +
+    '.topnav-brand .hdr-github{display:inline-flex;align-items:center;justify-content:center;width:auto;height:auto;padding:2px;border-radius:0;background:transparent;color:var(--fg);text-decoration:none;flex-shrink:0;transition:transform .14s ease,opacity .14s ease,color .14s ease}' +
+    '.topnav-brand .hdr-github:hover{background:transparent;opacity:.85;transform:scale(1.12)}' +
     '.topnav-brand .hdr-github:active{transform:scale(.98)}' +
-    '.topnav-brand .hdr-github svg{width:18px;height:18px;display:block}' +
+    '.topnav-brand .hdr-github svg{width:23px;height:23px;display:block}' +
     '.topnav-social .hdr-discord{margin-inline-start:0}' +
     '.apk-ctrls{display:none;align-items:center;gap:6px;margin-inline-start:auto;flex-shrink:0}' +
     '.apk-ctrls.is-on{display:inline-flex}' +
@@ -730,7 +762,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.apk-dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex-shrink:0}' +
     '.apk-pill-warn{background:rgba(255,200,87,.14);border-color:rgba(255,200,87,.35);color:#ffc857}' +
     '.apk-pill-stop{background:rgba(227,106,138,.14);border-color:rgba(227,106,138,.35);color:#e36a8a}' +
-    '@media (max-width:460px){.topnav-brand{gap:7px}.topnav-home{gap:8px}.topnav-brand .brand-logo{width:30px;height:30px;border-radius:10px}.side-name{font-size:15.5px}.topnav-brand .hdr-github,.topnav-brand .hdr-discord{width:28px;height:28px;border-radius:9px}.topnav-brand .hdr-github svg,.topnav-brand .hdr-discord svg{width:15px;height:15px}.apk-ctrls{gap:5px}.apk-pill{height:28px;padding:0 8px;font-size:11px}}' +
+    '@media (max-width:460px){.topnav-brand{gap:7px}.topnav-home{gap:8px}.topnav-brand .brand-logo{width:30px;height:30px;border-radius:10px}.side-name{font-size:15.5px}.topnav-brand .hdr-github,.topnav-brand .hdr-discord{width:auto;height:auto}.topnav-brand .hdr-github svg,.topnav-brand .hdr-discord svg{width:19px;height:19px}.apk-ctrls{gap:5px}.apk-pill{height:28px;padding:0 8px;font-size:11px}}' +
     '.topnav-nav{display:inline-flex;align-items:center;gap:4px;padding:4px;border-radius:16px;background:var(--surface);border:1px solid var(--border);box-shadow:0 4px 18px -12px rgba(0,0,0,.22);max-width:100%;overflow-x:auto;scrollbar-width:none}' +
     '.topnav-nav::-webkit-scrollbar{display:none}' +
     '.nav-item{display:inline-flex;align-items:center;gap:8px;height:38px;padding:0 14px;border-radius:12px;color:var(--fg-muted);text-decoration:none;font-size:13.5px;font-weight:500;line-height:1;white-space:nowrap;flex-shrink:0;transition:background .16s cubic-bezier(.2,0,0,1),color .16s cubic-bezier(.2,0,0,1),box-shadow .16s cubic-bezier(.2,0,0,1)}' +
@@ -748,7 +780,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.hdr-install{display:none;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:999px;background:var(--primary);color:var(--primary-fg);font-size:13px;font-weight:600;text-decoration:none;white-space:nowrap}' +
     '.hdr-install:hover{background:var(--primary-hover)}' +
     '.hdr-install svg{width:16px;height:16px}' +
-    '.upd-bar{border-radius:11px;background:var(--surface-2);border-color:var(--border);padding:0 10px;min-height:36px;gap:4px;box-shadow:none}' +
+    '.upd-bar{border-radius:12px;background:var(--surface);border-color:var(--border);padding:0 10px;min-height:36px;gap:4px;box-shadow:none}' +
     '.upd-top{gap:6px;flex-wrap:nowrap}' +
     '.upd-left{font-size:12px;font-weight:600;gap:6px;font-variant-numeric:tabular-nums}' +
     '.upd-dot{width:6px;height:6px}' +
@@ -762,7 +794,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.ui-lang-sel{height:36px;border-radius:12px;background:var(--surface);border-color:var(--border)}' +
     '.hui-select__trigger{border-radius:12px;background:var(--surface-2);border-color:var(--border)}' +
     '.hui-select--compact .hui-select__trigger{height:36px;min-height:36px;padding:0 11px;font-size:12.5px}' +
-    '.hdr-ctrls .icon-btn{width:36px;height:36px;padding:0;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);color:var(--fg-2)}' +
+    '.hdr-ctrls .icon-btn{width:36px;height:36px;padding:0;border-radius:12px;background:var(--surface);border:1px solid var(--border);color:var(--fg-2)}' +
     '.hdr-ctrls .icon-btn:hover{background:var(--surface-3);border-color:var(--border-strong);transform:none}' +
     '.hdr-ctrls .icon-btn svg{width:20px;height:20px}' +
     '.hui-select--compact .hui-select__trigger{background:var(--surface);}' +
@@ -797,6 +829,41 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.search-inp,.src-search,.bl-inp,.suggest-inp,.bug-textarea,.sel{border-radius:14px;background:var(--surface-2);border-color:var(--border)}' +
     '.search-inp:focus,.bl-inp:focus,.sel:focus,.bug-textarea:focus,.src-search:focus{background:var(--surface);border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
     '.setting-block{background:var(--surface-2);border-color:var(--border);border-radius:16px;padding:14px 16px}' +
+    '.opt-stack{display:flex;flex-direction:column;gap:12px}' +
+    '.bl-box{background:var(--surface-2);border:1px solid var(--border);border-radius:16px;overflow:hidden}' +
+    '.bl-box-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 16px;border-bottom:1px solid var(--border);flex-wrap:wrap}' +
+    '.bl-box-title{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--fg)}' +
+    '.bl-box-body{padding:12px 14px;display:flex;flex-direction:column;gap:10px}' +
+    '.bl-box .bl-form{margin-bottom:0}' +
+    '.bl-box .bl-inp{background:var(--surface);border-radius:12px;height:38px;border:1px solid var(--border)}' +
+    '.bl-box .bl-form .btn{height:38px;border-radius:12px}' +
+    '.bl-box .bl-item{background:var(--surface);border-radius:12px;padding:10px 14px;transition:border-color .12s}' +
+    '.bl-box .bl-item:hover{border-color:var(--border-strong)}' +
+    '.bl-box .bl-tag{border-radius:999px;padding:2px 8px}' +
+    '.bl-del{height:30px;padding:0 13px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg-muted)}' +
+    '.bl-del:hover{border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}' +
+    '.mix-head-text{display:flex;flex-direction:column;gap:2px;min-width:0}' +
+    '.mix-head-sub{font-size:11.5px;font-weight:400;line-height:1.35;color:var(--fg-muted)}' +
+    '#sec-mix .panel-head{flex-wrap:nowrap;align-items:center;gap:16px}' +
+    '#sec-mix .panel-title-wrap{flex:1;min-width:0;align-items:center}' +
+    '#sec-mix.is-mix-off .panel-head{border-bottom:0}' +
+    '#sec-mix .panel-actions{gap:10px;flex-shrink:0}' +
+    '#sec-mix .panel-actions .switch-wrap{gap:0}' +
+    '.mix-group{background:var(--surface-2);border:1px solid var(--border);border-radius:16px;overflow:hidden}' +
+    '.mix-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 16px}' +
+    '.mix-row + .mix-row,.mix-row-sep{border-top:1px solid var(--border)}' +
+    '.mix-row-col{display:flex;flex-direction:column;gap:8px;padding:12px 16px;border-top:1px solid var(--border)}' +
+    '.mix-row-top{display:flex;align-items:center;justify-content:space-between;gap:14px}' +
+    '.mix-info{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}' +
+    '.mix-info .lim-title{margin:0;font-size:13px;font-weight:600;color:var(--fg)}' +
+    '.mix-info .lim-hint{margin:0;font-size:11.5px;line-height:1.4;color:var(--fg-muted)}' +
+    '.mix-ctrl{flex-shrink:0;display:inline-flex;align-items:center}' +
+    '.mix-ctrl .switch-wrap{gap:0}' +
+    '.mix-prio-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:14px 16px;background:var(--surface-2);border:1px solid var(--border);border-radius:16px}' +
+    '.mix-prio-col{display:flex;flex-direction:column;gap:6px;min-width:0}' +
+    '.mix-prio-col .lim-title{margin:0;font-size:12.5px;font-weight:600;color:var(--fg)}' +
+    '.mix-prio-col .lim-hint{margin:0;font-size:11px;line-height:1.35;color:var(--fg-muted)}' +
+    '@media (max-width:680px){#sec-mix .panel-head{flex-wrap:wrap}.mix-row,.mix-row-top{flex-direction:column;align-items:stretch;gap:10px}.mix-ctrl{justify-content:flex-end}.mix-prio-grid{grid-template-columns:1fr}}' +
     '.sort-box,.hub-order-box{border-radius:16px;border-color:var(--border)}' +
     '.lang-item,.qual-item,.qlim-card,.bl-item{border-radius:12px;border-color:var(--border)}' +
     '.lang-item:hover,.qual-item:hover{border-color:var(--border-strong)}' +
@@ -813,9 +880,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.stepper{border-radius:12px;border-color:var(--border)}' +
     '.qchip{border-radius:999px;background:var(--surface);border-color:var(--border);padding:0 14px}' +
     '.qchip.is-active{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg)}' +
-    '.h-chip,.s-chip{border-radius:12px}' +
-    '.s-chip{border-color:var(--border-sel)}' +
-    '.s-dir{border-radius:8px;color:var(--fg)}' +
+    '.h-chip{border-radius:12px}' +
+    '.s-dir{border-radius:7px;color:var(--fg)}' +
+    '#sortPresets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;width:100%}' +
+    '#sortPresets .qchip{height:28px;padding:0 10px;font-size:11.5px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '@media (max-width:680px){#sortPresets{display:flex;flex-wrap:wrap}#sortPresets .qchip{flex:1 1 auto}}' +
     '.seg{border-radius:14px;background:var(--surface-2);padding:4px;border-color:var(--border)}' +
     '.seg button{border-radius:10px;padding:8px 12px}' +
     '.seg button.is-active{background:var(--surface-3);color:var(--fg);box-shadow:none}' +
@@ -861,30 +930,41 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.qr-svg-wrap svg{display:block;width:152px;height:152px;shape-rendering:crispEdges}' +
     '.qr-hint{font-size:11px;color:var(--fg-muted);text-align:center;line-height:1.35;margin:0}' +
     '.cr-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}' +
-    '.cr-seg{display:inline-flex;background:var(--surface-2);border:1px solid var(--border);border-radius:11px;padding:3px;gap:3px;flex-shrink:0}' +
-    '.cr-seg button{height:32px;padding:0 11px;border:0;border-radius:8px;background:transparent;color:var(--fg-muted);font-size:12px;font-weight:700;cursor:pointer}' +
-    '.cr-seg button.is-active{background:var(--primary);color:var(--primary-fg)}' +
-    '.cr-inp{flex:1 1 200px;min-width:0;height:38px;padding:0 12px;border-radius:11px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);font-size:12.5px;outline:none}' +
-    '.cr-inp:focus{border-color:var(--border-sel)}' +
+    '.cr-form-m3u{display:grid;grid-template-columns:minmax(185px,0.9fr) minmax(220px,1.5fr) auto auto;gap:8px;align-items:center;margin-bottom:12px}' +
+    '.cr-seg{display:inline-flex;align-items:center;height:40px;background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:3px;gap:2px;flex-shrink:0}' +
+    '.cr-seg button{height:32px;padding:0 12px;border:0;border-radius:9px;background:transparent;color:var(--fg-muted);font-size:12px;font-weight:600;cursor:pointer;transition:background .12s,color .12s}' +
+    '.cr-seg button:hover{color:var(--fg)}' +
+    '.cr-seg button.is-active{background:var(--surface);color:var(--fg);box-shadow:var(--shadow-sm)}' +
+    '.cr-inp{flex:1 1 220px;min-width:0;height:40px;padding:0 13px;border-radius:12px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg);font-size:12.5px;outline:none;transition:border-color .12s,background .12s,box-shadow .12s}' +
+    '.cr-inp:focus{background:var(--surface);border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
+    '.cr-btn{height:40px;padding:0 16px;border-radius:12px;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}' +
     '.cr-list{display:flex;flex-direction:column;gap:8px}' +
+    '.cr-list > .count.is-plain{display:block;width:100%;padding:15px 14px;border-radius:12px;border:1px dashed var(--border-strong);background:var(--surface-2);text-align:center;font-size:12px;color:var(--fg-muted)}' +
     '.cr-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border)}' +
     '.cr-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}' +
     '.cr-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}' +
     '.cr-badge{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--sel-chip);color:var(--fg);text-transform:uppercase}' +
     '.cr-name{font-size:12.5px;font-weight:600;color:var(--fg)}' +
     '.cr-url{font-size:11px;color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
-    '.cr-msg{font-size:12px;margin-top:8px;min-height:16px;color:var(--fg-muted)}' +
+    '.cr-msg{font-size:12px;margin-top:8px;min-height:0;color:var(--fg-muted)}' +
+    '.cr-msg:empty{display:none;margin-top:0}' +
+    '@media (max-width:740px){.cr-form-m3u{grid-template-columns:1fr 1fr}.cr-form-m3u #m3uNameInp,.cr-form-m3u #m3uUrlInp{grid-column:1/-1}}' +
     '.cr-msg.is-ok{color:var(--ok)}' +
     '.cr-msg.is-err{color:var(--danger)}' +
     '.bk-actions{display:flex;flex-wrap:wrap;gap:8px}' +
     '.bk-actions .btn{height:38px;padding:0 14px;font-size:12.5px}' +
+    '.bk-actions .btn-reset{border-color:var(--border-strong);color:var(--fg-muted)}' +
+    '.bk-actions .btn-reset:hover{border-color:var(--danger);color:var(--danger);background:var(--danger-soft)}' +
+    '.btn-danger{background:var(--danger);color:#fff;border:0;box-shadow:none}' +
+    '.btn-danger:hover{filter:brightness(1.08)}' +
     '.bk-paste{margin-top:10px;display:flex;flex-direction:column;gap:8px}' +
     '.bk-paste.hidden{display:none}' +
     '.bk-ta{width:100%;min-height:96px;padding:10px 12px;border-radius:12px;border:1px solid var(--border-strong);background:var(--code-bg);color:var(--fg);font-family:ui-monospace,Consolas,monospace;font-size:11.5px;resize:vertical;outline:none}' +
-    '.trcat-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}' +
+    '.trcat-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}' +
     '.trcat-chips.hidden{display:none}' +
-    '.trcat-chip{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;user-select:none;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--fg-muted);transition:background .15s,border-color .15s,color .15s}' +
-    '.trcat-chip.is-on{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
+    '.trcat-chip{display:inline-flex;align-items:center;height:30px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:500;cursor:pointer;user-select:none;background:var(--surface);border:1px solid var(--border);color:var(--fg-muted);transition:background .15s,border-color .15s,color .15s}' +
+    '.trcat-chip:hover{border-color:var(--border-strong);color:var(--fg)}' +
+    '.trcat-chip.is-on{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg);font-weight:600}' +
     'button:focus,a:focus,input:focus,select:focus,textarea:focus,[tabindex]:focus,.lang-item:focus-within,.qual-item:focus-within,.switch-wrap:focus-within,.trcat-chip:focus-within{outline:2.5px solid var(--fg);outline-offset:2px;box-shadow:0 0 0 5px rgba(255,255,255,.16)}' +
     'button:focus:not(:focus-visible),a:focus:not(:focus-visible),input:focus:not(:focus-visible),select:focus:not(:focus-visible),textarea:focus:not(:focus-visible),[tabindex]:focus:not(:focus-visible){outline:none;box-shadow:none}' +
     '.tv-remote-bar{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;border-radius:14px;background:rgba(124,92,255,.14);border:1px solid rgba(124,92,255,.45);color:var(--fg);font-size:12.5px;line-height:1.45}' +
@@ -893,10 +973,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.tv-remote-bar code{padding:2px 7px;border-radius:7px;background:rgba(0,0,0,.35);border:1px solid var(--border);font-size:11.5px;color:#e0e7ff;word-break:break-all}' +
     '.inst-actions #stremioBtn:not(.hidden){grid-column:1/-1}' +
     '.inst-card .status{color:var(--ok)}' +
-    '.lan-box{display:flex;flex-direction:column;gap:8px;padding:11px 12px;border-radius:16px;background:var(--surface-2);border:1px solid var(--border);min-width:0;transition:border-color .15s}' +
+    '.lan-box{display:flex;flex-direction:column;gap:8px;padding:9px 12px;border-radius:14px;background:var(--surface-2);border:1px solid var(--border);min-width:0;transition:border-color .15s}' +
     '.lan-box.is-on{border-color:rgba(102,187,106,.55);border-color:color-mix(in srgb,var(--ok) 48%,var(--border))}' +
-    '.lan-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}' +
-    '.lan-switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12.5px;font-weight:600;color:var(--fg);min-width:0}' +
+    '.lan-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap}' +
+    '.lan-switch{display:inline-flex;align-items:center;gap:7px;cursor:pointer;user-select:none;font-size:12.5px;font-weight:600;color:var(--fg);min-width:0;flex:1}' +
+    '.lan-box:not(.is-on) .lan-hint:not(.is-err),.lan-box:not(.is-on) .lan-badge{display:none}' +
     '.lan-switch .switch-track{width:32px;height:18px}' +
     '.lan-switch .switch-thumb{width:12px;height:12px;top:2px;left:2px}' +
     '.lan-switch input:checked + .switch-track .switch-thumb{transform:translateX(14px)}' +
@@ -925,16 +1006,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.don-status{background:var(--sel-chip);border-color:var(--border);color:var(--fg);border-radius:999px}' +
     '.don-card .don-row{border-radius:16px}' +
     '.don-card .don-row.is-xlayer{background:#3f3f46;border:1px solid #52525b;color:#fafafa}' +
-    '.don-card .don-row.is-tron{background:#b91c1c;border:1px solid #dc2626;color:#ffffff}' +
-    '.don-card .don-row.is-xlayer .don-net-lbl,.don-card .don-row.is-xlayer .don-net-ico,.don-card .don-row.is-tron .don-net-lbl,.don-card .don-row.is-tron .don-net-ico{color:#ffffff}' +
+    '.don-card .don-row.is-arbitrum{background:#1b4d89;border:1px solid #28a0f0;color:#ffffff}' +
+    '.don-card .don-row.is-xlayer .don-net-lbl,.don-card .don-row.is-xlayer .don-net-ico,.don-card .don-row.is-arbitrum .don-net-lbl,.don-card .don-row.is-arbitrum .don-net-ico{color:#ffffff}' +
     '.don-card .don-copy{border-radius:999px;color:#ffffff}' +
     '.don-card .don-row.is-xlayer .don-copy{background:#52525b;border:1px solid rgba(255,255,255,.16)}' +
     '.don-card .don-row.is-xlayer .don-copy:hover{background:#71717a}' +
-    '.don-card .don-row.is-tron .don-copy{background:#dc2626;border:1px solid rgba(255,255,255,.22)}' +
-    '.don-card .don-row.is-tron .don-copy:hover{background:#ef4444}' +
+    '.don-card .don-row.is-arbitrum .don-copy{background:#28a0f0;border:1px solid rgba(255,255,255,.22)}' +
+    '.don-card .don-row.is-arbitrum .don-copy:hover{background:#38bdf8}' +
     '.don-card .don-copy.is-done{background:#16a34a!important;color:#ffffff!important;border-color:#22c55e!important}' +
     '.don-card .don-row.is-xlayer .don-addr{background:#18181b;border:1px solid #52525b;color:#f4f4f5;border-radius:12px}' +
-    '.don-card .don-row.is-tron .don-addr{background:#450a0a;border:1px solid #dc2626;color:#fee2e2;border-radius:12px}' +
+    '.don-card .don-row.is-arbitrum .don-addr{background:#0d223d;border:1px solid #28a0f0;color:#e0f2fe;border-radius:12px}' +
     '.col-side .don-card{margin-top:0}' +
     '.modal-backdrop{background:rgba(0,0,0,.56)}' +
     '.modal-card{border-radius:24px;border-color:var(--border)}' +
@@ -967,8 +1048,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.topnav-brand>*{flex-shrink:0}' +
     '.topnav-brand .brand-logo{width:30px;height:30px;border-radius:10px}' +
     '.side-name{font-size:15.5px}' +
-    '.topnav-brand .hdr-github,.topnav-brand .hdr-discord{width:28px;height:28px;border-radius:8px}' +
-    '.topnav-brand .hdr-github svg,.topnav-brand .hdr-discord svg{width:15px;height:15px}' +
+    '.topnav-brand .hdr-github,.topnav-brand .hdr-discord{width:auto;height:auto}' +
+    '.topnav-brand .hdr-github svg,.topnav-brand .hdr-discord svg{width:20px;height:20px}' +
     '.apk-ctrls{gap:4px}' +
     '.apk-pill{height:26px;padding:0 8px;font-size:11px;gap:4px}' +
     '.shell{padding:10px 12px 44px;max-width:100%;overflow-x:hidden;overflow-x:clip}' +
@@ -1078,6 +1159,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<div class="panel-actions">' +
               '<span class="count" id="selCount"></span>' +
               '<button class="link-btn" id="presetTrEn" type="button">EN + TR</button>' +
+              '<button class="link-btn" id="presetAllLangs" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="#34d399" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="2.5,8.2 6,11.6 13.5,4"/></svg><span data-i18n="qAll">' + esc(tr('qAll')) + '</span></button>' +
               '<button class="link-btn" id="clearBtn" type="button" data-i18n="clear">' + esc(tr('clear')) + '</button>' +
             '</div>' +
           '</div>' +
@@ -1127,7 +1209,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-custom-repos">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><circle cx="12" cy="12" r="10" fill="url(#fcAddG1)"/><path d="M12 7.5v9M7.5 12h9" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/><defs><linearGradient id="fcAddG1" x1="4" x2="20" y1="3" y2="21" gradientUnits="userSpaceOnUse"><stop stop-color="#34d399"/><stop offset="1" stop-color="#059669"/></linearGradient></defs></svg>' +
               '<span class="panel-title" data-i18n="secCustomRepos">' + esc(tr('secCustomRepos')) + '</span>' +
             '</div>' +
             '<div class="panel-actions"><span class="count" id="crCount">0</span></div>' +
@@ -1136,7 +1218,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<div class="cr-form">' +
               '<div class="cr-seg" id="crTypeSeg"><button type="button" data-crtype="nuvio" class="is-active">Nuvio</button><button type="button" data-crtype="cs3">CS3</button></div>' +
               '<input type="url" class="cr-inp" id="crUrlInp" data-i18n-ph="crUrlPh" placeholder="' + esc(tr('crUrlPh')) + '" />' +
-              '<button type="button" class="btn btn-primary" id="crAddBtn" data-i18n="add" style="height:38px;padding:0 16px;font-size:12.5px">' + esc(tr('add')) + '</button>' +
+              '<button type="button" class="btn btn-primary cr-btn" id="crAddBtn" data-i18n="add">' + esc(tr('add')) + '</button>' +
             '</div>' +
             '<div class="cr-list" id="crList"></div>' +
             '<div class="cr-msg" id="crMsg"></div>' +
@@ -1145,17 +1227,17 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '<section class="panel" id="sec-custom-m3u">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
-              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M8 21h8M12 19v2M10 9.5l4.5 2.5-4.5 2.5z"/></svg>' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="2" y="4" width="20" height="14" rx="3" fill="url(#fcM3uG1)"/><path d="M8.5 20.5h7M12 18v2.5" stroke="#64748b" stroke-width="2" stroke-linecap="round"/><path d="M10 8.5l5 2.5-5 2.5z" fill="#fff"/><defs><linearGradient id="fcM3uG1" x1="3" x2="21" y1="4" y2="18" gradientUnits="userSpaceOnUse"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#2563eb"/></linearGradient></defs></svg>' +
               '<span class="panel-title" data-i18n="secCustomM3u">' + esc(tr('secCustomM3u')) + '</span>' +
             '</div>' +
             '<div class="panel-actions"><span class="count" id="m3uCount">0</span></div>' +
           '</div>' +
           '<div class="panel-body">' +
-            '<div class="cr-form">' +
-              '<input type="text" class="cr-inp" id="m3uNameInp" style="flex:0 1 160px" data-i18n-ph="m3uNamePh" placeholder="' + esc(tr('m3uNamePh')) + '" />' +
+            '<div class="cr-form-m3u">' +
+              '<input type="text" class="cr-inp" id="m3uNameInp" data-i18n-ph="m3uNamePh" placeholder="' + esc(tr('m3uNamePh')) + '" />' +
               '<input type="url" class="cr-inp" id="m3uUrlInp" data-i18n-ph="m3uUrlPh" placeholder="' + esc(tr('m3uUrlPh')) + '" />' +
-              '<button type="button" class="btn btn-primary" id="m3uAddBtn" data-i18n="add" style="height:38px;padding:0 16px;font-size:12.5px">' + esc(tr('add')) + '</button>' +
-              '<button type="button" class="btn btn-flat" id="m3uFileBtn" data-i18n="m3uFileBtn" style="height:38px;padding:0 12px;font-size:12px">' + esc(tr('m3uFileBtn')) + '</button>' +
+              '<button type="button" class="btn btn-primary cr-btn" id="m3uAddBtn" data-i18n="add">' + esc(tr('add')) + '</button>' +
+              '<button type="button" class="btn btn-flat cr-btn" id="m3uFileBtn"><svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.5V3"/><polyline points="5,5.8 8,2.8 11,5.8"/><path d="M2.5 11.5v1.3A1.2 1.2 0 0 0 3.7 14h8.6a1.2 1.2 0 0 0 1.2-1.2v-1.3"/></svg><span data-i18n="m3uFileBtn">' + esc(tr('m3uFileBtn')) + '</span></button>' +
               '<input type="file" id="m3uFileInp" accept=".m3u,.m3u8,text/plain" style="display:none" />' +
             '</div>' +
             '<div class="cr-list" id="m3uList"></div>' +
@@ -1170,75 +1252,68 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
               '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcLimG3)" d="M22 16.75a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 17.5h18.5l.102-.007A.75.75 0 0 0 22 16.75"/><path fill="url(#fcLimG1)" d="M22 16.75a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 17.5h18.5l.102-.007A.75.75 0 0 0 22 16.75"/><path fill="url(#fcLimG2)" d="M22 16.75a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 17.5h18.5l.102-.007A.75.75 0 0 0 22 16.75"/><path fill="url(#fcLimG3)" d="M22 7.25a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 8h18.5l.102-.007A.75.75 0 0 0 22 7.25"/><path fill="url(#fcLimG1)" d="M22 7.25a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 8h18.5l.102-.007A.75.75 0 0 0 22 7.25"/><path fill="url(#fcLimG2)" d="M22 7.25a.75.75 0 0 0-.75-.75H2.75l-.102.007A.75.75 0 0 0 2.75 8h18.5l.102-.007A.75.75 0 0 0 22 7.25"/><path fill="url(#fcLimG4)" d="M12 16.75a3.25 3.25 0 1 1-6.5 0a3.25 3.25 0 0 1 6.5 0"/><path fill="url(#fcLimG5)" d="M18.5 7.25a3.25 3.25 0 1 1-6.5 0a3.25 3.25 0 0 1 6.5 0"/><defs><radialGradient id="fcLimG1" cx="0" cy="0" r="1" gradientTransform="rotate(-2.3 186.64 -378.18)scale(4.67043 2.99592)" gradientUnits="userSpaceOnUse"><stop offset=".549" stop-color="#70777d"/><stop offset="1" stop-color="#70777d" stop-opacity="0"/></radialGradient><radialGradient id="fcLimG2" cx="0" cy="0" r="1" gradientTransform="matrix(4.83333 -.31248 .20044 3.1004 8.667 16.813)" gradientUnits="userSpaceOnUse"><stop offset=".549" stop-color="#70777d"/><stop offset="1" stop-color="#70777d" stop-opacity="0"/></radialGradient><linearGradient id="fcLimG3" x1="23.25" x2="14.313" y1="18.6" y2="-1.892" gradientUnits="userSpaceOnUse"><stop stop-color="#8c959b"/><stop offset="1" stop-color="#a3acb5"/></linearGradient><linearGradient id="fcLimG4" x1="6.15" x2="11.35" y1="13.5" y2="20" gradientUnits="userSpaceOnUse"><stop stop-color="#29b4fb"/><stop offset="1" stop-color="#2764e7"/></linearGradient><linearGradient id="fcLimG5" x1="12.65" x2="17.85" y1="4" y2="10.5" gradientUnits="userSpaceOnUse"><stop stop-color="#29b4fb"/><stop offset="1" stop-color="#2764e7"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secLimits">' + esc(tr('secLimits')) + '</span>' +
             '</div>' +
-            '<label class="switch-wrap">' +
-              '<input class="sr" type="checkbox" id="qlimAllToggle" ' + (qlimMode === 'all' ? 'checked' : '') + ' />' +
-              '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-              '<span data-i18n="qlimSingleToggle">' + esc(tr('qlimSingleToggle')) + '</span>' +
-            '</label>' +
           '</div>' +
-          '<div class="panel-body">' +
-            '<div class="setting-stack">' +
-              '<div id="qlimAllBox" class="setting-block' + (qlimMode === 'per' ? ' hidden' : '') + '">' +
-                '<div class="lim-row">' +
-                  '<div class="lim-info"><span class="lim-title" data-i18n="qlimAllTitle">' + esc(tr('qlimAllTitle')) + '</span><span class="lim-hint" data-i18n="qlimAllHint">' + esc(tr('qlimAllHint')) + '</span></div>' +
-                  '<div class="lim-ctrls">' +
-                    '<div class="quick-chips" data-qgroup="qlimAll">' +
-                      '<button type="button" class="qchip" data-val="1">1</button>' +
-                      '<button type="button" class="qchip" data-val="2">2</button>' +
-                      '<button type="button" class="qchip" data-val="3">3</button>' +
-                      '<button type="button" class="qchip" data-val="5">5</button>' +
-                      '<button type="button" class="qchip" data-val="0" data-i18n="unlimited">' + esc(tr('unlimited')) + '</button>' +
-                    '</div>' +
-                    '<div class="stepper">' +
-                      '<button type="button" class="step-btn" data-step="-1" data-target="qlimAllInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
-                      '<input type="number" min="0" max="50" class="num-inp" id="qlimAllInp" value="' + esc(qlimAll) + '" />' +
-                      '<button type="button" class="step-btn" data-step="1" data-target="qlimAllInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
-                    '</div>' +
+          '<div class="panel-body opt-stack">' +
+            '<div class="mix-group">' +
+              '<label class="mix-row" for="qlimAllToggle" style="cursor:pointer">' +
+                '<div class="mix-info"><span class="lim-title" data-i18n="qlimSingleToggle">' + esc(tr('qlimSingleToggle')) + '</span></div>' +
+                '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="qlimAllToggle" ' + (qlimMode === 'all' ? 'checked' : '') + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+              '</label>' +
+              '<div id="qlimAllBox" class="mix-row mix-row-sep' + (qlimMode === 'per' ? ' hidden' : '') + '">' +
+                '<div class="mix-info"><span class="lim-title" data-i18n="qlimAllTitle">' + esc(tr('qlimAllTitle')) + '</span><span class="lim-hint" data-i18n="qlimAllHint">' + esc(tr('qlimAllHint')) + '</span></div>' +
+                '<div class="lim-ctrls">' +
+                  '<div class="quick-chips" data-qgroup="qlimAll">' +
+                    '<button type="button" class="qchip" data-val="1">1</button>' +
+                    '<button type="button" class="qchip" data-val="2">2</button>' +
+                    '<button type="button" class="qchip" data-val="3">3</button>' +
+                    '<button type="button" class="qchip" data-val="5">5</button>' +
+                    '<button type="button" class="qchip" data-val="0" data-i18n="unlimited">' + esc(tr('unlimited')) + '</button>' +
+                  '</div>' +
+                  '<div class="stepper">' +
+                    '<button type="button" class="step-btn" data-step="-1" data-target="qlimAllInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
+                    '<input type="number" min="0" max="50" class="num-inp" id="qlimAllInp" value="' + esc(qlimAll) + '" />' +
+                    '<button type="button" class="step-btn" data-step="1" data-target="qlimAllInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
                   '</div>' +
                 '</div>' +
               '</div>' +
-              '<div id="qlimPerBox" class="setting-block' + (qlimMode === 'all' ? ' hidden' : '') + '">' +
-                '<div class="lim-info"><span class="lim-title" data-i18n="qlimPerTitle">' + esc(tr('qlimPerTitle')) + '</span><span class="lim-hint" data-i18n="qlimPerHint">' + esc(tr('qlimPerHint')) + '</span></div>' +
+              '<div id="qlimPerBox" class="mix-row-col' + (qlimMode === 'all' ? ' hidden' : '') + '">' +
+                '<div class="mix-info"><span class="lim-title" data-i18n="qlimPerTitle">' + esc(tr('qlimPerTitle')) + '</span><span class="lim-hint" data-i18n="qlimPerHint">' + esc(tr('qlimPerHint')) + '</span></div>' +
                 '<div class="qlim-grid">' + perQualLimitCards + '</div>' +
               '</div>' +
-              '<div class="setting-block">' +
-                '<div class="lim-row">' +
-                  '<div class="lim-info"><span class="lim-title" data-i18n="hubLimTitle">' + esc(tr('hubLimTitle')) + '</span><span class="lim-hint" data-i18n="hubLimHint">' + esc(tr('hubLimHint')) + '</span></div>' +
-                  '<div class="lim-ctrls">' +
-                    '<div class="quick-chips" data-qgroup="hubLim">' +
-                      '<button type="button" class="qchip" data-val="0" data-i18n="unlimited">' + esc(tr('unlimited')) + '</button>' +
-                      '<button type="button" class="qchip" data-val="5">5</button>' +
-                      '<button type="button" class="qchip" data-val="10">10</button>' +
-                      '<button type="button" class="qchip" data-val="15">15</button>' +
-                      '<button type="button" class="qchip" data-val="20">20</button>' +
-                    '</div>' +
-                    '<div class="stepper">' +
-                      '<button type="button" class="step-btn" data-step="-1" data-target="hubLimInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
-                      '<input type="number" min="0" max="200" class="num-inp" id="hubLimInp" value="' + esc(hubLim) + '" />' +
-                      '<button type="button" class="step-btn" data-step="1" data-target="hubLimInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
-                    '</div>' +
+              '<div class="mix-row mix-row-sep">' +
+                '<div class="mix-info"><span class="lim-title" data-i18n="hubLimTitle">' + esc(tr('hubLimTitle')) + '</span><span class="lim-hint" data-i18n="hubLimHint">' + esc(tr('hubLimHint')) + '</span></div>' +
+                '<div class="lim-ctrls">' +
+                  '<div class="quick-chips" data-qgroup="hubLim">' +
+                    '<button type="button" class="qchip" data-val="0" data-i18n="unlimited">' + esc(tr('unlimited')) + '</button>' +
+                    '<button type="button" class="qchip" data-val="5">5</button>' +
+                    '<button type="button" class="qchip" data-val="10">10</button>' +
+                    '<button type="button" class="qchip" data-val="15">15</button>' +
+                    '<button type="button" class="qchip" data-val="20">20</button>' +
+                  '</div>' +
+                  '<div class="stepper">' +
+                    '<button type="button" class="step-btn" data-step="-1" data-target="hubLimInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
+                    '<input type="number" min="0" max="200" class="num-inp" id="hubLimInp" value="' + esc(hubLim) + '" />' +
+                    '<button type="button" class="step-btn" data-step="1" data-target="hubLimInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
                   '</div>' +
                 '</div>' +
               '</div>' +
-              '<div class="setting-block">' +
-                '<div class="ctrl-row">' +
-                  '<label class="switch-wrap">' +
-                    '<input class="sr" type="checkbox" id="liveTvOn" ' + liveTvOn + ' />' +
-                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                    '<span data-i18n="liveTvTitle">' + esc(tr('liveTvTitle')) + '</span>' +
-                  '</label>' +
+            '</div>' +
+            '<div class="mix-group">' +
+              '<label class="mix-row" for="liveTvOn" style="cursor:pointer">' +
+                '<div class="mix-info">' +
+                  '<span class="lim-title" data-i18n="liveTvTitle">' + esc(tr('liveTvTitle')) + '</span>' +
                   '<span class="lim-hint" data-i18n="liveTvHint">' + esc(tr('liveTvHint')) + '</span>' +
                 '</div>' +
-              '</div>' +
-              '<div class="setting-block">' +
-                '<div class="ctrl-row">' +
-                  '<label class="switch-wrap">' +
-                    '<input class="sr" type="checkbox" id="trCatOn" ' + trCatOn + ' />' +
-                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                    '<span data-i18n="catTitle">' + esc(tr('catTitle')) + '</span>' +
-                  '</label>' +
-                  '<span class="lim-hint" data-i18n="catHint">' + esc(tr('catHint')) + '</span>' +
-                '</div>' +
+                '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="liveTvOn" ' + liveTvOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+              '</label>' +
+              '<div class="mix-row-col">' +
+                '<label class="mix-row-top" for="trCatOn" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="catTitle">' + esc(tr('catTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="catHint">' + esc(tr('catHint')) + '</span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="trCatOn" ' + trCatOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
                 '<div class="trcat-chips' + (trCatOn ? '' : ' hidden') + '" id="trCatChips">' + trCatChipsHtml + '</div>' +
               '</div>' +
             '</div>' +
@@ -1256,30 +1331,23 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
               '<div class="sort-top">' +
                 '<span class="field-lbl" data-i18n="sortPriorityLbl">' + esc(tr('sortPriorityLbl')) + '</span>' +
                 '<div class="quick-chips" id="sortPresets">' +
+                  '<button type="button" class="qchip" data-sp="qual:desc,dub:desc,bitrate:desc,speed:asc" data-i18n="spQualDub">' + esc(tr('spQualDub')) + '</button>' +
                   '<button type="button" class="qchip" data-sp="dub:desc,qual:desc,bitrate:desc,speed:asc" data-i18n="spDubQual">' + esc(tr('spDubQual')) + '</button>' +
-                  '<button type="button" class="qchip" data-sp="qual:desc,bitrate:desc,speed:asc,dub:desc" data-i18n="spQualBit">' + esc(tr('spQualBit')) + '</button>' +
-                  '<button type="button" class="qchip" data-sp="speed:asc,qual:desc,bitrate:desc,dub:desc" data-i18n="spSpeedQual">' + esc(tr('spSpeedQual')) + '</button>' +
-                  '<button type="button" class="qchip" data-sp="bitrate:desc,qual:desc,speed:asc,dub:desc" data-i18n="spBitrate">' + esc(tr('spBitrate')) + '</button>' +
                   '<button type="button" class="qchip" data-sp="dub:asc,qual:desc,bitrate:desc,speed:asc" data-i18n="spSub">' + esc(tr('spSub')) + '</button>' +
+                  '<button type="button" class="qchip" data-sp="bitrate:desc,qual:desc,dub:desc,speed:asc" data-i18n="spBitrate">' + esc(tr('spBitrate')) + '</button>' +
+                  '<button type="button" class="qchip" data-sp="speed:asc,qual:desc,bitrate:desc,dub:desc" data-i18n="spSpeedQual">' + esc(tr('spSpeedQual')) + '</button>' +
                 '</div>' +
               '</div>' +
               '<div class="sort-list" id="sortOrderList"></div>' +
             '</div>' +
-            '<div class="setting-stack">' +
-              '<div class="setting-block">' +
-                '<div class="ctrl-row">' +
-                  '<label class="switch-wrap">' +
-                    '<input class="sr" type="checkbox" id="dubOnlyOn" ' + dubOnlyOn + ' />' +
-                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                    '<span data-i18n="dubOnlyTitle">' + esc(tr('dubOnlyTitle')) + '</span>' +
-                  '</label>' +
-                  '<span class="lim-hint" data-i18n="dubOnlyHint">' + esc(tr('dubOnlyHint')) + '</span>' +
-                '</div>' +
-              '</div>' +
-              '<div class="setting-block">' +
-                '<div class="field-grid">' +
-                  '<div class="field">' +
-                    '<label class="field-lbl" for="hubSort_trigger" data-i18n="hubSortLbl">' + esc(tr('hubSortLbl')) + '</label>' +
+            '<div class="opt-stack">' +
+              '<div class="mix-group">' +
+                '<div class="mix-row">' +
+                  '<div class="mix-info">' +
+                    '<label class="lim-title" for="hubSort_trigger" data-i18n="hubSortLbl">' + esc(tr('hubSortLbl')) + '</label>' +
+                    '<span class="lim-hint" data-i18n="hubOrderHint">' + esc(tr('hubOrderHint')) + '</span>' +
+                  '</div>' +
+                  '<div class="hub-sort-ctrl">' +
                     '<select class="sel" id="hubSort">' +
                       opt('custom', hubSort, tr('hsCustom'), 'hsCustom') +
                       opt('catalog', hubSort, tr('hsCatalog'), 'hsCatalog') +
@@ -1290,17 +1358,24 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                     '</select>' +
                   '</div>' +
                 '</div>' +
-                '<div id="hubOrderBox" class="hub-order-box" style="margin-top:0">' +
-                  '<span class="hub-order-lbl" data-i18n="hubOrderHint">' + esc(tr('hubOrderHint')) + '</span>' +
+                '<div id="hubOrderBox" class="mix-row-col">' +
                   '<div class="hub-order-list" id="hubOrderList"></div>' +
                 '</div>' +
               '</div>' +
-              '<div class="setting-block">' +
-                '<div class="lim-row">' +
-                  '<div class="lim-info"><span class="lim-title" data-i18n="timeoutTitle">' + esc(tr('timeoutTitle')) + '</span><span class="lim-hint" data-i18n="timeoutHint">' + esc(tr('timeoutHint')) + '</span></div>' +
+              '<div class="mix-group">' +
+                '<label class="mix-row" for="dubOnlyOn" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="dubOnlyTitle">' + esc(tr('dubOnlyTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="dubOnlyHint">' + esc(tr('dubOnlyHint')) + '</span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="dubOnlyOn" ' + dubOnlyOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
+                '<div class="mix-row mix-row-sep">' +
+                  '<div class="mix-info"><span class="lim-title" data-i18n="timeoutTitle">' + esc(tr('timeoutTitle')) + '</span><span class="lim-hint" data-i18n="timeoutHint">' + esc(tr('timeoutHint')) + '</span></div>' +
                   '<div class="lim-ctrls">' +
                     '<div class="quick-chips" data-qgroup="timeoutSec">' +
                       '<button type="button" class="qchip" data-val="15">15s</button>' +
+                      '<button type="button" class="qchip" data-val="20">20s</button>' +
                       '<button type="button" class="qchip" data-val="25">25s</button>' +
                       '<button type="button" class="qchip" data-val="30">30s</button>' +
                       '<button type="button" class="qchip" data-val="45">45s</button>' +
@@ -1313,144 +1388,115 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                     '</div>' +
                   '</div>' +
                 '</div>' +
-                '<div class="divider"></div>' +
-                '<div class="ctrl-row">' +
-                  '<label class="switch-wrap">' +
-                    '<input class="sr" type="checkbox" id="hubSeqOn" ' + hubSeqOn + ' />' +
-                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                    '<span data-i18n="hubSeqTitle">' + esc(tr('hubSeqTitle')) + '</span>' +
-                  '</label>' +
-                  '<span class="lim-hint" data-i18n="hubSeqHint">' + esc(tr('hubSeqHint')) + '</span>' +
-                '</div>' +
-              '</div>' +
-              '<div class="setting-block">' +
-                '<div class="ctrl-row">' +
-                  '<label class="switch-wrap">' +
-                    '<input class="sr" type="checkbox" id="failoverOn" ' + failoverOn + ' />' +
-                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                    '<span data-i18n="failoverTitle">' + esc(tr('failoverTitle')) + '</span>' +
-                  '</label>' +
-                  '<span class="lim-hint" data-i18n="failoverHint">' + esc(tr('failoverHint')) + '</span>' +
-                '</div>' +
-                '<div class="lim-row" id="failoverBox">' +
-                  '<div class="lim-info"><span class="lim-title" data-i18n="failoverToTitle">' + esc(tr('failoverToTitle')) + '</span><span class="lim-hint" data-i18n="failoverToHint">' + esc(tr('failoverToHint')) + '</span></div>' +
-                  '<div class="lim-ctrls">' +
-                    '<div class="quick-chips" data-qgroup="failoverSec">' +
-                      '<button type="button" class="qchip" data-val="10">10s</button>' +
-                      '<button type="button" class="qchip" data-val="15">15s</button>' +
-                      '<button type="button" class="qchip" data-val="20">20s</button>' +
-                      '<button type="button" class="qchip" data-val="30">30s</button>' +
-                      '<button type="button" class="qchip" data-val="45">45s</button>' +
-                    '</div>' +
-                    '<div class="stepper">' +
-                      '<button type="button" class="step-btn" data-step="-5" data-target="failoverInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
-                      '<input type="number" min="5" max="45" class="num-inp" id="failoverInp" value="' + esc(failoverSec) + '" />' +
-                      '<button type="button" class="step-btn" data-step="5" data-target="failoverInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
-                    '</div>' +
+                '<label class="mix-row mix-row-sep" for="hubSeqOn" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="hubSeqTitle">' + esc(tr('hubSeqTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="hubSeqHint">' + esc(tr('hubSeqHint')) + '</span>' +
                   '</div>' +
-                '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="hubSeqOn" ' + hubSeqOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
               '</div>' +
             '</div>' +
           '</div>' +
         '</section>' +
         '</div>' +
         '<div class="pane" id="pane-gelismis" data-pane="gelismis">' +
-        '<section class="panel" id="sec-mix">' +
+        '<section class="panel' + (cfg.mixOn ? '' : ' is-mix-off') + '" id="sec-mix">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
               '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcMixG1)" fill-rule="evenodd" d="M12 4a8 8 0 0 0-8 8v2l-1 1l-1-1v-2C2 6.477 6.477 2 12 2s10 4.477 10 10v2l-1 1l-1-1v-2a8 8 0 0 0-8-8" clip-rule="evenodd"/><path fill="url(#fcMixG2)" d="M3.5 14v7.599c.441.255.954.401 1.5.401h3a1 1 0 0 0 1-1v-6a1 1 0 0 0-1-1z"/><path fill="url(#fcMixG2)" d="M20.5 21.599V14H16a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h3c.546 0 1.059-.146 1.5-.401"/><path fill="url(#fcMixG3)" d="M2 19c0 1.306.835 2.418 2 2.83V14H2z"/><path fill="url(#fcMixG3)" d="M22 19a3 3 0 0 1-2 2.83V14h2z"/><defs><linearGradient id="fcMixG1" x1="-3.429" x2="-.856" y1="3" y2="13.052" gradientUnits="userSpaceOnUse"><stop stop-color="#b9c0c7"/><stop offset="1" stop-color="#70777d"/></linearGradient><linearGradient id="fcMixG2" x1="17.75" x2="17.75" y1="14" y2="22" gradientUnits="userSpaceOnUse"><stop stop-color="#0fafff"/><stop offset="1" stop-color="#0067bf"/></linearGradient><linearGradient id="fcMixG3" x1="3" x2="3" y1="14" y2="21.829" gradientUnits="userSpaceOnUse"><stop stop-color="#0078d4"/><stop offset="1" stop-color="#2052cb"/></linearGradient></defs></g></svg>' +
-              '<span class="panel-title" data-i18n="secMix">' + esc(tr('secMix')) + '</span>' +
+              '<div class="mix-head-text">' +
+                '<span class="panel-title" data-i18n="secMix">' + esc(tr('secMix')) + '</span>' +
+                '<span class="mix-head-sub" data-i18n="mixEnableHint">' + esc(tr('mixEnableHint')) + '</span>' +
+              '</div>' +
             '</div>' +
             '<div class="panel-actions">' +
-              '<span class="count" id="mixStatusBadge">' + esc(tr(cfg.mixOn ? (mixMode === 'mixhub' ? 'mixActiveMixHub' : 'mixActiveHub') : 'mixOff')) + '</span>' +
+              '<label class="switch-wrap" aria-label="' + esc(tr('mixEnableTitle')) + '">' +
+                '<input class="sr" type="checkbox" id="mixOn" ' + mixOn + ' />' +
+                '<span class="switch-track"><span class="switch-thumb"></span></span>' +
+              '</label>' +
             '</div>' +
           '</div>' +
-          '<div class="panel-body">' +
-            '<div class="opt-stack">' +
-              '<div class="setting-block">' +
-                '<div class="ctrl-row">' +
-                  '<label class="switch-wrap">' +
-                    '<input class="sr" type="checkbox" id="mixOn" ' + mixOn + ' />' +
-                    '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                    '<span data-i18n="mixEnableTitle">' + esc(tr('mixEnableTitle')) + '</span>' +
-                  '</label>' +
-                  '<span class="lim-hint" data-i18n="mixEnableHint">' + esc(tr('mixEnableHint')) + '</span>' +
-                '</div>' +
-              '</div>' +
-              '<div class="opt-stack' + (cfg.mixOn ? '' : ' hidden') + '" id="mixSettingsBox">' +
-                '<div class="setting-block">' +
-                  '<div class="ctrl-row">' +
-                    '<span class="lim-title" data-i18n="mixModeTitle">' + esc(tr('mixModeTitle')) + '</span>' +
-                    '<div class="seg" role="tablist">' +
-                      '<button type="button" data-mixmode="hub" class="' + (mixMode === 'hub' ? 'is-active' : '') + '" data-i18n="mixModeHub">' + esc(tr('mixModeHub')) + '</button>' +
-                      '<button type="button" data-mixmode="mixhub" class="' + (mixMode === 'mixhub' ? 'is-active' : '') + '" data-i18n="mixModeMixHub">' + esc(tr('mixModeMixHub')) + '</button>' +
+          '<div class="panel-body opt-stack' + (cfg.mixOn ? '' : ' hidden') + '" id="mixSettingsBox">' +
+                '<div class="mix-group">' +
+                  '<div class="mix-row">' +
+                    '<div class="mix-info">' +
+                      '<span class="lim-title" data-i18n="mixModeTitle">' + esc(tr('mixModeTitle')) + '</span>' +
+                      '<span class="lim-hint" id="mixModeHint" data-i18n="' + (mixMode === 'mixhub' ? 'mixModeMixHubHint' : 'mixModeHubHint') + '">' + esc(tr(mixMode === 'mixhub' ? 'mixModeMixHubHint' : 'mixModeHubHint')) + '</span>' +
+                    '</div>' +
+                    '<div class="mix-ctrl">' +
+                      '<div class="seg" role="tablist">' +
+                        '<button type="button" data-mixmode="hub" class="' + (mixMode === 'hub' ? 'is-active' : '') + '" data-i18n="mixModeHub">' + esc(tr('mixModeHub')) + '</button>' +
+                        '<button type="button" data-mixmode="mixhub" class="' + (mixMode === 'mixhub' ? 'is-active' : '') + '" data-i18n="mixModeMixHub">' + esc(tr('mixModeMixHub')) + '</button>' +
+                      '</div>' +
                     '</div>' +
                   '</div>' +
-                  '<span class="lim-hint" id="mixModeHint" data-i18n="' + (mixMode === 'mixhub' ? 'mixModeMixHubHint' : 'mixModeHubHint') + '">' + esc(tr(mixMode === 'mixhub' ? 'mixModeMixHubHint' : 'mixModeHubHint')) + '</span>' +
-                  '<div class="ctrl-row' + (mixMode === 'mixhub' ? '' : ' hidden') + '" id="mixOnlyWrap" style="margin-top:8px;padding-top:10px;border-top:1px solid var(--border)">' +
-                    '<label class="switch-wrap">' +
-                      '<input class="sr" type="checkbox" id="mixOnlyOn" ' + mixOnlyOn + ' />' +
-                      '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                      '<span data-i18n="mixOnlyTitle">' + esc(tr('mixOnlyTitle')) + '</span>' +
-                    '</label>' +
-                    '<span class="lim-hint" data-i18n="mixOnlyHint">' + esc(tr('mixOnlyHint')) + '</span>' +
-                  '</div>' +
-                  '<div class="' + (mixMode === 'mixhub' ? '' : ' hidden') + '" id="mixLimWrap" style="margin-top:8px;padding-top:10px;border-top:1px solid var(--border)">' +
-                    '<div class="ctrl-row">' +
+                  '<label class="mix-row mix-row-sep' + (mixMode === 'mixhub' ? '' : ' hidden') + '" id="mixOnlyWrap" for="mixOnlyOn" style="cursor:pointer">' +
+                    '<div class="mix-info">' +
+                      '<span class="lim-title" data-i18n="mixOnlyTitle">' + esc(tr('mixOnlyTitle')) + '</span>' +
+                      '<span class="lim-hint" data-i18n="mixOnlyHint">' + esc(tr('mixOnlyHint')) + '</span>' +
+                    '</div>' +
+                    '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="mixOnlyOn" ' + mixOnlyOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                  '</label>' +
+                  '<div class="mix-row mix-row-sep' + (mixMode === 'mixhub' ? '' : ' hidden') + '" id="mixLimWrap">' +
+                    '<div class="mix-info">' +
                       '<span class="lim-title" data-i18n="mixLimTitle">' + esc(tr('mixLimTitle')) + '</span>' +
+                      '<span class="lim-hint" data-i18n="mixLimHint">' + esc(tr('mixLimHint')) + '</span>' +
+                    '</div>' +
+                    '<div class="mix-ctrl">' +
                       '<div class="seg" role="tablist">' +
                         '<button type="button" data-mixlim="1" class="' + (mixLim === 1 ? 'is-active' : '') + '">1</button>' +
                         '<button type="button" data-mixlim="2" class="' + (mixLim === 2 ? 'is-active' : '') + '">2</button>' +
                         '<button type="button" data-mixlim="3" class="' + (mixLim === 3 ? 'is-active' : '') + '">3</button>' +
                       '</div>' +
                     '</div>' +
-                    '<span class="lim-hint" data-i18n="mixLimHint">' + esc(tr('mixLimHint')) + '</span>' +
                   '</div>' +
-                '</div>' +
-                '<div class="setting-block">' +
-                  '<label class="lim-title" for="mixBySel_trigger" data-i18n="mixByTitle">' + esc(tr('mixByTitle')) + '</label>' +
-                  '<select class="sel" id="mixBySel">' +
-                    '<option value="qual"' + (mixBy === 'qual' ? ' selected' : '') + ' data-i18n="mixByQual">' + esc(tr('mixByQual')) + '</option>' +
-                    '<option value="bitrate"' + (mixBy === 'bitrate' ? ' selected' : '') + ' data-i18n="mixByBitrate">' + esc(tr('mixByBitrate')) + '</option>' +
-                    '<option value="speed"' + (mixBy === 'speed' ? ' selected' : '') + ' data-i18n="mixBySpeed">' + esc(tr('mixBySpeed')) + '</option>' +
-                    '<option value="sort"' + (mixBy === 'sort' ? ' selected' : '') + ' data-i18n="mixBySort">' + esc(tr('mixBySort')) + '</option>' +
-                  '</select>' +
-                  '<span class="lim-hint" data-i18n="mixByHint">' + esc(tr('mixByHint')) + '</span>' +
-                '</div>' +
-                '<div class="setting-block">' +
-                  '<label class="lim-title" for="mixAudSel_trigger" data-i18n="mixAudTitle">' + esc(tr('mixAudTitle')) + '</label>' +
-                  '<select class="sel" id="mixAudSel">' +
-                    '<option value="audio"' + (mixAud === 'audio' ? ' selected' : '') + ' data-i18n="mixAudAudio">' + esc(tr('mixAudAudio')) + '</option>' +
-                    '<option value="qual"' + (mixAud === 'qual' ? ' selected' : '') + ' data-i18n="mixAudQual">' + esc(tr('mixAudQual')) + '</option>' +
-                    '<option value="bitrate"' + (mixAud === 'bitrate' ? ' selected' : '') + ' data-i18n="mixAudBitrate">' + esc(tr('mixAudBitrate')) + '</option>' +
-                    '<option value="speed"' + (mixAud === 'speed' ? ' selected' : '') + ' data-i18n="mixAudSpeed">' + esc(tr('mixAudSpeed')) + '</option>' +
-                    '<option value="hub"' + (mixAud === 'hub' ? ' selected' : '') + ' data-i18n="mixAudHub">' + esc(tr('mixAudHub')) + '</option>' +
-                  '</select>' +
-                  '<span class="lim-hint" data-i18n="mixAudHint">' + esc(tr('mixAudHint')) + '</span>' +
-                '</div>' +
-                '<div class="setting-block">' +
-                  '<div class="ctrl-row">' +
-                    '<span class="lim-title" data-i18n="mixScopeTitle">' + esc(tr('mixScopeTitle')) + '</span>' +
-                    '<div class="seg" role="tablist">' +
-                      '<button type="button" data-mixscope="all" class="' + (mixScope === 'all' ? 'is-active' : '') + '" data-i18n="mixScopeAll">' + esc(tr('mixScopeAll')) + '</button>' +
-                      '<button type="button" data-mixscope="custom" class="' + (mixScope === 'custom' ? 'is-active' : '') + '" data-i18n="mixScopeCustom">' + esc(tr('mixScopeCustom')) + '</button>' +
+                  '<div class="mix-row-col">' +
+                    '<div class="mix-row-top">' +
+                      '<div class="mix-info">' +
+                        '<span class="lim-title" data-i18n="mixScopeTitle">' + esc(tr('mixScopeTitle')) + '</span>' +
+                        '<span class="lim-hint" data-i18n="mixScopeHint">' + esc(tr('mixScopeHint')) + '</span>' +
+                      '</div>' +
+                      '<div class="mix-ctrl">' +
+                        '<div class="seg" role="tablist">' +
+                          '<button type="button" data-mixscope="all" class="' + (mixScope === 'all' ? 'is-active' : '') + '" data-i18n="mixScopeAll">' + esc(tr('mixScopeAll')) + '</button>' +
+                          '<button type="button" data-mixscope="custom" class="' + (mixScope === 'custom' ? 'is-active' : '') + '" data-i18n="mixScopeCustom">' + esc(tr('mixScopeCustom')) + '</button>' +
+                        '</div>' +
+                      '</div>' +
                     '</div>' +
+                    '<div class="src-chips' + (mixScope === 'custom' ? '' : ' hidden') + '" id="mixLangChips"></div>' +
                   '</div>' +
-                  '<span class="lim-hint" data-i18n="mixScopeHint">' + esc(tr('mixScopeHint')) + '</span>' +
-                  '<div class="src-chips' + (mixScope === 'custom' ? '' : ' hidden') + '" id="mixLangChips" style="margin-top:6px"></div>' +
+                  '<label class="mix-row mix-row-sep" for="mixSyncOn" style="cursor:pointer">' +
+                    '<div class="mix-info">' +
+                      '<span class="lim-title" data-i18n="mixSyncTitle">' + esc(tr('mixSyncTitle')) + '</span>' +
+                      '<span class="lim-hint" data-i18n="mixSyncHint">' + esc(tr('mixSyncHint')) + '</span>' +
+                    '</div>' +
+                    '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="mixSyncOn" ' + mixSyncOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                  '</label>' +
                 '</div>' +
-                '<div class="setting-block">' +
-                  '<div class="ctrl-row">' +
-                    '<label class="switch-wrap">' +
-                      '<input class="sr" type="checkbox" id="mixSyncOn" ' + mixSyncOn + ' />' +
-                      '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                      '<span data-i18n="mixSyncTitle">' + esc(tr('mixSyncTitle')) + '</span>' +
-                    '</label>' +
-                    '<span class="lim-hint" data-i18n="mixSyncHint">' + esc(tr('mixSyncHint')) + '</span>' +
+                '<div class="mix-prio-grid">' +
+                  '<div class="mix-prio-col">' +
+                    '<label class="lim-title" for="mixBySel_trigger" data-i18n="mixByTitle">' + esc(tr('mixByTitle')) + '</label>' +
+                    '<select class="sel" id="mixBySel">' +
+                      '<option value="qual"' + (mixBy === 'qual' ? ' selected' : '') + ' data-i18n="mixByQual">' + esc(tr('mixByQual')) + '</option>' +
+                      '<option value="bitrate"' + (mixBy === 'bitrate' ? ' selected' : '') + ' data-i18n="mixByBitrate">' + esc(tr('mixByBitrate')) + '</option>' +
+                      '<option value="speed"' + (mixBy === 'speed' ? ' selected' : '') + ' data-i18n="mixBySpeed">' + esc(tr('mixBySpeed')) + '</option>' +
+                      '<option value="sort"' + (mixBy === 'sort' ? ' selected' : '') + ' data-i18n="mixBySort">' + esc(tr('mixBySort')) + '</option>' +
+                    '</select>' +
+                    '<span class="lim-hint" data-i18n="mixByHint">' + esc(tr('mixByHint')) + '</span>' +
+                  '</div>' +
+                  '<div class="mix-prio-col">' +
+                    '<label class="lim-title" for="mixAudSel_trigger" data-i18n="mixAudTitle">' + esc(tr('mixAudTitle')) + '</label>' +
+                    '<select class="sel" id="mixAudSel">' +
+                      '<option value="audio"' + (mixAud === 'audio' ? ' selected' : '') + ' data-i18n="mixAudAudio">' + esc(tr('mixAudAudio')) + '</option>' +
+                      '<option value="qual"' + (mixAud === 'qual' ? ' selected' : '') + ' data-i18n="mixAudQual">' + esc(tr('mixAudQual')) + '</option>' +
+                      '<option value="bitrate"' + (mixAud === 'bitrate' ? ' selected' : '') + ' data-i18n="mixAudBitrate">' + esc(tr('mixAudBitrate')) + '</option>' +
+                      '<option value="speed"' + (mixAud === 'speed' ? ' selected' : '') + ' data-i18n="mixAudSpeed">' + esc(tr('mixAudSpeed')) + '</option>' +
+                      '<option value="hub"' + (mixAud === 'hub' ? ' selected' : '') + ' data-i18n="mixAudHub">' + esc(tr('mixAudHub')) + '</option>' +
+                    '</select>' +
+                    '<span class="lim-hint" data-i18n="mixAudHint">' + esc(tr('mixAudHint')) + '</span>' +
                   '</div>' +
                 '</div>' +
-              '</div>' +
-            '</div>' +
           '</div>' +
         '</section>' +
         '<section class="panel" id="sec-blacklist">' +
@@ -1459,20 +1505,55 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
               '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><g fill="none"><path fill="url(#fcBlG1)" d="M12 2c5.523 0 10 4.477 10 10s-4.477 10-10 10S2 17.523 2 12S6.477 2 12 2"/><path fill="url(#fcBlG2)" d="m15.53 8.47l-.084-.073a.75.75 0 0 0-.882-.007l-.094.08L12 10.939l-2.47-2.47l-.084-.072a.75.75 0 0 0-.882-.007l-.094.08l-.073.084a.75.75 0 0 0-.007.882l.08.094L10.939 12l-2.47 2.47l-.072.084a.75.75 0 0 0-.007.882l.08.094l.084.073a.75.75 0 0 0 .882.007l.094-.08L12 13.061l2.47 2.47l.084.072a.75.75 0 0 0 .882.007l.094-.08l.073-.084a.75.75 0 0 0 .007-.882l-.08-.094L13.061 12l2.47-2.47l.072-.084a.75.75 0 0 0 .007-.882z"/><defs><linearGradient id="fcBlG1" x1="5.125" x2="18.25" y1="3.25" y2="22.625" gradientUnits="userSpaceOnUse"><stop stop-color="#f83f54"/><stop offset="1" stop-color="#ca2134"/></linearGradient><linearGradient id="fcBlG2" x1="8.685" x2="12.591" y1="12.332" y2="16.392" gradientUnits="userSpaceOnUse"><stop stop-color="#fdfdfd"/><stop offset="1" stop-color="#fecbe6"/></linearGradient></defs></g></svg>' +
               '<span class="panel-title" data-i18n="secBlacklist">' + esc(tr('secBlacklist')) + '</span>' +
             '</div>' +
-            '<div class="panel-actions">' +
-              '<span class="count" id="blCount">' + esc(trf('blCount', { n: 0 })) + '</span>' +
-              '<button type="button" class="link-btn" id="blRefreshBtn" data-i18n="refresh">' + esc(tr('refresh')) + '</button>' +
-              '<button type="button" class="link-btn" id="blClearBtn" data-i18n="clearAll">' + esc(tr('clearAll')) + '</button>' +
-            '</div>' +
           '</div>' +
-          '<div class="panel-body">' +
-            '<div class="bl-form">' +
-              '<input type="text" class="bl-inp" id="blMediaInp" data-i18n-ph="blMediaPh" placeholder="' + esc(tr('blMediaPh')) + '" />' +
-              '<input type="text" class="bl-inp" id="blProvInp" data-i18n-ph="blProvPh" placeholder="' + esc(tr('blProvPh')) + '" />' +
-              '<input type="text" class="bl-inp" id="blUrlInp" data-i18n-ph="blUrlPh" placeholder="' + esc(tr('blUrlPh')) + '" />' +
-              '<button type="button" class="btn btn-flat" id="blAddBtn" data-i18n="add">' + esc(tr('add')) + '</button>' +
+          '<div class="panel-body opt-stack">' +
+            '<div class="mix-group">' +
+              '<label class="mix-row" for="failoverOn" style="cursor:pointer">' +
+                '<div class="mix-info">' +
+                  '<span class="lim-title" data-i18n="failoverTitle">' + esc(tr('failoverTitle')) + '</span>' +
+                  '<span class="lim-hint" data-i18n="failoverHint">' + esc(tr('failoverHint')) + '</span>' +
+                '</div>' +
+                '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="failoverOn" ' + failoverOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+              '</label>' +
+              '<div class="mix-row mix-row-sep" id="failoverBox">' +
+                '<div class="mix-info">' +
+                  '<span class="lim-title" data-i18n="failoverToTitle">' + esc(tr('failoverToTitle')) + '</span>' +
+                  '<span class="lim-hint" data-i18n="failoverToHint">' + esc(tr('failoverToHint')) + '</span>' +
+                '</div>' +
+                '<div class="lim-ctrls">' +
+                  '<div class="quick-chips" data-qgroup="failoverSec">' +
+                    '<button type="button" class="qchip" data-val="10">10s</button>' +
+                    '<button type="button" class="qchip" data-val="15">15s</button>' +
+                    '<button type="button" class="qchip" data-val="20">20s</button>' +
+                    '<button type="button" class="qchip" data-val="30">30s</button>' +
+                    '<button type="button" class="qchip" data-val="45">45s</button>' +
+                  '</div>' +
+                  '<div class="stepper">' +
+                    '<button type="button" class="step-btn" data-step="-5" data-target="failoverInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
+                    '<input type="number" min="5" max="45" class="num-inp" id="failoverInp" value="' + esc(failoverSec) + '" />' +
+                    '<button type="button" class="step-btn" data-step="5" data-target="failoverInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
             '</div>' +
-            '<div class="bl-list" id="blList"><span class="count is-plain" data-i18n="loading">' + esc(tr('loading')) + '</span></div>' +
+            '<div class="bl-box">' +
+              '<div class="bl-box-head">' +
+                '<span class="bl-box-title"><span class="count" id="blCount">' + esc(trf('blCount', { n: 0 })) + '</span></span>' +
+                '<div class="panel-actions">' +
+                  '<button type="button" class="link-btn" id="blRefreshBtn" data-i18n="refresh">' + esc(tr('refresh')) + '</button>' +
+                  '<button type="button" class="link-btn" id="blClearBtn" data-i18n="clearAll">' + esc(tr('clearAll')) + '</button>' +
+                '</div>' +
+              '</div>' +
+              '<div class="bl-box-body">' +
+                '<div class="bl-form">' +
+                  '<input type="text" class="bl-inp" id="blMediaInp" data-i18n-ph="blMediaPh" placeholder="' + esc(tr('blMediaPh')) + '" />' +
+                  '<input type="text" class="bl-inp" id="blProvInp" data-i18n-ph="blProvPh" placeholder="' + esc(tr('blProvPh')) + '" />' +
+                  '<input type="text" class="bl-inp" id="blUrlInp" data-i18n-ph="blUrlPh" placeholder="' + esc(tr('blUrlPh')) + '" />' +
+                  '<button type="button" class="btn btn-flat cr-btn" id="blAddBtn" data-i18n="add">' + esc(tr('add')) + '</button>' +
+                '</div>' +
+                '<div class="bl-list" id="blList"><span class="count is-plain" data-i18n="loading">' + esc(tr('loading')) + '</span></div>' +
+              '</div>' +
+            '</div>' +
           '</div>' +
         '</section>' +
         '<section class="panel" id="sec-backup">' +
@@ -1488,6 +1569,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
               '<button type="button" class="btn btn-flat" id="bkCopyBtn" data-i18n="bkCopyBtn">' + esc(tr('bkCopyBtn')) + '</button>' +
               '<button type="button" class="btn btn-flat" id="bkFileBtn" data-i18n="bkFileBtn">' + esc(tr('bkFileBtn')) + '</button>' +
               '<button type="button" class="btn btn-flat" id="bkPasteToggleBtn" data-i18n="bkPasteToggleBtn">' + esc(tr('bkPasteToggleBtn')) + '</button>' +
+              '<button type="button" class="btn btn-flat btn-reset" id="bkResetBtn" data-i18n="bkResetBtn">' + esc(tr('bkResetBtn')) + '</button>' +
               '<input type="file" id="bkFileInp" accept=".json,application/json" style="display:none" />' +
             '</div>' +
             '<div class="bk-paste hidden" id="bkPasteBox">' +
@@ -1511,6 +1593,22 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '</div>' +
           '<div class="panel-body">' +
             '<div class="setting-stack">' +
+              '<div class="sup-social-grid">' +
+                '<a class="sup-social-card is-discord" href="https://discord.gg/FSAVeeGHe" target="_blank" rel="noopener noreferrer">' +
+                  '<span class="sup-social-left">' +
+                    '<span class="sup-social-ico"><svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg></span>' +
+                    '<span class="sup-social-txt"><span class="sup-social-name">Discord</span><span class="sup-social-sub">discord.gg/FSAVeeGHe</span></span>' +
+                  '</span>' +
+                  '<svg class="sup-social-arr" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5"/><path d="M6 5h5v5"/></svg>' +
+                '</a>' +
+                '<a class="sup-social-card is-github" href="https://github.com/0mamiis/lanettirr" target="_blank" rel="noopener noreferrer">' +
+                  '<span class="sup-social-left">' +
+                    '<span class="sup-social-ico"><svg viewBox="0 0 24 24" width="21" height="21" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg></span>' +
+                    '<span class="sup-social-txt"><span class="sup-social-name">GitHub</span><span class="sup-social-sub">0mamiis/lanettirr</span></span>' +
+                  '</span>' +
+                  '<svg class="sup-social-arr" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5"/><path d="M6 5h5v5"/></svg>' +
+                '</a>' +
+              '</div>' +
               '<div class="setting-block">' +
                 '<div class="support-row">' +
                   '<div class="lim-info">' +
@@ -1535,14 +1633,15 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '</button>' +
                 '</div>' +
               '</div>' +
-              '<div class="setting-block">' +
-                '<label class="switch-wrap">' +
-                  '<input class="sr" type="checkbox" id="telemetryConsentToggle" ' + (telemetryState.consent === true ? 'checked' : '') + ' />' +
-                  '<span class="switch-track"><span class="switch-thumb"></span></span>' +
-                  '<span data-i18n="telToggleTitle">' + esc(tr('telToggleTitle')) + '</span>' +
+              '<div class="mix-group">' +
+                '<label class="mix-row" for="telemetryConsentToggle" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="telToggleTitle">' + esc(tr('telToggleTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="telToggleHint">' + esc(tr('telToggleHint')) + '</span>' +
+                    '<span class="tel-inline-msg" id="telemetryInlineMsg" role="status" aria-live="polite"></span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="telemetryConsentToggle" ' + (telemetryState.consent === true ? 'checked' : '') + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
                 '</label>' +
-                '<span class="lim-hint" data-i18n="telToggleHint">' + esc(tr('telToggleHint')) + '</span>' +
-                '<span class="tel-inline-msg" id="telemetryInlineMsg" role="status" aria-live="polite"></span>' +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -1570,15 +1669,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '</nav>' +
           '<section class="lan-box' + (networkState.enabled ? ' is-on' : '') + '" id="lanBox">' +
             '<div class="lan-head">' +
-              '<label class="lan-switch">' +
-                '<input class="sr" type="checkbox" id="lanAccessToggle"' + (networkState.enabled ? ' checked' : '') + (networkState.envLocked ? ' disabled' : '') + ' />' +
-                '<span class="switch-track"><span class="switch-thumb"></span></span>' +
+              '<label class="lan-switch" for="lanAccessToggle">' +
                 '<svg class="lan-ico" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>' +
                 '<span data-i18n="lanAccessTitle">' + esc(tr('lanAccessTitle')) + '</span>' +
               '</label>' +
               '<div class="lan-head-right">' +
                 '<span class="lan-badge' + (networkState.enabled ? ' is-on' : '') + '" id="lanStatusBadge">' + esc(tr(networkState.envLocked ? 'lanStatusEnv' : (networkState.enabled ? 'lanStatusOn' : 'lanStatusOff'))) + '</span>' +
                 '<button type="button" class="lan-refresh' + (networkState.enabled ? '' : ' hidden') + '" id="lanRefreshBtn" title="' + esc(tr('lanRefreshTitle')) + '" aria-label="' + esc(tr('lanRefreshTitle')) + '"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6"/><path d="M13.5 2.5v2.6h-2.6"/></svg></button>' +
+                '<label class="lan-switch" style="flex:0 0 auto;gap:0"><input class="sr" type="checkbox" id="lanAccessToggle"' + (networkState.enabled ? ' checked' : '') + (networkState.envLocked ? ' disabled' : '') + ' /><span class="switch-track"><span class="switch-thumb"></span></span></label>' +
               '</div>' +
             '</div>' +
             '<div class="lan-details' + (networkState.enabled ? '' : ' hidden') + '" id="lanDetails">' +
@@ -1634,16 +1732,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</button>' +
             '<code class="don-addr">XKOde2f6fbcdace36d5ceebdf545e992d3036269259</code>' +
           '</article>' +
-          '<article class="don-row is-tron">' +
+          '<article class="don-row is-arbitrum">' +
             '<span class="don-net-lbl">' +
-              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2.5 3.5L17.5 5.8L21.5 9.2L10.8 21.5Z"/><path d="M2.5 3.5L12.2 10.6L17.5 5.8"/><path d="M12.2 10.6L21.5 9.2"/><path d="M12.2 10.6L10.8 21.5"/></svg>' +
-              '<span>USDT · Tron TRC20</span>' +
+              '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.2L20.5 7.1V16.9L12 21.8L3.5 16.9V7.1Z"/><path d="M8.4 16.4L12.6 8.2L15.6 16.4"/><path d="M10.4 13.6H14.5"/></svg>' +
+              '<span>USDT · Arbitrum One</span>' +
             '</span>' +
-            '<button type="button" class="don-copy" data-don-addr="TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA">' +
+            '<button type="button" class="don-copy" data-don-addr="0xde2f6fbcdace36d5ceebdf545e992d3036269259">' +
               '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="5" width="9" height="9" rx="2"/><path d="M11 5V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2"/></svg>' +
               '<span data-i18n="copyAddr">' + esc(tr('copyAddr')) + '</span>' +
             '</button>' +
-            '<code class="don-addr">TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA</code>' +
+            '<code class="don-addr">0xde2f6fbcdace36d5ceebdf545e992d3036269259</code>' +
           '</article>' +
         '</section>' +
       '</aside>' +
@@ -1681,8 +1779,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<span class="bug-log-list' + (telemetryState.logSummary.length ? '' : ' hidden') + '" id="bugLogSummaryLine">' + (telemetryState.logSummary.length ? esc(trf('bugLogsIncluded', { files: telemetryState.logSummary.map((x) => x.name).join(', ') })) : '') + '</span>' +
           '</div>' +
           '<label class="bug-chk-row">' +
-            '<input type="checkbox" id="bugAcceptLogs" />' +
-            '<span data-i18n="bugAcceptLogsLabel">' + esc(tr('bugAcceptLogsLabel')) + '</span>' +
+            '<input type="checkbox" id="bugAcceptLogs" checked required />' +
+            '<span><span data-i18n="bugAcceptLogsLabel">' + esc(tr('bugAcceptLogsLabel')) + '</span> <strong style="color:var(--danger)">*</strong></span>' +
           '</label>' +
           '<div class="modal-msg hidden" id="bugReportMsg" role="status" aria-live="polite"></div>' +
         '</div>' +
@@ -1757,16 +1855,52 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
         '</div>' +
       '</div>' +
     '</div>' +
+    '<div class="modal-backdrop hidden" id="resetConfirmModal" role="dialog" aria-modal="true" aria-labelledby="resetModalTitle">' +
+      '<div class="modal-card is-consent">' +
+        '<div class="modal-head">' +
+          '<div class="modal-title-row">' +
+            '<svg class="modal-ico" style="color:var(--danger)" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>' +
+            '<h2 class="modal-title" id="resetModalTitle" data-i18n="bkResetBtn">' + esc(tr('bkResetBtn')) + '</h2>' +
+          '</div>' +
+          '<button type="button" class="modal-close" id="resetCloseBtn" aria-label="Close">×</button>' +
+        '</div>' +
+        '<div class="modal-body">' +
+          '<p class="tel-consent-body" data-i18n="bkResetConfirm">' + esc(tr('bkResetConfirm')) + '</p>' +
+        '</div>' +
+        '<div class="modal-foot is-split">' +
+          '<button type="button" class="btn btn-flat" id="resetCancelBtn" data-i18n="cancel">' + esc(tr('cancel')) + '</button>' +
+          '<button type="button" class="btn btn-danger" id="resetConfirmBtn" data-i18n="bkResetBtn">' + esc(tr('bkResetBtn')) + '</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
     '<script>' +
     'const SERVER_ORIGIN = ' + safeScriptJson(origin) + ';' +
     'const ORIGIN = (window.location && /^https?:$/.test(window.location.protocol) && window.location.origin && window.location.origin !== "null") ? window.location.origin : SERVER_ORIGIN;' +
     'const ADMIN_TOKEN = ' + safeScriptJson(adminToken) + ';' +
-    'function apiFetch(path, opts) {' +
+    'let activeAdminToken = ADMIN_TOKEN;' +
+    'async function apiFetch(path, opts) {' +
     '  const o = Object.assign({ credentials: "same-origin" }, opts || {});' +
     '  const h = Object.assign({}, o.headers || {});' +
-    '  if (ADMIN_TOKEN) h["X-Lanettirr-Token"] = ADMIN_TOKEN;' +
+    '  if (activeAdminToken) h["X-Lanettirr-Token"] = activeAdminToken;' +
     '  o.headers = h;' +
-    '  return fetch(path, o);' +
+    '  const res = await fetch(path, o);' +
+    '  if (res.status === 403 && path !== "/api/admin-token") {' +
+    '    try {' +
+    '      const tr = await fetch("/api/admin-token", { credentials: "same-origin" });' +
+    '      if (tr.ok) {' +
+    '        const tj = await tr.json().catch(() => null);' +
+    '        if (tj && tj.ok && typeof tj.token === "string" && tj.token && tj.token !== activeAdminToken) {' +
+    '          activeAdminToken = tj.token;' +
+    '          const o2 = Object.assign({ credentials: "same-origin" }, opts || {});' +
+    '          const h2 = Object.assign({}, o2.headers || {});' +
+    '          h2["X-Lanettirr-Token"] = activeAdminToken;' +
+    '          o2.headers = h2;' +
+    '          return fetch(path, o2);' +
+    '        }' +
+    '      }' +
+    '    } catch (_e) {}' +
+    '  }' +
+    '  return res;' +
     '}' +
     'const APP_VERSION = ' + safeScriptJson(appVersion) + ';' +
     'const INIT_TELEMETRY = ' + safeScriptJson(telemetryState) + ';' +
@@ -2011,6 +2145,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  syncQuickChips("failoverSec", clamp(failoverInp.value, 5, 45));' +
     '  if (mixOnEl && mixSettingsBox) {' +
     '    const mOn = mixOnEl.checked;' +
+    '    const secMixEl = document.getElementById("sec-mix");' +
+    '    if (secMixEl) secMixEl.classList.toggle("is-mix-off", !mOn);' +
     '    mixSettingsBox.classList.toggle("hidden", !mOn);' +
     '    if (mixOnlyWrap) mixOnlyWrap.classList.toggle("hidden", mixMode !== "mixhub");' +
     '    if (mixLimWrap) mixLimWrap.classList.toggle("hidden", mixMode !== "mixhub");' +
@@ -2053,23 +2189,30 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  let ordNo = 0;' +
     '  sortState.forEach((item, idx) => {' +
     '    const meta = SORT_META[item.k];' +
-    '    const ch = document.createElement("span"); ch.className = "s-chip" + (item.on ? "" : " is-off"); ch.draggable = true;' +
+    '    const ch = document.createElement("div"); ch.className = "s-chip" + (item.on ? "" : " is-off"); ch.draggable = true;' +
     '    ch.addEventListener("dragstart", () => { sDragFrom = idx; ch.classList.add("is-drag"); });' +
     '    ch.addEventListener("dragend", () => { sDragFrom = -1; ch.classList.remove("is-drag"); document.querySelectorAll(".s-chip.is-over").forEach(x => x.classList.remove("is-over")); });' +
     '    ch.addEventListener("dragover", e => { e.preventDefault(); if (sDragFrom >= 0 && sDragFrom !== idx) ch.classList.add("is-over"); });' +
     '    ch.addEventListener("dragleave", () => ch.classList.remove("is-over"));' +
     '    ch.addEventListener("drop", e => { e.preventDefault(); ch.classList.remove("is-over"); if (sDragFrom >= 0 && sDragFrom !== idx) { const [mv] = sortState.splice(sDragFrom, 1); sortState.splice(idx, 0, mv); sDragFrom = -1; renderSortList(); syncOutputUrl(true); } });' +
-    '    const bL = document.createElement("button"); bL.type = "button"; bL.className = "mv-btn"; bL.textContent = "\u2039"; bL.disabled = idx === 0;' +
-    '    bL.addEventListener("click", () => { if (idx > 0) { [sortState[idx-1], sortState[idx]] = [sortState[idx], sortState[idx-1]]; renderSortList(); syncOutputUrl(true); } });' +
-    '    const num = document.createElement("span"); num.className = "h-num"; num.textContent = item.on ? ((++ordNo) + ".") : "-";' +
-    '    const lbl = document.createElement("span"); lbl.textContent = meta.name;' +
+    '    const left = document.createElement("div"); left.className = "s-left";' +
+    '    const grip = document.createElement("span"); grip.className = "s-grip"; grip.setAttribute("aria-hidden", "true"); grip.innerHTML = "<svg viewBox=\x270 0 12 16\x27 width=\x2711\x27 height=\x2714\x27 fill=\x27currentColor\x27><circle cx=\x273.5\x27 cy=\x273\x27 r=\x271.2\x27/><circle cx=\x278.5\x27 cy=\x273\x27 r=\x271.2\x27/><circle cx=\x273.5\x27 cy=\x278\x27 r=\x271.2\x27/><circle cx=\x278.5\x27 cy=\x278\x27 r=\x271.2\x27/><circle cx=\x273.5\x27 cy=\x2713\x27 r=\x271.2\x27/><circle cx=\x278.5\x27 cy=\x2713\x27 r=\x271.2\x27/></svg>";' +
+    '    const num = document.createElement("span"); num.className = "s-rank"; num.textContent = item.on ? String(++ordNo) : "–";' +
+    '    const lbl = document.createElement("span"); lbl.className = "s-name"; lbl.textContent = meta.name;' +
+    '    left.append(grip, num, lbl);' +
+    '    const right = document.createElement("div"); right.className = "s-right";' +
     '    const bDir = document.createElement("button"); bDir.type = "button"; bDir.className = "s-dir"; bDir.title = t("sortDirTitle"); bDir.textContent = item.d === "asc" ? meta.asc : meta.desc;' +
     '    bDir.addEventListener("click", () => { item.d = item.d === "asc" ? "desc" : "asc"; item.on = true; renderSortList(); syncOutputUrl(true); });' +
-    '    const bOn = document.createElement("button"); bOn.type = "button"; bOn.className = "s-on"; bOn.title = item.on ? t("sortOffTitle") : t("sortOnTitle"); bOn.textContent = item.on ? "✓" : "○";' +
-    '    bOn.addEventListener("click", () => { item.on = !item.on; renderSortList(); syncOutputUrl(true); });' +
-    '    const bR = document.createElement("button"); bR.type = "button"; bR.className = "mv-btn"; bR.textContent = "\u203a"; bR.disabled = idx === sortState.length - 1;' +
+    '    const mvWrap = document.createElement("div"); mvWrap.className = "s-move";' +
+    '    const bL = document.createElement("button"); bL.type = "button"; bL.className = "mv-btn"; bL.textContent = "\u2191"; bL.disabled = idx === 0;' +
+    '    bL.addEventListener("click", () => { if (idx > 0) { [sortState[idx-1], sortState[idx]] = [sortState[idx], sortState[idx-1]]; renderSortList(); syncOutputUrl(true); } });' +
+    '    const bR = document.createElement("button"); bR.type = "button"; bR.className = "mv-btn"; bR.textContent = "\u2193"; bR.disabled = idx === sortState.length - 1;' +
     '    bR.addEventListener("click", () => { if (idx < sortState.length - 1) { [sortState[idx+1], sortState[idx]] = [sortState[idx], sortState[idx+1]]; renderSortList(); syncOutputUrl(true); } });' +
-    '    ch.append(bL, num, lbl, bDir, bOn, bR);' +
+    '    mvWrap.append(bL, bR);' +
+    '    const bOn = document.createElement("button"); bOn.type = "button"; bOn.className = "s-on"; bOn.title = item.on ? t("sortOffTitle") : t("sortOnTitle"); bOn.textContent = "✓";' +
+    '    bOn.addEventListener("click", () => { item.on = !item.on; renderSortList(); syncOutputUrl(true); });' +
+    '    right.append(bDir, mvWrap, bOn);' +
+    '    ch.append(left, right);' +
     '    sortOrderList.appendChild(ch);' +
     '  });' +
     '}' +
@@ -2587,6 +2730,12 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'document.getElementById("presetTrEn").addEventListener("click", () => {' +
     '  inputs.forEach(i => i.checked = (i.value === "tr" || i.value === "en"));' +
     '  langOrder = ["en", "tr"];' +
+    '  syncControlStates(); renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
+    '});' +
+    'document.getElementById("presetAllLangs").addEventListener("click", () => {' +
+    '  const allSelected = inputs.length > 0 && inputs.every(i => i.checked);' +
+    '  inputs.forEach(i => i.checked = !allSelected);' +
+    '  langOrder = allSelected ? [] : inputs.map(i => i.value);' +
     '  syncControlStates(); renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
     '});' +
     'document.getElementById("clearBtn").addEventListener("click", () => {' +
@@ -3164,7 +3313,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (themePref === "auto") document.documentElement.removeAttribute("data-theme");' +
     '  else document.documentElement.setAttribute("data-theme", themePref);' +
     '  if (themeBtn) {' +
-    '    const ico = themePref === "dark" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><path d=\"M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646z\" fill=\"#818cf8\"/><circle cx=\"17.5\" cy=\"6.5\" r=\"1.3\" fill=\"#fde047\"/><circle cx=\"14.2\" cy=\"4.2\" r=\".85\" fill=\"#fde047\"/></svg>") + ' : themePref === "light" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><circle cx=\"12\" cy=\"12\" r=\"5\" fill=\"#f59e0b\"/><g stroke=\"#fbbf24\" stroke-width=\"2.1\" stroke-linecap=\"round\"><path d=\"M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6\"/></g></svg>") + ' : ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><circle cx=\"12\" cy=\"12\" r=\"9.2\" stroke=\"#60a5fa\" stroke-width=\"2\" fill=\"#1e293b\"/><path d=\"M12 2.8a9.2 9.2 0 0 1 0 18.4V2.8z\" fill=\"#60a5fa\"/></svg>") + ';' +
+    '    const ico = themePref === "dark" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><path d=\"M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646z\" fill=\"#818cf8\"/><circle cx=\"17.5\" cy=\"6.5\" r=\"1.3\" fill=\"#fde047\"/><circle cx=\"14.2\" cy=\"4.2\" r=\".85\" fill=\"#fde047\"/></svg>") + ' : themePref === "light" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><circle cx=\"12\" cy=\"12\" r=\"5\" fill=\"#f59e0b\"/><g stroke=\"#fbbf24\" stroke-width=\"2.1\" stroke-linecap=\"round\"><path d=\"M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6\"/></g></svg>") + ' : ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"12\" rx=\"2.5\"/><path d=\"M8 20h8M12 16v4\"/></svg>") + ';' +
     '    themeBtn.innerHTML = ico;' +
     '    themeBtn.title = "Theme: " + themePref;' +
     '    themeBtn.setAttribute("aria-label", "Theme: " + themePref);' +
@@ -3351,12 +3500,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (telemetryConsentToggle) telemetryConsentToggle.addEventListener("change", () => submitTelemetryConsent(telemetryConsentToggle.checked, false));' +
     'function syncBugSubmitState() {' +
     '  if (!bugSubmitBtn) return;' +
-    '  bugSubmitBtn.disabled = bugSubmitting || !bugReason;' +
+    '  const logsOk = Boolean(bugAcceptLogs && bugAcceptLogs.checked);' +
+    '  bugSubmitBtn.disabled = bugSubmitting || !bugReason || !logsOk;' +
     '  bugSubmitBtn.textContent = t(bugSubmitting ? "bugSubmittingBtn" : "bugSubmitBtn");' +
     '}' +
     'function openBugModal() {' +
     '  if (!bugReportModal) return;' +
     '  if (bugReportMsg) { bugReportMsg.className = "modal-msg hidden"; bugReportMsg.textContent = ""; }' +
+    '  if (bugAcceptLogs) bugAcceptLogs.checked = true;' +
     '  bugReportModal.classList.remove("hidden");' +
     '  syncBugSubmitState();' +
     '  syncBodyScrollLock();' +
@@ -3378,7 +3529,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}));' +
     'if (bugAcceptLogs) bugAcceptLogs.addEventListener("change", syncBugSubmitState);' +
     'if (bugSubmitBtn) bugSubmitBtn.addEventListener("click", async () => {' +
-    '  if (bugSubmitting) return;' +
+    '  if (bugSubmitting || !(bugAcceptLogs && bugAcceptLogs.checked)) return;' +
     '  bugSubmitting = true;' +
     '  if (bugCancelBtn) bugCancelBtn.disabled = true;' +
     '  if (bugCloseBtn) bugCloseBtn.disabled = true;' +
@@ -3391,7 +3542,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const j = await r.json().catch(() => ({}));' +
     '    if (!r.ok || !j || !j.ok) throw new Error((j && j.error) || ("HTTP " + r.status));' +
     '    if (bugDescInp) bugDescInp.value = "";' +
-    '    if (bugAcceptLogs) bugAcceptLogs.checked = false;' +
+    '    if (bugAcceptLogs) bugAcceptLogs.checked = true;' +
     '    if (bugReportMsg) { bugReportMsg.className = "modal-msg is-ok"; bugReportMsg.textContent = tf("bugSuccessMsg", { id: j.reportId || "-" }); }' +
     '  } catch (err) {' +
     '    if (bugReportMsg) { bugReportMsg.className = "modal-msg is-err"; bugReportMsg.textContent = tf("bugErrMsg", { err: (err && err.message) || "error" }); }' +
@@ -3570,6 +3721,37 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const bkPasteTa = document.getElementById("bkPasteTa");' +
     '  const bkPasteApplyBtn = document.getElementById("bkPasteApplyBtn");' +
     '  if (bkPasteToggleBtn && bkPasteBox) bkPasteToggleBtn.addEventListener("click", () => bkPasteBox.classList.toggle("hidden"));' +
+    '  const bkResetBtn = document.getElementById("bkResetBtn");' +
+    '  const resetModal = document.getElementById("resetConfirmModal");' +
+    '  const resetCancelBtn = document.getElementById("resetCancelBtn");' +
+    '  const resetCloseBtn = document.getElementById("resetCloseBtn");' +
+    '  const resetConfirmBtn = document.getElementById("resetConfirmBtn");' +
+    '  const closeResetModal = () => { if (resetModal) resetModal.classList.add("hidden"); };' +
+    '  if (bkResetBtn && resetModal) bkResetBtn.addEventListener("click", () => resetModal.classList.remove("hidden"));' +
+    '  if (resetCancelBtn) resetCancelBtn.addEventListener("click", closeResetModal);' +
+    '  if (resetCloseBtn) resetCloseBtn.addEventListener("click", closeResetModal);' +
+    '  if (resetModal) resetModal.addEventListener("click", (e) => { if (e.target === resetModal) closeResetModal(); });' +
+    '  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && resetModal && !resetModal.classList.contains("hidden")) closeResetModal(); });' +
+    '  if (resetConfirmBtn) resetConfirmBtn.addEventListener("click", async () => {' +
+    '    resetConfirmBtn.disabled = true;' +
+    '    try {' +
+    '      const r = await apiFetch("/api/reset-config", { method: "POST" });' +
+    '      const j = await r.json().catch(() => null);' +
+    '      closeResetModal();' +
+    '      if (r.ok && j && j.ok) {' +
+    '        try { localStorage.removeItem(STORAGE_KEY); } catch (_e) {}' +
+    '        setBkMsg(t("bkResetDone"), "is-ok");' +
+    '        setTimeout(() => window.location.reload(), 650);' +
+    '      } else {' +
+    '        setBkMsg((j && j.error) || t("bkResetErr"), "is-err");' +
+    '      }' +
+    '    } catch (_e) {' +
+    '      closeResetModal();' +
+    '      setBkMsg(t("crConnErr"), "is-err");' +
+    '    } finally {' +
+    '      resetConfirmBtn.disabled = false;' +
+    '    }' +
+    '  });' +
     '  if (bkPasteApplyBtn && bkPasteTa) bkPasteApplyBtn.addEventListener("click", () => applyBackupText(bkPasteTa.value));' +
     '  const m3uList = document.getElementById("m3uList");' +
     '  const m3uCount = document.getElementById("m3uCount");' +

@@ -2807,7 +2807,7 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
         const maxFb = Math.min(2, dub.fallbacks.length);
         for (let fi = 0; fi < maxFb; fi++) {
           const fbCand = dub.fallbacks[fi];
-          if (!fbCand || !fbCand.url) continue;
+          if (!fbCand || !fbCand.url || (Number(fbCand._deadUntil) || 0) > Date.now()) continue;
           try {
             const fbR = await measureDubOffset(session, dub, fbCand);
             fbCand._syncResult = fbR;
@@ -2993,7 +2993,7 @@ function schedulePiecewiseAnchorWarmup(session, cand) {
   })().catch(() => {});
 }
 
-async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo = 1.0, channels = 2, isLast = false) {
+async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo = 1.0, channels = 2, isLast = false, timeoutMs = 20000) {
   if (shiftSec >= win.end - 0.005) {
     return makeSilenceSegment(tsOff, win.dur, channels);
   }
@@ -3044,11 +3044,52 @@ async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo 
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
   ];
-  const buf = await runProc(FFMPEG, ffArgs, { timeout: 20000, binary: true, expectTs: true });
+  const buf = await runProc(FFMPEG, ffArgs, { timeout: timeoutMs, binary: true, expectTs: true });
   if (!isLast && (!buf || buf.length < 4096)) {
     throw new Error('dub audio truncated (' + (buf ? buf.length : 0) + 'B)');
   }
   return buf;
+}
+
+function isDubCandCoolingDown(cand, now = Date.now()) {
+  return Number(cand?._deadUntil || 0) > now;
+}
+
+function orderDubCandidates(rawCands, startIdx, maxTries) {
+  const now = Date.now();
+  const live = [];
+  const cooled = [];
+  for (let off = 0; off < rawCands.length; off++) {
+    const ci = (startIdx + off) % rawCands.length;
+    const cand = rawCands[ci];
+    if (!cand || !cand.url) continue;
+    if (isDubCandCoolingDown(cand, now)) cooled.push({ ci, cand, cooled: true });
+    else live.push({ ci, cand, cooled: false });
+  }
+  const picked = live.length ? live : cooled.sort((a, b) => (a.cand._deadUntil || 0) - (b.cand._deadUntil || 0));
+  return picked.slice(0, Math.max(1, maxTries));
+}
+
+function markDubCandidateFailure(dub, rawCands, ci, cand, err) {
+  cand._failCount = (cand._failCount || 0) + 1;
+  const msg = String(err?.message || err || '');
+  const fastTrip = /timeout|ETIMEDOUT|aborted|403|404|410|5\d\d|truncated|invalid MPEG-TS/i.test(msg);
+  if (fastTrip || cand._failCount >= 2) {
+    const now = Date.now();
+    cand._deadUntil = now + 180000;
+    const curIdx = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
+    if (curIdx === ci && rawCands.length > 1) {
+      for (let off = 1; off < rawCands.length; off++) {
+        const ni = (ci + off) % rawCands.length;
+        const nextCand = rawCands[ni];
+        if (nextCand && nextCand.url && !isDubCandCoolingDown(nextCand, now)) {
+          dub._activeCandIdx = ni;
+          console.log('[MUX-DUB-FALLBACK]', dub.langCode || 'dub', cand.provider, '->', nextCand.provider, '(' + msg.slice(0, 60) + ')');
+          break;
+        }
+      }
+    }
+  }
 }
 
 async function getDubAudioSegment(session, dubIdx, n) {
@@ -3063,24 +3104,37 @@ async function getDubAudioSegment(session, dubIdx, n) {
     : (session.dubs.length > 0 ? 0 : -1);
   const isDefault = dubIdx === eagerDubIdx;
   const file = segFile(session, 'd' + dubIdx + '_' + n + '.ts');
-  const startupProbe = !isDefault && !dub._syncDone && n <= 1 && session._masterServedAt
+  const rawCands = [dub, ...(Array.isArray(dub.fallbacks) ? dub.fallbacks : [])];
+  const pickActiveCand = () => {
+    const idx = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
+    const cur = rawCands[idx] || dub;
+    if (!isDubCandCoolingDown(cur)) return { ci: idx, cand: cur };
+    for (let off = 1; off < rawCands.length; off++) {
+      const ni = (idx + off) % rawCands.length;
+      if (rawCands[ni] && rawCands[ni].url && !isDubCandCoolingDown(rawCands[ni])) {
+        dub._activeCandIdx = ni;
+        return { ci: ni, cand: rawCands[ni] };
+      }
+    }
+    return { ci: idx, cand: cur };
+  };
+  let activeInfo = pickActiveCand();
+  const startupProbe = !isDefault && !activeInfo.cand._syncDone && n <= 1 && session._masterServedAt
     && (!session._lastVideoServedOkAt || Date.now() - session._masterServedAt < 10000);
   if (startupProbe) {
     return { buf: await makeSilenceSegment(tsOff, win.dur, dub._outChannels || 2), noStore: true };
   }
-  const primarySync = startSyncMeasurement(session, dubIdx);
-  const primaryTimeout = isDefault ? 18000 : 8000;
-  if (!dub._syncDone) {
+  const primarySync = startSyncMeasurement(session, dubIdx, activeInfo.cand === dub ? null : activeInfo.cand);
+  const primaryTimeout = isDefault ? 18000 : 4500;
+  if (!activeInfo.cand._syncDone) {
     await Promise.race([primarySync, new Promise((resolve) => setTimeout(resolve, primaryTimeout))]);
   }
-  if (!dub._syncDone) try { fs.unlinkSync(file); } catch {}
+  activeInfo = pickActiveCand();
+  const activeCandForCache = activeInfo.cand;
+  const activeSyncDone = !!activeCandForCache._syncDone;
+  if (!activeSyncDone) try { fs.unlinkSync(file); } catch {}
   const segCenterSec = win.start + win.dur * 0.5;
-  const activeCandForCache = (() => {
-    const rawCands = [dub, ...(Array.isArray(dub.fallbacks) ? dub.fallbacks : [])];
-    const idx = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
-    return rawCands[idx] || dub;
-  })();
-  if (dub._syncDone && fs.existsSync(file) && fs.statSync(file).size > 0) {
+  if (activeSyncDone && fs.existsSync(file) && fs.statSync(file).size > 0) {
     if (activeCandForCache?._isPiecewiseSync) {
       const expectedDelay = await resolveSegmentDelayMs(session, activeCandForCache, segCenterSec, true);
       const prevDelay = activeCandForCache._segAppliedDelay?.get(n);
@@ -3089,7 +3143,7 @@ async function getDubAudioSegment(session, dubIdx, n) {
       }
     }
   }
-  if (dub._syncDone && fs.existsSync(file) && fs.statSync(file).size > 0) {
+  if (activeSyncDone && fs.existsSync(file) && fs.statSync(file).size > 0) {
     if (isMpegTsFile(file)) {
       for (let k = 1; k <= 2; k++) if (n + k < segCount(session)) prefetchDubSegment(session, dubIdx, n + k);
       return fs.readFileSync(file);
@@ -3098,25 +3152,28 @@ async function getDubAudioSegment(session, dubIdx, n) {
   }
   const genAtStart = dub._syncGen || 0;
   const buildFn = async () => {
-    const rawCands = [dub, ...(Array.isArray(dub.fallbacks) ? dub.fallbacks : [])];
-    const maxTries = isDefault ? rawCands.length : Math.min(2, rawCands.length);
+    const maxTries = isDefault ? rawCands.length : Math.min(4, rawCands.length);
     const startIdx = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
+    const ordered = orderDubCandidates(rawCands, startIdx, maxTries);
     let lastError = null;
-    for (let off = 0; off < maxTries; off++) {
-      const ci = (startIdx + off) % rawCands.length;
-      const cand = rawCands[ci];
+    for (let k = 0; k < ordered.length; k++) {
+      const { ci, cand } = ordered[k];
       if (!cand || !cand.url) continue;
-      const syncPromise = startSyncMeasurement(session, dubIdx, cand);
+      const syncPromise = startSyncMeasurement(session, dubIdx, cand === dub ? null : cand);
       if (!cand._syncDone && cand !== dub) {
-        await Promise.race([syncPromise, new Promise((resolve) => setTimeout(resolve, 6000))]);
+        await Promise.race([syncPromise, new Promise((resolve) => setTimeout(resolve, isDefault ? 6000 : 3500))]);
       }
       const syncSettled = !!cand._syncDone;
       const delayMs = syncSettled ? await resolveSegmentDelayMs(session, cand, segCenterSec, true) : 0;
       const tempo = syncSettled ? (cand._tempo || 1.0) : 1.0;
       const channels = dub._outChannels || 2;
+      const hasMoreFallbacks = k + 1 < ordered.length && !ordered[k + 1].cooled;
+      const segTimeoutMs = hasMoreFallbacks ? 10000 : (isDefault ? 20000 : 14000);
       try {
-        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, tempo, channels, isLast);
+        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, tempo, channels, isLast, segTimeoutMs);
         if (!isMpegTsBuffer(buf)) throw new Error('invalid MPEG-TS dub segment');
+        cand._failCount = 0;
+        cand._deadUntil = 0;
         dub._activeCandIdx = ci;
         if (!syncSettled || genAtStart !== (dub._syncGen || 0)) return { buf, noStore: true };
         if (!cand._segAppliedDelay) cand._segAppliedDelay = new Map();
@@ -3125,12 +3182,19 @@ async function getDubAudioSegment(session, dubIdx, n) {
       } catch (e) {
         lastError = e;
         console.log('[MUX-DUB] seg error', cand.provider, 'n=' + n, e.message.slice(0, 120));
+        markDubCandidateFailure(dub, rawCands, ci, cand, e);
       }
     }
     throw lastError || new Error('no dub candidate produced audio');
   };
-  if (!dub._syncDone) {
-    try {
+  if (!activeSyncDone) {
+    const provKey = file + ':prov';
+    if (pendingSegs.has(provKey)) {
+      try { return await pendingSegs.get(provKey); } catch {
+        return { buf: await makeSilenceSegment(tsOff, win.dur, dub._outChannels || 2), noStore: true };
+      }
+    }
+    const provPromise = (async () => {
       const release = await acquireSlot('a');
       try {
         const res = await buildFn();
@@ -3140,6 +3204,11 @@ async function getDubAudioSegment(session, dubIdx, n) {
       } finally {
         release();
       }
+    })();
+    pendingSegs.set(provKey, provPromise);
+    provPromise.finally(() => pendingSegs.delete(provKey)).catch(() => {});
+    try {
+      return await provPromise;
     } catch {
       return { buf: await makeSilenceSegment(tsOff, win.dur, dub._outChannels || 2), noStore: true };
     }
@@ -3156,7 +3225,11 @@ async function getDubAudioSegment(session, dubIdx, n) {
 
 function prefetchDubSegment(session, dubIdx, n) {
   const dub = session.dubs[dubIdx];
-  if (!dub || !dub._syncDone) return;
+  if (!dub) return;
+  const rawCands = [dub, ...(Array.isArray(dub.fallbacks) ? dub.fallbacks : [])];
+  const startIdx0 = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
+  const activeCand = rawCands[startIdx0] || dub;
+  if (!activeCand?._syncDone) return;
   const genAtStart = dub._syncGen || 0;
   const win = segWindow(session, n);
   if (!win) return;
@@ -3165,17 +3238,19 @@ function prefetchDubSegment(session, dubIdx, n) {
   const isLast = n >= segCount(session) - 1;
   const file = segFile(session, 'd' + dubIdx + '_' + n + '.ts');
   cachedBuild(file, 'a', async () => {
-    const rawCands = [dub, ...(Array.isArray(dub.fallbacks) ? dub.fallbacks : [])];
     const startIdx = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
-    for (let off = 0; off < rawCands.length; off++) {
-      const ci = (startIdx + off) % rawCands.length;
-      const cand = rawCands[ci];
+    const ordered = orderDubCandidates(rawCands, startIdx, rawCands.length);
+    for (let k = 0; k < ordered.length; k++) {
+      const { ci, cand } = ordered[k];
       if (!cand?._syncDone) continue;
       try {
         const channels = dub._outChannels || 2;
         const delayMs = await resolveSegmentDelayMs(session, cand, segCenterSec, true);
-        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast);
+        const hasMoreFallbacks = k + 1 < ordered.length && !ordered[k + 1].cooled;
+        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast, hasMoreFallbacks ? 10000 : 16000);
         if (buf && buf.length > 512) {
+          cand._failCount = 0;
+          cand._deadUntil = 0;
           if (genAtStart !== (dub._syncGen || 0)) {
             return { buf, noStore: true };
           }
@@ -3184,7 +3259,9 @@ function prefetchDubSegment(session, dubIdx, n) {
           cand._segAppliedDelay.set(n, delayMs);
           return buf;
         }
-      } catch {}
+      } catch (e) {
+        markDubCandidateFailure(dub, rawCands, ci, cand, e);
+      }
     }
     throw new Error('no synchronized dub candidate available for prefetch');
   }).catch(() => {});

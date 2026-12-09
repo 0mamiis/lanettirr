@@ -172,7 +172,7 @@ Add `http://127.0.0.1:17410/saved/manifest.json`
 | Network | Address |
 | :--- | :--- |
 | **X Layer** | `XKOde2f6fbcdace36d5ceebdf545e992d3036269259` |
-| **Tron (TRC20)** | `TNxCAUc1EJvRvAmEAVK5iAKrJBXp6MuJsA` |
+| **Arbitrum One** | `0xde2f6fbcdace36d5ceebdf545e992d3036269259` |
 
 </details>
 
