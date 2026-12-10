@@ -159,7 +159,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '<input class="sr" type="checkbox" name="lang" value="' + esc(l.code) + '" ' + checked + ' />' +
       '<span class="flag" aria-hidden="true">' + flagIcon(l.code) + '</span>' +
       '<span class="lang-meta">' +
-        '<span class="lang-name">' + esc(l.name) + '</span>' +
+        '<span class="lang-name" data-lang-name="' + esc(l.code) + '">' + esc(l.name) + '</span>' +
         '<span class="lang-sub" data-badge-code="' + esc(l.code.toUpperCase()) + '" data-badge-kind="' + esc(badgeKind) + '" data-badge-n="' + esc(badgeN) + '" data-badge-cs3="' + (cs3Tag ? '1' : '') + '">' + esc(l.code.toUpperCase()) + ' · ' + esc(badge) + '</span>' +
       '</span>' +
       '<span class="ord-badge hidden" data-ord="' + esc(l.code) + '"></span>' +
@@ -1094,7 +1094,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '</style></head><body><div class="app">' +
     '<div class="topnav">' +
     '<div class="topnav-in">' +
-    '<div class="topnav-brand"><a class="topnav-home" href="#genel"><img class="brand-logo" src="/brand-icon.jpg" alt="Lanettirr" width="36" height="36" /><span class="side-name">Lanettirr</span></a><span class="topnav-social"><a class="hdr-github" href="https://github.com/0mamiis/lanettirr" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg></a><a class="hdr-discord" href="https://discord.gg/FSAVeeGHe" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg></a></span><div class="apk-ctrls" id="apkCtrls"><span class="apk-pill apk-pill-stat" id="apkStatPill"><span class="apk-dot"></span><span id="apkStatTxt">5/5</span></span><button type="button" class="apk-pill apk-pill-warn hidden" id="apkBatBtn">Pil</button><button type="button" class="apk-pill" id="apkLogBtn">Log</button><button type="button" class="apk-pill apk-pill-stop" id="apkStopBtn">Durdur</button></div></div>' +
+    '<div class="topnav-brand"><a class="topnav-home" href="#genel"><img class="brand-logo" src="/brand-icon.jpg" alt="Lanettirr" width="36" height="36" /><span class="side-name">Lanettirr</span></a><span class="topnav-social"><a class="hdr-github" href="https://github.com/0mamiis/lanettirr" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg></a><a class="hdr-discord" href="https://discord.gg/FSAVeeGHe" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg></a></span><div class="apk-ctrls" id="apkCtrls"><span class="apk-pill apk-pill-stat" id="apkStatPill"><span class="apk-dot"></span><span id="apkStatTxt">5/5</span></span><button type="button" class="apk-pill apk-pill-warn hidden" id="apkBatBtn" data-i18n="apkBatBtn">' + esc(tr('apkBatBtn')) + '</button><button type="button" class="apk-pill" id="apkLogBtn" data-i18n="apkLogBtn">' + esc(tr('apkLogBtn')) + '</button><button type="button" class="apk-pill apk-pill-stop" id="apkStopBtn" data-i18n="apkStopBtn">' + esc(tr('apkStopBtn')) + '</button></div></div>' +
     '<nav class="topnav-nav" id="secNav" data-i18n-aria="navMenu" aria-label="' + esc(tr('navMenu')) + '">' +
     '<a class="nav-item is-active" href="#genel" data-pane="genel" aria-current="page"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/></svg></span><span class="nav-label" data-i18n="navGeneral">' + esc(tr('navGeneral')) + '</span></a>' +
     '<a class="nav-item" href="#kaynaklar" data-pane="kaynaklar"><span class="nav-ico" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="m3 13 9 5 9-5"/></svg></span><span class="nav-label" data-i18n="navSources">' + esc(tr('navSources')) + '</span></a>' +
@@ -1168,7 +1168,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
               '<div class="search-wrap">' +
                 '<span class="search-ico" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14"/></svg></span>' +
                 '<input type="text" class="search-inp" id="langSearch" placeholder="' + esc(trf('srcSearchPh', { name: tr('secLangs') })) + '" />' +
-                '<button type="button" class="search-clr hidden" id="langSearchClear" aria-label="Clear">×</button>' +
+                '<button type="button" class="search-clr hidden" id="langSearchClear" data-i18n-aria="clear" aria-label="' + esc(tr('clear')) + '">×</button>' +
               '</div>' +
               '<button type="button" class="link-btn" id="langOnlySel">✓</button>' +
             '</div>' +
@@ -1984,6 +1984,23 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'function t(k) { const d = hasI18nLang(activeUiLang) ? I18N[activeUiLang] : I18N.en; return (d && Object.prototype.hasOwnProperty.call(d, k) && d[k]) || (Object.prototype.hasOwnProperty.call(I18N.en, k) && I18N.en[k]) || k; }' +
     'function tf(k, vars) { return String(t(k)).replace(/\\{(\\w+)\\}/g, (_, n) => (vars && vars[n] !== undefined ? String(vars[n]) : "")); }' +
     'function activeLocale() { return (UI_LANG_META[activeUiLang] && UI_LANG_META[activeUiLang].bcp47) || "en-US"; }' +
+    'let _dnLoc = "", _dnObj = null;' +
+    'const LANG_BCP47_MAP = { es_es: "es-ES", es_la: "es-419", pt_br: "pt-BR", fr_ca: "fr-CA", zh_cn: "zh-Hans", zh_tw: "zh-Hant" };' +
+    'function locLangName(code) {' +
+    '  const c = String(code || "").toLowerCase();' +
+    '  if (!c) return "";' +
+    '  if (activeUiLang === "tr" && CATALOG_NAMES[c]) return CATALOG_NAMES[c];' +
+    '  try {' +
+    '    const loc = activeLocale();' +
+    '    if (_dnLoc !== loc) { _dnLoc = loc; _dnObj = (typeof Intl !== "undefined" && Intl.DisplayNames) ? new Intl.DisplayNames([loc], { type: "language" }) : null; }' +
+    '    if (_dnObj) {' +
+    '      const tag = LANG_BCP47_MAP[c] || c.replace(/_/g, "-");' +
+    '      const dn = _dnObj.of(tag);' +
+    '      if (dn && dn.toLowerCase() !== tag.toLowerCase()) return dn.charAt(0).toLocaleUpperCase(loc) + dn.slice(1);' +
+    '    }' +
+    '  } catch (_e) {}' +
+    '  return CATALOG_NAMES[c] || c;' +
+    '}' +
     'function locRepoName(r) { return r && r.id === "tr_nuvio" ? t("repoTrNuvio") : (r && r.name) || ""; }' +
     'function locRepoSub(r) {' +
     '  const s = String((r && r.sub) || "");' +
@@ -2063,8 +2080,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (mode === "catalog") a.sort((x, y) => CATALOG_ORDER.indexOf(x) - CATALOG_ORDER.indexOf(y));' +
     '  else if (mode === "code_asc") a.sort((x, y) => x.localeCompare(y));' +
     '  else if (mode === "code_desc") a.sort((x, y) => y.localeCompare(x));' +
-    '  else if (mode === "name_asc") a.sort((x, y) => (CATALOG_NAMES[x] || x).localeCompare(CATALOG_NAMES[y] || y, activeLocale()));' +
-    '  else if (mode === "name_desc") a.sort((x, y) => (CATALOG_NAMES[y] || y).localeCompare(CATALOG_NAMES[x] || x, activeLocale()));' +
+  '  else if (mode === "name_asc") a.sort((x, y) => locLangName(x).localeCompare(locLangName(y), activeLocale()));' +
+  '  else if (mode === "name_desc") a.sort((x, y) => locLangName(y).localeCompare(locLangName(x), activeLocale()));' +
     '  return a;' +
     '}' +
     'function syncLangOrder() {' +
@@ -2104,6 +2121,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const b = kind === "trhub" ? "CS3 + Nuvio" : kind === "enhub" ? ("10 " + t("badgeRepo") + cs3) : kind === "repos" ? (n + " " + t("badgeRepo") + cs3) : (t("badgeBuiltin") + cs3);' +
     '    el.textContent = code + " · " + b;' +
     '  });' +
+    '  document.querySelectorAll("[data-lang-name]").forEach(el => { el.textContent = locLangName(el.dataset.langName); });' +
+    '  if (typeof applyTheme === "function") applyTheme(themePref);' +
     '  if (rerender) { renderAll(false); if (lastBlItems !== null) renderBlacklist(lastBlItems); }' +
     '  const lsInp = document.getElementById("langSearch"); if (lsInp) lsInp.placeholder = tf("srcSearchPh", { name: t("secLangs") });' +
     '  if (typeof filterLangCards === "function") filterLangCards();' +
@@ -2172,7 +2191,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const ch = document.createElement("button");' +
     '    ch.type = "button";' +
     '    ch.className = "src-chip" + (on ? "" : " is-off");' +
-    '    ch.textContent = code.toUpperCase() + " · " + (CATALOG_NAMES[code] || code);' +
+    '    ch.textContent = code.toUpperCase() + " · " + locLangName(code);' +
     '    ch.addEventListener("click", () => {' +
     '      if (mixLangsSet.has(code)) { if (mixLangsSet.size > 1) mixLangsSet.delete(code); }' +
     '      else mixLangsSet.add(code);' +
@@ -2234,7 +2253,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    const chev = document.createElement("span"); chev.className = "repo-chev"; chev.setAttribute("aria-hidden", "true"); chev.innerHTML = "<svg viewBox=\\"0 0 12 12\\" width=\\"11\\" height=\\"11\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\" stroke-linecap=\\"square\\"><polyline points=\\"4,2 8,6 4,10\\"/></svg>";' +
     '    const flagSp = document.createElement("span"); flagSp.className = "flag";' +
     '    if (Object.prototype.hasOwnProperty.call(FLAG_SVGS, code)) flagSp.innerHTML = FLAG_SVGS[code];' +
-    '    const titleTxt = document.createElement("span"); titleTxt.className = "repo-gtog-txt"; titleTxt.textContent = code.toUpperCase() + " Hub · " + (CATALOG_NAMES[code] || code);' +
+    '    const titleTxt = document.createElement("span"); titleTxt.className = "repo-gtog-txt"; titleTxt.textContent = code.toUpperCase() + " Hub · " + locLangName(code);' +
     '    gt.append(chev, flagSp, titleTxt);' +
     '    const ga = document.createElement("span"); ga.className = "repo-gact";' +
     '    const gc = document.createElement("span"); gc.className = "count"; gc.textContent = tf("grpActive", { on: gOn, total: list.length });' +
@@ -3315,8 +3334,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (themeBtn) {' +
     '    const ico = themePref === "dark" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><path d=\"M20.354 15.354A9 9 0 0 1 8.646 3.646 9.003 9.003 0 0 0 12 21a9.003 9.003 0 0 0 8.354-5.646z\" fill=\"#818cf8\"/><circle cx=\"17.5\" cy=\"6.5\" r=\"1.3\" fill=\"#fde047\"/><circle cx=\"14.2\" cy=\"4.2\" r=\".85\" fill=\"#fde047\"/></svg>") + ' : themePref === "light" ? ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"26\" height=\"26\" fill=\"none\"><circle cx=\"12\" cy=\"12\" r=\"5\" fill=\"#f59e0b\"/><g stroke=\"#fbbf24\" stroke-width=\"2.1\" stroke-linecap=\"round\"><path d=\"M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6\"/></g></svg>") + ' : ' + safeScriptJson("<svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4\" width=\"18\" height=\"12\" rx=\"2.5\"/><path d=\"M8 20h8M12 16v4\"/></svg>") + ';' +
     '    themeBtn.innerHTML = ico;' +
-    '    themeBtn.title = "Theme: " + themePref;' +
-    '    themeBtn.setAttribute("aria-label", "Theme: " + themePref);' +
+    '    const tmLbl = tf("themeTitle", { mode: t(themePref === "dark" ? "themeDark" : themePref === "light" ? "themeLight" : "themeAuto") });' +
+    '    themeBtn.title = tmLbl;' +
+    '    themeBtn.setAttribute("aria-label", tmLbl);' +
     '  }' +
     '}' +
     'if (themeBtn) themeBtn.addEventListener("click", () => { const next = themePref === "auto" ? "dark" : themePref === "dark" ? "light" : "auto"; applyTheme(next); saveUiPrefs(); });' +
@@ -3331,7 +3351,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  inputs.forEach(inp => {' +
     '    const card = inp.closest(".lang-item"); if (!card) return;' +
     '    const code = (card.dataset.code || "").toLowerCase();' +
-    '    const nm = (CATALOG_NAMES[code] || card.textContent || "").toLowerCase();' +
+    '    const nm = (locLangName(code) + " " + (CATALOG_NAMES[code] || "") + " " + (card.textContent || "")).toLowerCase();' +
     '    const matchQ = !q || code.includes(q) || nm.includes(q);' +
     '    const matchSel = !langOnlySelOn || inp.checked;' +
     '    const show = matchQ && matchSel;' +

@@ -22,6 +22,54 @@ const CACHE_ROOT = path.join(os.tmpdir(), 'lanettirr-mux');
 const SESSIONS_META_FILE = path.join(CACHE_ROOT, 'sessions.json');
 const CACHE_VERSION_FILE = path.join(CACHE_ROOT, '.mux-version');
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const FAKE_DUB_TTL_MS = 6 * 3600 * 1000;
+const FAKE_DUB_CACHE = new Map();
+
+function fakeDubCacheKey(url, langCode) {
+  const baseLang = String(langCode || '').toLowerCase().trim().slice(0, 2);
+  const cleanUrl = String(url || '').trim().split('#')[0];
+  if (!baseLang || !cleanUrl) return '';
+  return baseLang + '|' + cleanUrl;
+}
+
+function markFakeDub(url, langCode) {
+  const k = fakeDubCacheKey(url, langCode);
+  if (!k) return;
+  if (FAKE_DUB_CACHE.size >= 500) {
+    const now = Date.now();
+    for (const [ck, exp] of FAKE_DUB_CACHE) {
+      if (exp <= now || FAKE_DUB_CACHE.size >= 450) FAKE_DUB_CACHE.delete(ck);
+    }
+  }
+  FAKE_DUB_CACHE.set(k, Date.now() + FAKE_DUB_TTL_MS);
+}
+
+function isKnownFakeDub(url, langCode) {
+  const k = fakeDubCacheKey(url, langCode);
+  if (!k) return false;
+  const exp = FAKE_DUB_CACHE.get(k);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    FAKE_DUB_CACHE.delete(k);
+    return false;
+  }
+  return true;
+}
+
+function isIdenticalAudioVerdict(verdict, { dubLang = '', origLang = '', siblingRef = false } = {}) {
+  if (siblingRef || !verdict || !verdict.ok) return false;
+  const normBase = (c) => {
+    const b = String(c || '').toLowerCase().trim().slice(0, 2);
+    return (!b || b === 'un') ? '' : b;
+  };
+  const dubBase = normBase(dubLang);
+  const origBase = normBase(origLang);
+  if (dubBase && origBase && dubBase === origBase) return false;
+  const anchors = Array.isArray(verdict.anchors) ? verdict.anchors : [];
+  const highPeakWins = anchors.filter((a) => Number.isFinite(a?.peak) && a.peak >= 0.88);
+  return highPeakWins.length >= 2;
+}
+
 let diagHookFn = null;
 function setDiagHook(fn) { diagHookFn = typeof fn === 'function' ? fn : null; }
 function emitDiag(ev) { try { if (diagHookFn) diagHookFn(ev); } catch {} }
@@ -1310,7 +1358,11 @@ async function measureDubOffset(session, dub, candidate = dub) {
     }
     let verdict = evaluateSyncWindows(results, { requireMultiWindow, hasProvenFpsRatio, durationGapSec });
     if (verdict.ok) {
-      const candidateVerdict = { ...verdict, tempo, siblingRef: Boolean(siblingRef?.url) };
+      const origAudLang = (Array.isArray(session.info?.audios) && session.info.audios[origAudIdx]?.lang) || session.video?.langCode || '';
+      const dubLang = candidate.langCode || dub.langCode || '';
+      const isSib = Boolean(siblingRef?.url);
+      const identicalToOrig = isIdenticalAudioVerdict(verdict, { dubLang, origLang: origAudLang, siblingRef: isSib });
+      const candidateVerdict = { ...verdict, tempo, siblingRef: isSib, identicalToOrig };
       if (!hasProvenFpsRatio && verdict.confidence === 'piecewise-multi' && ti === 0 && (verdict.sumZ / Math.max(1, verdict.windows)) < 14) {
         bestDeferredVerdict = candidateVerdict;
       } else if (bestDeferredVerdict && bestDeferredVerdict.sumZ > (verdict.sumZ || 0) * 1.15) {
@@ -2802,9 +2854,18 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
         '[MUX-SYNC]', session.id, state.provider || dub.provider, '(' + (state.langCode || dub.langCode) + ') =>',
         r.ok ? (state._delayMs + 'ms tempo=' + state._tempo.toFixed(5) + ' [' + r.confidence + (r.siblingRef ? '+sib' : '') + ']' + anchorNote) : ('fallback 0ms (' + r.reason + ')')
       );
-      if (!candidate && !r.ok && /no correlation|duration mismatch/i.test(String(r.reason || '')) && Array.isArray(dub.fallbacks) && dub.fallbacks.length > 0 && !dub._triedSyncFallbacks) {
+      if (r.identicalToOrig) {
+        const peaksStr = (Array.isArray(r.anchors) ? r.anchors : []).map((a) => Number(a.peak || 0).toFixed(2)).join(',');
+        state._fakeDub = true;
+        state._deadUntil = Date.now() + 180000;
+        markFakeDub(state.url, state.langCode || dub.langCode);
+        console.log('[MUX-FAKE-DUB]', session.id, state.provider || dub.provider, '(' + (state.langCode || dub.langCode) + ') matches original video audio (peaks=' + peaksStr + ')');
+      }
+      const shouldTrySyncFallback = !candidate && Array.isArray(dub.fallbacks) && dub.fallbacks.length > 0 && !dub._triedSyncFallbacks
+        && (r.identicalToOrig || (!r.ok && /no correlation|duration mismatch/i.test(String(r.reason || ''))));
+      if (shouldTrySyncFallback) {
         dub._triedSyncFallbacks = true;
-        const maxFb = Math.min(2, dub.fallbacks.length);
+        const maxFb = Math.min(r.identicalToOrig ? 3 : 2, dub.fallbacks.length);
         for (let fi = 0; fi < maxFb; fi++) {
           const fbCand = dub.fallbacks[fi];
           if (!fbCand || !fbCand.url || (Number(fbCand._deadUntil) || 0) > Date.now()) continue;
@@ -2819,6 +2880,13 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
               ? [...fbR.anchors].sort((a, b) => a.t - b.t)
               : (fbR.ok ? [{ t: 90, delayMs: fbCand._delayMs, z: 10, peak: 0.2 }] : []);
             fbCand._segAppliedDelay = new Map();
+            if (fbR.identicalToOrig) {
+              fbCand._fakeDub = true;
+              fbCand._deadUntil = Date.now() + 180000;
+              markFakeDub(fbCand.url, fbCand.langCode || dub.langCode);
+              console.log('[MUX-FAKE-DUB]', session.id, fbCand.provider, '(' + (fbCand.langCode || dub.langCode) + ') fallback also matches original video audio');
+              continue;
+            }
             if (fbR.ok) {
               dub._activeCandIdx = fi + 1;
               dub._delayMs = fbCand._delayMs;
@@ -2827,7 +2895,7 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
               dub._syncGen = (dub._syncGen || 0) + 1;
               removeDubCache(session, dubIdx);
               if (fbCand._isPiecewiseSync) schedulePiecewiseAnchorWarmup(session, fbCand);
-              console.log('[MUX-SYNC-FALLBACK]', session.id, dub.provider, '->', fbCand.provider, fbCand._delayMs + 'ms tempo=' + fbCand._tempo.toFixed(5));
+              console.log(r.identicalToOrig ? '[MUX-FAKE-DUB-FALLBACK]' : '[MUX-SYNC-FALLBACK]', session.id, dub.provider, '->', fbCand.provider, fbCand._delayMs + 'ms tempo=' + fbCand._tempo.toFixed(5));
               return { delayMs: fbCand._delayMs, tempo: fbCand._tempo };
             }
           } catch {}
@@ -4177,5 +4245,8 @@ module.exports = {
   durationsCompatible,
   sendBuf,
   isSafeMuxTargetAsync,
+  isIdenticalAudioVerdict,
+  markFakeDub,
+  isKnownFakeDub,
 };
 

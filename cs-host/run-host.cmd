@@ -81,7 +81,8 @@ exit /b 0
 set "_JVER="
 set "_JMAJ="
 set "_JCHK="
-for /f "tokens=3" %%V in ('""%~1" -version 2^>^&1" ^| findstr /i "version"') do if not defined _JVER set "_JVER=%%~V"
+set "_JBIN=%~1"
+for /f "tokens=3" %%V in ('call "%%_JBIN%%" -version 2^>^&1 ^| findstr /i "version"') do if not defined _JVER set "_JVER=%%~V"
 if not defined _JVER exit /b 1
 for /f "tokens=1 delims=.-_" %%M in ("%_JVER%") do set "_JMAJ=%%M"
 if not defined _JMAJ exit /b 1

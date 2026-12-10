@@ -241,6 +241,15 @@ const BASE_I18N = {
     bkResetConfirm: "Tüm ayarlar varsayılan değerlere sıfırlanacak. Emin misin?",
     bkResetDone: "Varsayılan ayarlara dönüldü, sayfa yenileniyor...",
     bkResetErr: "Ayarlar sıfırlanamadı.",
+    cancel: "İptal",
+    modalClose: "Kapat",
+    apkBatBtn: "Pil",
+    apkLogBtn: "Log",
+    apkStopBtn: "Durdur",
+    themeTitle: "Tema: {mode}",
+    themeAuto: "Otomatik",
+    themeDark: "Koyu",
+    themeLight: "Açık",
     bkPastePh: "Yedek JSON içeriğini buraya yapıştırın...",
     bkPasteApplyBtn: "Yedeği Uygula",
     bkFetchErr: "Yedek alınamadı",
@@ -455,6 +464,15 @@ const BASE_I18N = {
     bkResetConfirm: "All settings will be reset to their default values. Are you sure?",
     bkResetDone: "Settings reset to defaults, reloading...",
     bkResetErr: "Failed to reset settings.",
+    cancel: "Cancel",
+    modalClose: "Close",
+    apkBatBtn: "Battery",
+    apkLogBtn: "Log",
+    apkStopBtn: "Stop",
+    themeTitle: "Theme: {mode}",
+    themeAuto: "Auto",
+    themeDark: "Dark",
+    themeLight: "Light",
     bkPastePh: "Paste backup JSON here...",
     bkPasteApplyBtn: "Apply Backup",
     bkFetchErr: "Could not export backup",
@@ -2474,6 +2492,102 @@ const VARIANT_BASE = {
   fr_ca: 'fr',
   zh_cn: 'zh',
 };
+
+const MAJOR_EXTRA_LOCALES = {
+  es: {
+    cancel: "Cancelar", modalClose: "Cerrar",
+    apkBatBtn: "Batería", apkLogBtn: "Registro", apkStopBtn: "Detener",
+    themeTitle: "Tema: {mode}", themeAuto: "Automático", themeDark: "Oscuro", themeLight: "Claro",
+    bkResetBtn: "Restablecer valores", bkResetConfirm: "Todos los ajustes se restablecerán a sus valores predeterminados. ¿Seguro?",
+    bkResetDone: "Ajustes restablecidos, recargando...", bkResetErr: "No se pudieron restablecer los ajustes.",
+    spQualDub: "Calidad + Doblaje", navGeneral: "General", badgeRepo: "repos",
+    mixEnableTitle: "Combinar resultados (Mix)", mixEnableHint: "Mezcla las transmisiones de los idiomas seleccionados en una sola lista."
+  },
+  de: {
+    cancel: "Abbrechen", modalClose: "Schließen",
+    apkBatBtn: "Akku", apkLogBtn: "Protokoll", apkStopBtn: "Stoppen",
+    themeTitle: "Design: {mode}", themeAuto: "Automatisch", themeDark: "Dunkel", themeLight: "Hell",
+    bkResetBtn: "Auf Standard zurücksetzen", bkResetConfirm: "Alle Einstellungen werden auf die Standardwerte zurückgesetzt. Bist du sicher?",
+    bkResetDone: "Einstellungen zurückgesetzt, lade neu...", bkResetErr: "Einstellungen konnten nicht zurückgesetzt werden.",
+    spQualDub: "Qualität + Synchro", navGeneral: "Allgemein", badgeRepo: "Repos",
+    mixEnableTitle: "Ergebnisse kombinieren (Mix)", mixEnableHint: "Mischt Streams aus ausgewählten Sprachen in einer Liste."
+  },
+  fr: {
+    cancel: "Annuler", modalClose: "Fermer",
+    apkBatBtn: "Batterie", apkLogBtn: "Journal", apkStopBtn: "Arrêter",
+    themeTitle: "Thème : {mode}", themeAuto: "Automatique", themeDark: "Sombre", themeLight: "Clair",
+    bkResetBtn: "Réinitialiser par défaut", bkResetConfirm: "Tous les paramètres seront réinitialisés à leurs valeurs par défaut. Continuer ?",
+    bkResetDone: "Paramètres réinitialisés, rechargement...", bkResetErr: "Échec de la réinitialisation.",
+    spQualDub: "Qualité + Doublage", navGeneral: "Général", badgeRepo: "dépôts",
+    mixEnableTitle: "Combiner les résultats (Mix)", mixEnableHint: "Fusionne les flux des langues sélectionnées dans une seule liste."
+  },
+  it: {
+    cancel: "Annulla", modalClose: "Chiudi",
+    apkBatBtn: "Batteria", apkLogBtn: "Log", apkStopBtn: "Ferma",
+    themeTitle: "Tema: {mode}", themeAuto: "Automatico", themeDark: "Scuro", themeLight: "Chiaro",
+    bkResetBtn: "Ripristina predefiniti", bkResetConfirm: "Tutte le impostazioni verranno ripristinate ai valori predefiniti. Continuare?",
+    bkResetDone: "Impostazioni ripristinate, ricaricamento...", bkResetErr: "Impossibile ripristinare le impostazioni.",
+    spQualDub: "Qualità + Doppiaggio", navGeneral: "Generale", badgeRepo: "repo",
+    mixEnableTitle: "Combina risultati (Mix)", mixEnableHint: "Unisce gli stream delle lingue selezionate in un unico elenco."
+  },
+  pt: {
+    cancel: "Cancelar", modalClose: "Fechar",
+    apkBatBtn: "Bateria", apkLogBtn: "Log", apkStopBtn: "Parar",
+    themeTitle: "Tema: {mode}", themeAuto: "Automático", themeDark: "Escuro", themeLight: "Claro",
+    bkResetBtn: "Restaurar padrões", bkResetConfirm: "Todas as configurações serão restauradas para os valores padrão. Tem certeza?",
+    bkResetDone: "Configurações restauradas, recarregando...", bkResetErr: "Falha ao restaurar configurações.",
+    spQualDub: "Qualidade + Dublagem", navGeneral: "Geral", badgeRepo: "repos",
+    mixEnableTitle: "Combinar resultados (Mix)", mixEnableHint: "Mistura streams dos idiomas selecionados em uma única lista."
+  },
+  ru: {
+    cancel: "Отмена", modalClose: "Закрыть",
+    apkBatBtn: "Батарея", apkLogBtn: "Лог", apkStopBtn: "Стоп",
+    themeTitle: "Тема: {mode}", themeAuto: "Авто", themeDark: "Тёмная", themeLight: "Светлая",
+    bkResetBtn: "Сбросить настройки", bkResetConfirm: "Все настройки будут сброшены до значений по умолчанию. Продолжить?",
+    bkResetDone: "Настройки сброшены, перезагрузка...", bkResetErr: "Не удалось сбросить настройки.",
+    spQualDub: "Качество + Озвучка", navGeneral: "Общие", badgeRepo: "репо",
+    mixEnableTitle: "Объединить результаты (Mix)", mixEnableHint: "Объединяет потоки выбранных языков в один список."
+  },
+  ar: {
+    cancel: "إلغاء", modalClose: "إغلاق",
+    apkBatBtn: "البطارية", apkLogBtn: "السجل", apkStopBtn: "إيقاف",
+    themeTitle: "المظهر: {mode}", themeAuto: "تلقائي", themeDark: "داكن", themeLight: "فاتح",
+    bkResetBtn: "استعادة الافتراضي", bkResetConfirm: "ستتم استعادة جميع الإعدادات إلى القيم الافتراضية. هل أنت متأكد؟",
+    bkResetDone: "تمت استعادة الإعدادات، جارٍ إعادة التحميل...", bkResetErr: "فشلت استعادة الإعدادات.",
+    spQualDub: "الجودة + الدبلجة", navGeneral: "عام", badgeRepo: "مستودعات",
+    mixEnableTitle: "دمج النتائج (Mix)", mixEnableHint: "يدمج البثوث من اللغات المحددة في قائمة واحدة."
+  },
+  ja: {
+    cancel: "キャンセル", modalClose: "閉じる",
+    apkBatBtn: "バッテリー", apkLogBtn: "ログ", apkStopBtn: "停止",
+    themeTitle: "テーマ: {mode}", themeAuto: "自動", themeDark: "ダーク", themeLight: "ライト",
+    bkResetBtn: "初期設定に戻す", bkResetConfirm: "すべての設定が初期値にリセットされます。よろしいですか？",
+    bkResetDone: "設定をリセットしました。再読み込み中...", bkResetErr: "設定のリセットに失敗しました。",
+    spQualDub: "画質 + 吹替", navGeneral: "一般", badgeRepo: "リポジトリ",
+    mixEnableTitle: "結果を統合 (Mix)", mixEnableHint: "選択した言語のストリームを1つのリストに統合します。"
+  },
+  ko: {
+    cancel: "취소", modalClose: "닫기",
+    apkBatBtn: "배터리", apkLogBtn: "로그", apkStopBtn: "중지",
+    themeTitle: "테마: {mode}", themeAuto: "자동", themeDark: "다크", themeLight: "라이트",
+    bkResetBtn: "기본값으로 재설정", bkResetConfirm: "모든 설정이 기본값으로 초기화됩니다. 계속하시겠습니까?",
+    bkResetDone: "설정이 초기화되었습니다. 새로고침 중...", bkResetErr: "설정 초기화에 실패했습니다.",
+    spQualDub: "화질 + 더빙", navGeneral: "일반", badgeRepo: "저장소",
+    mixEnableTitle: "결과 통합 (Mix)", mixEnableHint: "선택한 언어의 스트림을 하나의 목록으로 통합합니다."
+  },
+  zh: {
+    cancel: "取消", modalClose: "关闭",
+    apkBatBtn: "电池", apkLogBtn: "日志", apkStopBtn: "停止",
+    themeTitle: "主题：{mode}", themeAuto: "自动", themeDark: "深色", themeLight: "浅色",
+    bkResetBtn: "恢复默认设置", bkResetConfirm: "所有设置将恢复为默认值。确定继续吗？",
+    bkResetDone: "已恢复默认设置，正在重新加载...", bkResetErr: "恢复默认设置失败。",
+    spQualDub: "画质 + 配音", navGeneral: "常规", badgeRepo: "仓库",
+    mixEnableTitle: "合并结果 (Mix)", mixEnableHint: "将所选语言的视频流合并到一个列表中。"
+  },
+};
+for (const [lc, extra] of Object.entries(MAJOR_EXTRA_LOCALES)) {
+  if (BASE_I18N[lc]) Object.assign(BASE_I18N[lc], extra);
+}
 
 const I18N = Object.assign({}, BASE_I18N);
 for (const [variant, base] of Object.entries(VARIANT_BASE)) {

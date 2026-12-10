@@ -59,7 +59,12 @@ function getCsHostHeaders() {
     return tok ? { 'X-CS-Host-Token': tok } : {};
   } catch { return {}; }
 }
-const TMDB = String(process.env.TMDB_API_KEY || '').trim();
+const TMDB_KEYS = [
+  String(process.env.TMDB_API_KEY || '').trim(),
+  '439c478a771f35c05022f9feabcca01c',
+  '1c29a5198ee1854bd5eb45dbe8d17d92',
+].filter(Boolean);
+const TMDB = TMDB_KEYS[0] || '';
 const VALID_ID_RE = /^(?:tt\d+)(?::\d+:\d+)?$/;
 const VALID_IMDB_RE = /^tt\d+$/;
 const HUB_AUTH_TOKEN = process.env.HUB_AUTH_TOKEN || (HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1' ? '' : crypto.randomBytes(24).toString('hex'));
@@ -138,7 +143,13 @@ export async function metaFor(type, imdb) {
   const safeImdb = encodeURIComponent(imdb);
   const [cin, tm] = await Promise.all([
     f('https://v3-cinemeta.strem.io/meta/' + (type === 'series' ? 'series' : 'movie') + '/' + safeImdb + '.json').catch(() => ({})),
-    TMDB ? f('https://api.themoviedb.org/3/find/' + safeImdb + '?external_source=imdb_id&language=tr-TR&api_key=' + encodeURIComponent(TMDB)).catch(() => ({})) : Promise.resolve({}),
+    (async () => {
+      for (const key of TMDB_KEYS) {
+        const j = await f('https://api.themoviedb.org/3/find/' + safeImdb + '?external_source=imdb_id&language=tr-TR&api_key=' + encodeURIComponent(key)).catch(() => null);
+        if (j && ((j.tv_results && j.tv_results.length) || (j.movie_results && j.movie_results.length))) return j;
+      }
+      return {};
+    })(),
   ]);
   const t = (type === 'series' ? tm.tv_results : tm.movie_results)?.[0] || {};
   const m = {
@@ -870,6 +881,7 @@ const EN_REPOS = [
   'https://raw.githubusercontent.com/michat88/nuvio-providers/refs/heads/main/manifest.json',
 ];
 export const EN_TORRENT_FILTER_RE = /(?:\b(?:torrentio|yts|torrastream|filmestorrent|cpasbien|1337x|piratebay|eztv|nyaa|usenet|kickass|rarbg)\b|(?<!no)torrent)/i;
+export const EN_BLOCKED_PROVIDER_RE = /^(?:ms-)?cineshine$/i;
 export async function enRepoManifest() {
   const seen = new Set();
   const scrapers = [];
@@ -878,6 +890,7 @@ export async function enRepoManifest() {
     for (const s of (man.scrapers || [])) {
       if (!s || s.enabled === false || !s.filename) continue;
       if (EN_TORRENT_FILTER_RE.test((s.id || "") + " " + (s.name || ""))) continue;
+      if (EN_BLOCKED_PROVIDER_RE.test(String(s.id || "").trim()) || EN_BLOCKED_PROVIDER_RE.test(String(s.name || "").trim())) continue;
       const kId = norm(s.id || s.name);
       const kName = norm(s.name || s.id);
       if (seen.has(kId) || seen.has(kName)) continue;

@@ -296,7 +296,7 @@ function isInternalHubUrl(u) {
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
   const p = String(u.pathname || '');
   if ((host === '127.0.0.1' && port === '7100') || (host === HUB_PARSED.host && port === HUB_PARSED.port)) {
-    return /^\/(?:tl|mx|stream|g\/(?:tl|cs|nu|mx|tr)\/stream|internal\/stream|en-repo|nuvio-repo\/(?:provider|p)|dubs|sync)\//.test(p) || p === '/nuvio-repo/manifest.json';
+    return /^\/(?:tl|mx|stream|g\/(?:tl|cs|nu|mx|tr)\/stream|internal\/stream|en-repo|nuvio-repo\/(?:provider|p)|dubs|sync)\//.test(p) || p === '/nuvio-repo/manifest.json' || p === '/providers.json';
   }
   const bridgePort = String(process.env.BRIDGE_PORT || '7000');
   if (host === '127.0.0.1' && port === bridgePort && /^\/(?:[0-9a-f]{16,}\/)?(?:px(?:\/|$)|tx\/)/.test(p)) return true;
@@ -3319,6 +3319,8 @@ function pickAudioDonorsForLang(streams, langCode, excludeUrl, cfg = null, video
     if (!s.url || s._isMergedMux || s._muxThrottled || isTorrentStream(s)) return false;
     if (excludeUrl && s.url === excludeUrl) return false;
     if (isSubOnlyForLang(s, lc)) return false;
+    if (Array.isArray(s._audioLangs) && s._audioLangs.length > 0 && !s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base)) return false;
+    if (typeof MUXER?.isKnownFakeDub === 'function' && MUXER.isKnownFakeDub(s.url, lc)) return false;
     if (s._wrongEpisode || s._durationMismatch) return false;
     if (vidDur > 60 && s._durationSec > 60 && !durationsCompatible(vidDur, s._durationSec)) return false;
     return true;
@@ -3381,8 +3383,13 @@ function pickAudioDonorsForLang(streams, langCode, excludeUrl, cfg = null, video
   return out;
 }
 
+const PROMO_AD_STREAM_RE = /(?:^|\/\/|\.)dripstream\.live(?:\/|$|\?|:)/i;
 function filterLiveStreams(streams) {
-  return (Array.isArray(streams) ? streams : []).filter(s => s && s._isDead !== true);
+  return (Array.isArray(streams) ? streams : []).filter(s => {
+    if (!s || s._isDead === true) return false;
+    if (s.url && PROMO_AD_STREAM_RE.test(String(s.url))) return false;
+    return true;
+  });
 }
 
 function resolveMixTargetLanguages(cfg, orderedLangs) {
@@ -5657,7 +5664,7 @@ function recordProviderPerf(cbId, hitCount, elapsedMs) {
   providerPerf.set(cbId, cur);
   capMap(providerPerf, 400);
 }
-const COLD_PRIORITY_EN_RE = /^(?:arrowtv|catflix|7movies|4khdhub|uhdmovies|moviesdrive|moviesmod|moonflix|movy|thugtv|rive|vumeto|vidlink|vidfast|videasy|vidsrc|vidzee|vixsrc|bingr|cinebros|vaultplayer|primesrc|2peckle|showbox|movienerds|hdhub4u|ms-aloso|ms-cineshine|ms-flyflix|ms-candlestream|ms-anicine)$/i;
+const COLD_PRIORITY_EN_RE = /^(?:arrowtv|catflix|7movies|4khdhub|uhdmovies|moviesdrive|moviesmod|moonflix|movy|thugtv|rive|vumeto|vidlink|vidfast|videasy|vidsrc|vidzee|vixsrc|bingr|cinebros|vaultplayer|primesrc|2peckle|showbox|movienerds|hdhub4u|ms-aloso|ms-flyflix|ms-candlestream|ms-anicine)$/i;
 function providerPriorityScore(p) {
   const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
   if (cbId === 'trhub') return -1e9;
