@@ -198,7 +198,7 @@ async function runPool(items, concurrency, fn) {
 function isLikelyHlsUrl(u) {
   const s = String(u || '').trim();
   if (!s) return false;
-  if (/\.(mp4|mkv|webm|avi|mov|m4v)(\?|$)/i.test(s)) return false;
+  if (/\.(mp4|mkv|webm|avi|mov|m4v|ts|m4s|m4a|aac|mp3|vtt|srt|key|jpg|jpeg|png|webp|gif|bmp)(\?|$)/i.test(s)) return false;
   return /\.m3u8(\?|$)|\/hls\/|\/(master|playlist|index)\.m3u8(\?|$)|format=m3u8|type=m3u8/i.test(s);
 }
 const DEFAULT_BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -613,6 +613,7 @@ const SAVED_CFG_PATH = path.join(DATA_DIR, "saved-config.json");
 const CUSTOM_REPOS_PATH = path.join(DATA_DIR, "custom-repos.json");
 const TRHUB_SETTINGS_PATH = path.join(__dirname, "..", "trhub", "settings.json");
 const CS_REPOS_TXT_PATH = path.join(__dirname, "..", "cs-host", "repos.txt");
+const CS_UNRESTRICTED_REPOS_PATH = path.join(__dirname, "..", "cs-host", "unrestricted-repos.txt");
 
 function validateCustomRepoUrl(rawUrl) {
   const s = String(rawUrl || "").trim();
@@ -643,6 +644,397 @@ async function validateCustomRepoUrlAsync(rawUrl) {
   return syncChk;
 }
 
+function parseGitHubRepoUrl(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || "").trim()); } catch { return null; }
+  const host = (u.hostname || "").toLowerCase();
+  if (host !== "github.com" && host !== "www.github.com") return null;
+  const segs = u.pathname.split("/").filter(Boolean);
+  if (segs.length < 2) return null;
+  const owner = segs[0];
+  const repo = segs[1].replace(/\.git$/i, "");
+  if (!owner || !repo || owner.startsWith(".") || repo.startsWith(".")) return null;
+  const reserved = new Set(["settings", "orgs", "organizations", "topics", "collections", "marketplace", "explore", "notifications", "sponsors", "login", "signup", "features", "enterprise", "pricing", "about", "site", "search", "issues", "pulls"]);
+  if (reserved.has(owner.toLowerCase())) return null;
+  if (segs.length === 2) return { kind: "repo", owner, repo, branch: null };
+  if ((segs[2] === "blob" || segs[2] === "raw") && segs.length >= 5) {
+    const branch = segs[3];
+    const filePath = segs.slice(4).join("/");
+    return {
+      kind: "raw-file",
+      owner,
+      repo,
+      branch,
+      rawUrl: `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`,
+    };
+  }
+  if (segs[2] === "tree" && segs.length === 4) {
+    return { kind: "repo", owner, repo, branch: segs[3] };
+  }
+  return null;
+}
+
+function buildCustomRepoCandidates(rawUrl, type) {
+  const gh = parseGitHubRepoUrl(rawUrl);
+  if (!gh) return [rawUrl];
+  if (gh.kind === "raw-file") return [gh.rawUrl];
+  const base = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}`;
+  if (type === "cs3") {
+    const repoBranches = gh.branch ? [gh.branch] : ["main", "master", "builds"];
+    const plugBranches = gh.branch ? [gh.branch] : ["builds", "main", "master"];
+    return [
+      ...repoBranches.map(b => `${base}/${b}/repo.json`),
+      ...plugBranches.map(b => `${base}/${b}/plugins.json`),
+    ];
+  }
+  const branches = gh.branch ? [gh.branch] : ["main", "master"];
+  return [
+    ...branches.map(b => `${base}/${b}/manifest.json`),
+    ...branches.map(b => `${base}/${b}/providers.json`),
+  ];
+}
+
+function validateCustomRepoPayload(type, data) {
+  if (type === "cs3") {
+    if (Array.isArray(data)) {
+      if (!data.length) return { ok: false, error: "CS3 plugins.json boş" };
+      const hasPlugin = data.some(p => p && typeof p === "object" && (typeof p.url === "string" || typeof p.internalName === "string" || typeof p.name === "string"));
+      if (!hasPlugin) return { ok: false, error: "Geçerli CS3 eklenti listesi bulunamadı" };
+      return { ok: true, kind: "plugins.json", name: "" };
+    }
+    if (data && typeof data === "object" && Array.isArray(data.pluginLists) && data.pluginLists.length > 0) {
+      return { ok: true, kind: "repo.json", name: typeof data.name === "string" ? data.name.trim().slice(0, 60) : "" };
+    }
+    return { ok: false, error: "Geçerli bir CS3 repo.json veya plugins.json değil" };
+  }
+  if (Array.isArray(data)) {
+    if (!data.length) return { ok: false, error: "Nuvio providers.json boş" };
+    const hasProv = data.some(p => p && typeof p === "object" && (typeof p.url === "string" || typeof p.name === "string" || typeof p.id === "string"));
+    if (!hasProv) return { ok: false, error: "Geçerli Nuvio sağlayıcı listesi bulunamadı" };
+    return { ok: true, kind: "providers.json", name: "" };
+  }
+  if (data && typeof data === "object" && (
+    Array.isArray(data.scrapers) ||
+    Array.isArray(data.providers) ||
+    (typeof data.id === "string" && typeof data.name === "string") ||
+    typeof data.manifestVersion === "number"
+  )) {
+    return { ok: true, kind: "manifest.json", name: typeof data.name === "string" ? data.name.trim().slice(0, 60) : "" };
+  }
+  return { ok: false, error: "Geçerli bir Nuvio manifest.json veya providers.json değil" };
+}
+
+async function probeCustomRepoCandidate(candidateUrl, type, fetchImpl, timeoutMs) {
+  try {
+    const { res, finalUrl } = await fetchImpl(candidateUrl, {
+      headers: { "User-Agent": "Lanettirr/1.0", "Accept": "application/json, text/plain, */*" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res || !res.ok) {
+      return { ok: false, status: res ? res.status : 0, error: `HTTP ${res ? res.status : 0}` };
+    }
+    const txt = await res.text();
+    if (!txt || txt.length > 2 * 1024 * 1024) {
+      return { ok: false, error: "Depo dosyası boş veya çok büyük" };
+    }
+    const trimmed = txt.replace(/^\uFEFF/, "").trim();
+    if (trimmed.startsWith("<")) {
+      return { ok: false, error: "Adres JSON yerine HTML sayfası döndürdü (doğrudan repo.json / manifest.json linki gerekir)" };
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { ok: false, error: "Adres geçerli bir JSON döndürmedi" };
+    }
+    const payloadChk = validateCustomRepoPayload(type, parsed);
+    if (!payloadChk.ok) return { ok: false, error: payloadChk.error };
+    return { ok: true, url: finalUrl || candidateUrl, name: payloadChk.name || "", kind: payloadChk.kind };
+  } catch (e) {
+    return { ok: false, error: e && e.name === "TimeoutError" ? "Depo adresine bağlanırken zaman aşımı oldu" : (e && e.message ? e.message : "Depo adresine erişilemedi") };
+  }
+}
+
+async function resolveAndVerifyCustomRepo(rawUrl, type, opts = {}) {
+  const chk = opts.skipDns ? validateCustomRepoUrl(rawUrl) : await validateCustomRepoUrlAsync(rawUrl);
+  if (!chk.ok) return chk;
+  const fetchImpl = opts.fetchImpl || safeFetch;
+  const timeoutMs = Number(opts.timeoutMs) || 8000;
+  const gh = parseGitHubRepoUrl(chk.url);
+  const candidates = buildCustomRepoCandidates(chk.url, type);
+
+  if (candidates.length === 1) {
+    const single = await probeCustomRepoCandidate(candidates[0], type, fetchImpl, timeoutMs);
+    if (!single.ok) return { ok: false, error: single.error };
+    return { ok: true, url: single.url, originalUrl: chk.url, resolved: single.url !== chk.url, name: single.name };
+  }
+
+  const results = await Promise.all(candidates.map(u => probeCustomRepoCandidate(u, type, fetchImpl, timeoutMs)));
+  for (const r of results) {
+    if (r.ok) {
+      return { ok: true, url: r.url, originalUrl: chk.url, resolved: r.url !== chk.url, name: r.name };
+    }
+  }
+
+  if (gh && gh.kind === "repo" && !gh.branch) {
+    try {
+      const metaUrl = `https://api.github.com/repos/${gh.owner}/${gh.repo}`;
+      const { res } = await fetchImpl(metaUrl, {
+        headers: { "User-Agent": "Lanettirr/1.0", "Accept": "application/vnd.github+json" },
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 5000)),
+      });
+      if (res && res.ok) {
+        const meta = JSON.parse(await res.text());
+        const defBranch = meta && typeof meta.default_branch === "string" ? meta.default_branch.trim() : "";
+        if (defBranch && !["main", "master", "builds"].includes(defBranch)) {
+          const base = `https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/${defBranch}`;
+          const extra = type === "cs3"
+            ? [`${base}/repo.json`, `${base}/plugins.json`]
+            : [`${base}/manifest.json`, `${base}/providers.json`];
+          const extraRes = await Promise.all(extra.map(u => probeCustomRepoCandidate(u, type, fetchImpl, timeoutMs)));
+          for (const r of extraRes) {
+            if (r.ok) {
+              return { ok: true, url: r.url, originalUrl: chk.url, resolved: true, name: r.name };
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const expected = type === "cs3" ? "repo.json veya plugins.json" : "manifest.json veya providers.json";
+  return { ok: false, error: `GitHub deposunda geçerli ${expected} bulunamadı` };
+}
+
+const CS3_BLOCKED_NAME_RE = /(porn|xham|spank|hentai|uncut|xnxx|xvideo|torrent|magnet|iptv|live[-_ ]?tv|canli[-_ ]?tv|pluto[-_ ]?tv|radio|manga|novel|comic|audiobook|podcast|sports?live|spor(paketi|ts)|trgoals|betmatik|catcast|ardaspor|papazsports|mahsunsports|beyazelma|ailetv|mrc-live|newtvlive)/i;
+const CS3_VOD_TVTYPES = new Set(["movie", "tvseries", "anime", "animemovie", "ova", "cartoon", "asiandrama", "documentary"]);
+const customRepoHealthCache = new Map();
+const CUSTOM_REPO_HEALTH_TTL_MS = 30000;
+
+function classifyCs3PluginForHost(p) {
+  if (!p || typeof p !== "object") return { compatible: false, reason: "invalid" };
+  const name = String(p.internalName || p.name || "").trim();
+  const url = String(p.url || "").trim();
+  if (!name || !url) return { compatible: false, reason: "invalid" };
+  if (Number(p.status === undefined ? 1 : p.status) === 0) return { compatible: false, reason: "disabled" };
+  if (CS3_BLOCKED_NAME_RE.test(name)) {
+    const isAdult = /(porn|xham|spank|hentai|uncut|xnxx|xvideo)/i.test(name);
+    return { compatible: false, reason: isAdult ? "nsfw" : "nonVod" };
+  }
+  const tv = Array.isArray(p.tvTypes) ? p.tvTypes : [];
+  if (tv.length > 0) {
+    let hasVod = false;
+    for (const rawT of tv) {
+      const v = String(rawT || "").trim().toLowerCase();
+      if (v === "nsfw") return { compatible: false, reason: "nsfw" };
+      if (CS3_VOD_TVTYPES.has(v)) hasVod = true;
+    }
+    if (!hasVod) return { compatible: false, reason: "nonVod" };
+  }
+  return { compatible: true, reason: null };
+}
+
+function fetchCsHostProviders(timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    try {
+      const req = http.request({
+        host: "127.0.0.1",
+        port: Number(process.env.CS_PORT || 7200),
+        path: "/providers",
+        method: "GET",
+        timeout: timeoutMs,
+      }, (res) => {
+        let buf = "";
+        res.on("data", (c) => { if (buf.length < 4 * 1024 * 1024) buf += c.toString("utf8"); });
+        res.on("end", () => {
+          try {
+            const arr = JSON.parse(buf);
+            resolve(Array.isArray(arr) ? arr : null);
+          } catch { resolve(null); }
+        });
+      });
+      req.on("error", () => resolve(null));
+      req.on("timeout", () => { req.destroy(); resolve(null); });
+      req.end();
+    } catch { resolve(null); }
+  });
+}
+
+async function checkCustomRepoHealth(item, opts = {}) {
+  const started = Date.now();
+  const type = item && item.type === "cs3" ? "cs3" : "nuvio";
+  const repoUrl = String((item && item.url) || "").trim();
+  const fetchImpl = opts.fetchImpl || safeFetch;
+  const timeoutMs = Number(opts.timeoutMs) || 8000;
+  const baseResult = {
+    id: item && item.id ? item.id : "",
+    type,
+    url: repoUrl,
+    status: "err",
+    latencyMs: 0,
+    total: 0,
+    compatible: 0,
+    skipped: 0,
+    skipReasons: { nsfw: 0, disabled: 0, nonVod: 0 },
+    loaded: 0,
+    okCount: 0,
+    failCount: 0,
+    note: "",
+    checkedAt: Date.now(),
+  };
+
+  const probe = await probeCustomRepoCandidate(repoUrl, type, fetchImpl, timeoutMs);
+  baseResult.latencyMs = Math.max(1, Date.now() - started);
+  if (!probe.ok) {
+    baseResult.status = "err";
+    baseResult.note = probe.error || "Depo erişilemez";
+    return baseResult;
+  }
+
+  let parsed = null;
+  try {
+    const { res } = await fetchImpl(repoUrl, {
+      headers: { "User-Agent": "Lanettirr/1.0", "Accept": "application/json, text/plain, */*" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res && res.ok) parsed = JSON.parse((await res.text()).replace(/^\uFEFF/, "").trim());
+  } catch {}
+
+  if (type === "cs3") {
+    const isUnrestricted = Boolean(item && item.customCatalog);
+    let plugins = [];
+    if (Array.isArray(parsed)) {
+      plugins = parsed;
+    } else if (parsed && Array.isArray(parsed.pluginLists)) {
+      const lists = parsed.pluginLists.slice(0, 12);
+      const settled = await Promise.allSettled(lists.map(async (pl) => {
+        const u = String(pl || "").replace(/%s/g, "").trim();
+        if (!u) return [];
+        const { res } = await fetchImpl(u, {
+          headers: { "User-Agent": "Lanettirr/1.0", "Accept": "application/json, text/plain, */*" },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res || !res.ok) return [];
+        const j = JSON.parse((await res.text()).replace(/^\uFEFF/, "").trim());
+        return Array.isArray(j) ? j : [];
+      }));
+      for (const r of settled) {
+        if (r.status === "fulfilled" && Array.isArray(r.value)) plugins.push(...r.value);
+      }
+    }
+
+    const skipReasons = { nsfw: 0, disabled: 0, nonVod: 0 };
+    let compatible = 0;
+    const compatNames = new Set();
+    for (const p of plugins) {
+      if (isUnrestricted) {
+        const nm = String((p && (p.internalName || p.name)) || "").trim();
+        const u = String((p && p.url) || "").trim();
+        const st = Number(p && p.status === undefined ? 1 : (p ? p.status : 0));
+        if (nm && u && st !== 0) {
+          compatible++;
+          compatNames.add(nm.toLowerCase());
+        } else if (st === 0) {
+          skipReasons.disabled++;
+        } else {
+          skipReasons.nonVod++;
+        }
+        continue;
+      }
+      const c = classifyCs3PluginForHost(p);
+      if (c.compatible) {
+        compatible++;
+        const nm = String(p.internalName || p.name || "").trim().toLowerCase();
+        if (nm) compatNames.add(nm);
+      } else if (c.reason === "nsfw") skipReasons.nsfw++;
+      else if (c.reason === "disabled") skipReasons.disabled++;
+      else skipReasons.nonVod++;
+    }
+    const total = plugins.length;
+    const skipped = Math.max(0, total - compatible);
+    baseResult.total = total;
+    baseResult.compatible = compatible;
+    baseResult.skipped = skipped;
+    baseResult.skipReasons = skipReasons;
+
+    const hostProviders = opts.csHostProviders !== undefined
+      ? opts.csHostProviders
+      : await fetchCsHostProviders(2500);
+    const csHostUp = Array.isArray(hostProviders);
+    if (csHostUp) {
+      const matched = hostProviders.filter(hp => {
+        if (!hp || typeof hp !== "object") return false;
+        if (hp.repoUrl && String(hp.repoUrl).trim() === repoUrl) return true;
+        const pn = String(hp.plugin || hp.name || "").trim().toLowerCase();
+        return pn && compatNames.has(pn);
+      });
+      baseResult.loaded = matched.length;
+      for (const hp of matched) {
+        baseResult.okCount += Number(hp.ok || 0) || 0;
+        baseResult.failCount += Number(hp.fail || 0) || 0;
+      }
+    }
+
+    if (total === 0) {
+      baseResult.status = "warn";
+      baseResult.note = "Depo içinde eklenti bulunamadı";
+    } else if (compatible === 0) {
+      const parts = [];
+      if (skipReasons.nsfw) parts.push(`Tür filtresi: ${skipReasons.nsfw}`);
+      if (skipReasons.nonVod) parts.push(`VOD dışı: ${skipReasons.nonVod}`);
+      if (skipReasons.disabled) parts.push(`Pasif: ${skipReasons.disabled}`);
+      baseResult.status = "warn";
+      baseResult.note = `${total} eklentinin tamamı standart filtreye takıldı (${parts.join(", ")}) — tüm türleri ve özel kataloğu açabilirsiniz`;
+    } else if (csHostUp && baseResult.loaded === 0) {
+      baseResult.status = "warn";
+      baseResult.note = `${compatible} uyumlu eklenti var ama cs-host henüz yüklemedi (senkronizasyon bekleniyor veya eklentiler derlenemedi)`;
+    } else {
+      baseResult.status = "ok";
+      if (skipped > 0) {
+        const parts = [];
+        if (skipReasons.nsfw) parts.push(`Tür filtresi: ${skipReasons.nsfw}`);
+        if (skipReasons.nonVod) parts.push(`VOD dışı: ${skipReasons.nonVod}`);
+        if (skipReasons.disabled) parts.push(`Pasif: ${skipReasons.disabled}`);
+        baseResult.note = parts.length ? `${skipped} eklenti filtrelendi (${parts.join(", ")})` : "";
+      }
+    }
+    baseResult.checkedAt = Date.now();
+    return baseResult;
+  }
+
+  // Nuvio repo health
+  let list = [];
+  if (Array.isArray(parsed)) list = parsed;
+  else if (parsed && Array.isArray(parsed.scrapers)) list = parsed.scrapers;
+  else if (parsed && Array.isArray(parsed.providers)) list = parsed.providers;
+  const total = list.length;
+  const compatible = list.filter(x => x && typeof x === "object" && x.disabled !== true && x.enabled !== false).length;
+  baseResult.total = total;
+  baseResult.compatible = compatible;
+  baseResult.skipped = Math.max(0, total - compatible);
+  let enabledInHub = true;
+  try {
+    if (fs.existsSync(TRHUB_SETTINGS_PATH)) {
+      const st = JSON.parse(fs.readFileSync(TRHUB_SETTINGS_PATH, "utf8")) || {};
+      const nr = Array.isArray(st.nuvioRepos) ? st.nuvioRepos : [];
+      const hit = nr.find(r => r && String(r.url || "").trim() === repoUrl);
+      enabledInHub = Boolean(hit && hit.enabled !== false);
+    }
+  } catch {}
+  baseResult.loaded = enabledInHub ? compatible : 0;
+  if (total === 0) {
+    baseResult.status = "warn";
+    baseResult.note = "Manifest geçerli ama sağlayıcı listesi boş";
+  } else if (!enabledInHub) {
+    baseResult.status = "warn";
+    baseResult.note = "TR Hub ayarlarında pasif";
+  } else {
+    baseResult.status = "ok";
+  }
+  baseResult.checkedAt = Date.now();
+  return baseResult;
+}
+
 function loadCustomRepos() {
   try {
     if (!fs.existsSync(CUSTOM_REPOS_PATH)) return [];
@@ -656,6 +1048,413 @@ function saveCustomRepos(items) {
   const clean = Array.isArray(items) ? items.slice(0, 50) : [];
   writeJsonAtomic(CUSTOM_REPOS_PATH, JSON.stringify(clean, null, 2));
   return clean;
+}
+
+function syncUnrestrictedReposFile(items) {
+  try {
+    const list = (Array.isArray(items) ? items : loadCustomRepos())
+      .filter(x => x && x.type === "cs3" && x.customCatalog === true && typeof x.url === "string" && x.url.trim())
+      .map(x => x.url.trim());
+    writeJsonAtomic(CS_UNRESTRICTED_REPOS_PATH, list.length ? (list.join("\n") + "\n") : "");
+  } catch (e) {
+    console.error("[CUSTOM-REPO-SYNC] unrestricted:", e && e.message ? e.message : e);
+  }
+}
+
+function getCustomCatalogRepos() {
+  return loadCustomRepos().filter(x => x && x.type === "cs3" && x.customCatalog === true && typeof x.url === "string" && x.url.trim());
+}
+
+function encodeCustomCatId(providerName, url) {
+  const payload = JSON.stringify({ p: String(providerName || ""), u: String(url || "") });
+  return "cscat:" + Buffer.from(payload, "utf8").toString("base64url");
+}
+
+const customCatItemCache = new Map();
+function rememberCustomCatItem(id, info) {
+  if (!id || !info) return;
+  if (customCatItemCache.size > 500) {
+    const firstKey = customCatItemCache.keys().next().value;
+    if (firstKey) customCatItemCache.delete(firstKey);
+  }
+  customCatItemCache.set(id, info);
+}
+
+function decodeCustomCatId(rawId) {
+  const s = String(rawId || "").trim();
+  if (!s.startsWith("cscat:")) return null;
+  try {
+    const j = JSON.parse(Buffer.from(s.slice(6), "base64url").toString("utf8"));
+    if (!j || typeof j.p !== "string" || typeof j.u !== "string" || !j.p || !j.u) return null;
+    return { p: j.p, u: j.u };
+  } catch { return null; }
+}
+
+function callCsHostJson(reqPath, timeoutMs = 9000) {
+  return new Promise((resolve) => {
+    try {
+      const tok = getCsHostToken();
+      const headers = tok ? { "X-CS-Host-Token": tok } : {};
+      const req = http.request({
+        host: "127.0.0.1",
+        port: Number(process.env.CS_PORT || 7200),
+        path: reqPath,
+        method: "GET",
+        headers,
+        timeout: timeoutMs,
+      }, (res) => {
+        let buf = "";
+        res.on("data", (c) => { if (buf.length < 4 * 1024 * 1024) buf += c.toString("utf8"); });
+        res.on("end", () => {
+          try { resolve(JSON.parse(buf)); } catch { resolve(null); }
+        });
+      });
+      req.on("error", () => resolve(null));
+      req.on("timeout", () => { req.destroy(); resolve(null); });
+      req.end();
+    } catch { resolve(null); }
+  });
+}
+
+function getCustomCatalogDefs() {
+  if (!getCustomCatalogRepos().length) return [];
+  return [{
+    type: "movie",
+    id: "lanettirr_custom",
+    name: "Kütüphane",
+    extra: [
+      { name: "search", isRequired: false },
+      { name: "skip", isRequired: false },
+    ],
+  }];
+}
+
+function customAddonManifest() {
+  return {
+    id: "community.lanettirr.library",
+    version: getLocalVersion(),
+    name: "Lanettirr Kütüphane",
+    description: "Lanettirr ek kaynak kütüphanesi",
+    resources: ["catalog", "meta", "stream"],
+    types: ["movie"],
+    idPrefixes: ["cscat:"],
+    catalogs: getCustomCatalogDefs(),
+    behaviorHints: { configurable: false, configurationRequired: false },
+  };
+}
+
+function extractCsItems(raw) {
+  const out = [];
+  const pushOne = (it) => {
+    if (!it || typeof it !== "object") return;
+    const name = String(it.name || it.title || "").trim();
+    const url = String(it.url || "").trim();
+    if (!name || !url) return;
+    const poster = String(it.posterUrl || it.poster || "").trim();
+    out.push({ name, url, poster });
+  };
+  if (Array.isArray(raw)) {
+    for (const it of raw) pushOne(it);
+  } else if (raw && typeof raw === "object") {
+    if (Array.isArray(raw.items)) {
+      for (const grp of raw.items) {
+        if (grp && Array.isArray(grp.list)) {
+          for (const it of grp.list) pushOne(it);
+        } else {
+          pushOne(grp);
+        }
+      }
+    }
+    if (Array.isArray(raw.list)) {
+      for (const it of raw.list) pushOne(it);
+    }
+  }
+  return out;
+}
+
+function normSearchText(s) {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/ğ/g, "g").replace(/ü/g, "u").replace(/ş/g, "s")
+    .replace(/ı/g, "i").replace(/ö/g, "o").replace(/ç/g, "c")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function scoreCustomSearchItem(queryNorm, tokens, item, prov) {
+  const titleNorm = normSearchText(item.name);
+  const urlNorm = normSearchText(item.url);
+  const provNorm = normSearchText(prov);
+  let score = 0;
+  if (queryNorm && titleNorm.includes(queryNorm)) score += 100;
+  let matchedTokens = 0;
+  for (const tk of tokens) {
+    if (titleNorm.includes(tk)) {
+      matchedTokens++;
+      score += 25;
+    } else if (urlNorm.includes(tk)) {
+      matchedTokens++;
+      score += 12;
+    } else if (provNorm.includes(tk)) {
+      matchedTokens++;
+      score += 8;
+    }
+  }
+  if (tokens.length > 0 && matchedTokens === tokens.length) score += 50;
+  return score;
+}
+
+async function getCustomCatalogMetas(extra = {}) {
+  if (!getCustomCatalogRepos().length) return { metas: [] };
+  const providersList = await fetchCsHostProviders(2500);
+  if (!Array.isArray(providersList) || !providersList.length) return { metas: [] };
+  const customProvsRaw = [];
+  const seenProv = new Set();
+  for (const hp of providersList) {
+    if (!hp || !hp.customCatalog || !hp.name) continue;
+    const nm = String(hp.name).trim();
+    if (!nm || seenProv.has(nm)) continue;
+    seenProv.add(nm);
+    customProvsRaw.push({
+      name: nm,
+      lang: String(hp.lang || "").toLowerCase(),
+      ok: Number(hp.ok || 0) || 0,
+      fail: Number(hp.fail || 0) || 0,
+    });
+  }
+  if (!customProvsRaw.length) return { metas: [] };
+  const q = String((extra && extra.search) || "").trim();
+  const qNorm = normSearchText(q);
+  const qTokens = qNorm.split(" ").filter(t => t.length >= 2);
+  const skip = Math.max(0, parseInt((extra && extra.skip) || "0", 10) || 0);
+  const wantLangs = Array.isArray(extra && extra.langs) ? extra.langs.map(x => String(x || "").toLowerCase()) : [];
+  customProvsRaw.sort((a, b) => {
+    const aLang = wantLangs.includes(a.lang) ? 1 : 0;
+    const bLang = wantLangs.includes(b.lang) ? 1 : 0;
+    if (aLang !== bLang) return bLang - aLang;
+    const aTok = qTokens.some(t => normSearchText(a.name).includes(t)) ? 1 : 0;
+    const bTok = qTokens.some(t => normSearchText(b.name).includes(t)) ? 1 : 0;
+    if (aTok !== bTok) return bTok - aTok;
+    return (b.ok - b.fail) - (a.ok - a.fail);
+  });
+  const targetProvs = customProvsRaw.slice(0, q ? 24 : 6).map(x => x.name);
+  const deadline = Date.now() + 6500;
+  const settled = await Promise.allSettled(targetProvs.map(async (prov) => {
+    const ep = q
+      ? `/search?p=${encodeURIComponent(prov)}&q=${encodeURIComponent(q)}&dl=${deadline}`
+      : `/home?p=${encodeURIComponent(prov)}&dl=${deadline}`;
+    const raw = await callCsHostJson(ep, 7000);
+    return { prov, items: extractCsItems(raw) };
+  }));
+  const scored = [];
+  const seenIds = new Set();
+  for (const r of settled) {
+    if (r.status !== "fulfilled" || !r.value) continue;
+    const { prov, items } = r.value;
+    for (const it of items.slice(0, 15)) {
+      const id = encodeCustomCatId(prov, it.url);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const score = q ? scoreCustomSearchItem(qNorm, qTokens, it, prov) : 1;
+      const meta = { id, type: "movie", name: it.name, description: prov };
+      if (it.poster && /^https?:\/\//i.test(it.poster)) meta.poster = it.poster;
+      rememberCustomCatItem(id, { name: it.name, poster: meta.poster || "", prov });
+      scored.push({ meta, prov, score });
+    }
+  }
+  let picked = scored;
+  if (q && qTokens.length > 0) {
+    const matched = scored.filter(x => x.score > 0);
+    picked = matched.length ? matched : scored;
+    picked.sort((a, b) => b.score - a.score);
+  }
+  const metas = picked.map(x => x.meta);
+  return { metas: metas.slice(skip, skip + 60) };
+}
+
+async function getCustomCatalogMeta(rawId) {
+  const dec = decodeCustomCatId(rawId);
+  if (!dec) return { meta: null };
+  const cached = customCatItemCache.get(rawId) || null;
+  const deadline = Date.now() + 4500;
+  const data = await callCsHostJson(`/load?p=${encodeURIComponent(dec.p)}&url=${encodeURIComponent(dec.u)}&dl=${deadline}`, 5000);
+  const name = (data && typeof data.name === "string" && data.name.trim())
+    ? data.name.trim()
+    : ((cached && cached.name) ? cached.name : dec.p);
+  const rawPoster = (data && typeof data.posterUrl === "string" && /^https?:\/\//i.test(data.posterUrl))
+    ? data.posterUrl
+    : ((cached && cached.poster) ? cached.poster : undefined);
+  const meta = {
+    id: rawId,
+    type: "movie",
+    name,
+    description: (data && typeof data.plot === "string" && data.plot.trim()) ? data.plot.trim() : dec.p,
+  };
+  if (rawPoster) { meta.poster = rawPoster; meta.background = rawPoster; }
+  return { meta };
+}
+
+const EMBED_AD_RX = /a-ads|apiguinee|doubleclick|adsterra|exoclick|juicyads|trafficjunky|popads|propeller/i;
+async function fetchTextLimited(u, referer, ms) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  try {
+    const { res } = await safeFetch(u, { headers: ensureBrowserHeaders({ Referer: referer }), signal: ac.signal });
+    if (!res.ok) return "";
+    return (await res.text()).slice(0, 800000);
+  } catch { return ""; } finally { clearTimeout(timer); }
+}
+// Eklenti link dondurmezse: sayfadaki gomulu (embed) oynaticilari acip dogrudan mp4/m3u8 adreslerini arar.
+async function scrapeEmbedLinksFallback(pageUrl) {
+  const BS = String.fromCharCode(92);
+  const clean = (s) => String(s || "").split(BS + "/").join("/").split("&amp;").join("&");
+  const page = clean(await fetchTextLimited(pageUrl, pageUrl, 8000));
+  if (!page) return [];
+  const frames = [];
+  const addFrame = (raw) => {
+    let src = String(raw || "").trim();
+    if (src.startsWith("//")) src = "https:" + src;
+    try { src = new URL(src, pageUrl).href; } catch { return; }
+    if (!/^https?:/i.test(src) || EMBED_AD_RX.test(src) || frames.includes(src) || frames.length >= 4) return;
+    frames.push(src);
+  };
+  const frx = /<iframe[^>]+src=["']([^"']+)/gi;
+  let fm;
+  while ((fm = frx.exec(page))) addFrame(fm[1]);
+  const em = /"embedUrl"[ ]*:[ ]*"([^"]+)/i.exec(page);
+  if (em) addFrame(em[1]);
+  const found = [];
+  const seen = new Set();
+  await Promise.all(frames.map(async (fu) => {
+    const html = clean(await fetchTextLimited(fu, pageUrl, 8000));
+    if (!html) return;
+    const mrx = /https?:[^"'<> ]+[.](?:mp4|m3u8)[^"'<> ]*/gi;
+    let mm;
+    while ((mm = mrx.exec(html))) {
+      const u = mm[0];
+      if (/preview|screenshot|thumb|[.]jpg|[.]png|[.]webp/i.test(u) || seen.has(u)) continue;
+      seen.add(u);
+      const q = /([0-9]{3,4})p/i.exec(u);
+      let ref = pageUrl;
+      try { ref = new URL(fu).origin + "/"; } catch {}
+      found.push({ url: u, referer: ref, quality: q ? Number(q[1]) : 0, isM3u8: /[.]m3u8/i.test(u), name: "Embed" });
+    }
+  }));
+  return found.slice(0, 6);
+}
+
+async function getCustomCatalogStreams(rawId, origin) {
+  const dec = decodeCustomCatId(rawId);
+  if (!dec) return { streams: [] };
+  const loadRes = await callCsHostJson(`/load?p=${encodeURIComponent(dec.p)}&url=${encodeURIComponent(dec.u)}&dl=${Date.now() + 10000}`, 10500);
+  let linkData = dec.u;
+  if (loadRes && typeof loadRes === "object") {
+    if (typeof loadRes.dataUrl === "string" && loadRes.dataUrl.trim()) linkData = loadRes.dataUrl.trim();
+    else if (Array.isArray(loadRes.episodes) && loadRes.episodes[0] && typeof loadRes.episodes[0].data === "string" && loadRes.episodes[0].data.trim()) {
+      linkData = loadRes.episodes[0].data.trim();
+    }
+  }
+  const linksRes = await callCsHostJson(`/links?p=${encodeURIComponent(dec.p)}&data=${encodeURIComponent(linkData)}&dl=${Date.now() + 14000}`, 14500);
+  let rawLinks = linksRes && Array.isArray(linksRes.links) ? linksRes.links : [];
+  if (!rawLinks.length && /^https?:/i.test(String(dec.u || ""))) {
+    try { rawLinks = await scrapeEmbedLinksFallback(dec.u); } catch { rawLinks = []; }
+  }
+  const streams = [];
+  const seen = new Set();
+  for (const lk of rawLinks) {
+    if (!lk || typeof lk !== "object") continue;
+    const u = String(lk.url || "").trim();
+    if (!/^https?:\/\//i.test(u) || seen.has(u)) continue;
+    seen.add(u);
+    const qVal = Number(lk.quality || 0);
+    const qLabel = qVal >= 2160 ? "4K" : qVal >= 1080 ? "1080p" : qVal >= 720 ? "720p" : qVal >= 480 ? "480p" : "";
+    const headers = {};
+    if (lk.referer && typeof lk.referer === "string") headers["Referer"] = lk.referer;
+    if (lk.headers && typeof lk.headers === "object") {
+      for (const [hk, hv] of Object.entries(lk.headers)) {
+        if (hk && hv !== undefined && hv !== null) headers[hk] = String(hv);
+      }
+    }
+    if (headers["Referer"]) {
+      try {
+        const ru = new URL(headers["Referer"]);
+        if (!headers["Origin"] && !headers["origin"]) headers["Origin"] = ru.origin;
+        if (ru.pathname === "/" && !ru.search && !ru.hash && !/\/$/.test(headers["Referer"])) headers["Referer"] = ru.origin + "/";
+      } catch {}
+    }
+    const needsProxy = Object.keys(headers).length > 0;
+    const isHls = Boolean(lk.isM3u8 || String(lk.type || "").toUpperCase() === "M3U8" || isLikelyHlsUrl(u));
+    const playUrl = (needsProxy && origin) ? proxyUrl(origin, u, headers, isHls ? "s.m3u8" : "s.mp4") : u;
+    const st = {
+      name: dec.p + (qLabel ? (" · " + qLabel) : ""),
+      title: String(lk.name || lk.source || dec.p),
+      url: playUrl,
+    };
+    if (needsProxy) st.behaviorHints = { notWebReady: true };
+    streams.push({ st, rawUrl: u, headers });
+  }
+  const checked = await Promise.all(streams.map(async (x) => ({ x, ok: await probeCustomStreamAlive(x.rawUrl, x.headers) })));
+  return { streams: checked.filter((c) => c.ok).map((c) => c.x.st) };
+}
+
+const customStreamProbeCache = new Map();
+async function probeCustomStreamAlive(rawUrl, headers) {
+  const key = rawUrl + "|" + JSON.stringify(headers || {});
+  const hit = customStreamProbeCache.get(key);
+  if (hit && Date.now() - hit.t < 60000) return hit.ok;
+  let ok = true;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 6000);
+  try {
+    const h = { ...ensureBrowserHeaders(headers || {}), Range: "bytes=0-1023" };
+    const { res } = await safeFetch(rawUrl, { headers: h, signal: ac.signal });
+    const ct = String(res.headers.get("content-type") || "");
+    if ([401, 403, 404, 410, 451].includes(res.status)) ok = false;
+    else if (res.ok && /text\/html/i.test(ct) && !/m3u8/i.test(rawUrl)) ok = false;
+    try { if (res.body) await res.body.cancel(); } catch {}
+  } catch {
+    ok = true;
+  } finally {
+    clearTimeout(timer);
+  }
+  customStreamProbeCache.set(key, { t: Date.now(), ok });
+  if (customStreamProbeCache.size > 500) customStreamProbeCache.delete(customStreamProbeCache.keys().next().value);
+  return ok;
+}
+
+function buildNuvioCustomCatalogJs(origin, prefix) {
+  const base = origin + prefix + "/nuvio-repo/custom";
+  return [
+    "async function getCatalog(type, id, extra) {",
+    "  try {",
+    "    var q = '?type=' + encodeURIComponent(type || 'movie') + '&id=' + encodeURIComponent(id || 'lanettirr_custom');",
+    "    if (extra && extra.search) q += '&search=' + encodeURIComponent(extra.search);",
+    "    if (extra && extra.skip) q += '&skip=' + encodeURIComponent(extra.skip);",
+    "    var r = await fetch(" + JSON.stringify(base + "/catalog") + " + q);",
+    "    if (!r.ok) return { metas: [] };",
+    "    return await r.json();",
+    "  } catch (e) { return { metas: [] }; }",
+    "}",
+    "async function getMeta(type, id) {",
+    "  try {",
+    "    var r = await fetch(" + JSON.stringify(base + "/meta") + " + '?id=' + encodeURIComponent(id || ''));",
+    "    if (!r.ok) return { meta: null };",
+    "    return await r.json();",
+    "  } catch (e) { return { meta: null }; }",
+    "}",
+    "async function getStreams(id, mediaType) {",
+    "  try {",
+    "    var sid = String(id || '');",
+    "    if (!/^cscat:/i.test(sid)) return [];",
+    "    var r = await fetch(" + JSON.stringify(base + "/stream") + " + '?id=' + encodeURIComponent(sid));",
+    "    if (!r.ok) return [];",
+    "    var j = await r.json();",
+    "    return Array.isArray(j && j.streams) ? j.streams : [];",
+    "  } catch (e) { return []; }",
+    "}",
+    "if (typeof module !== 'undefined' && module.exports) module.exports = { getCatalog: getCatalog, getMeta: getMeta, getStreams: getStreams };",
+    "if (typeof globalThis !== 'undefined') { globalThis.getCatalog = getCatalog; globalThis.getMeta = getMeta; globalThis.getStreams = getStreams; }",
+  ].join("\n");
 }
 
 function getCsHostToken() {
@@ -2965,12 +3764,14 @@ function manifestForConfig(cfg) {
   const wantLive = cfg.liveTv !== false;
   const liveCatalogs = wantLive ? liveTv.getCatalogDefs(orderHubLangs(cfg), LANG_CATALOG) : [];
   const trCatalogs = cfg.trCat ? trCatalog.getCatalogDefs(cfg.trCatList, orderHubLangs(cfg)) : [];
-  const allCatalogs = trCatalogs.concat(liveCatalogs);
+  const customCatalogs = [];
+  const allCatalogs = trCatalogs.concat(liveCatalogs, customCatalogs);
   const hasLive = liveCatalogs.length > 0;
+  const hasCustomCat = customCatalogs.length > 0;
   const hasAnyCat = allCatalogs.length > 0;
-  const resources = hasAnyCat ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", ...(hasLive ? ["meta"] : []), "stream"])] : (baseMeta.resources || ["stream"]);
+  const resources = hasAnyCat ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", ...((hasLive || hasCustomCat) ? ["meta"] : []), "stream"])] : (baseMeta.resources || ["stream"]);
   const types = hasLive ? [...new Set([...(baseMeta.types || ["movie", "series"]), "tv"])] : (baseMeta.types || ["movie", "series"]);
-  const idPrefixes = hasLive ? [...new Set([...(baseMeta.idPrefixes || ["tt", "tmdb:"]), "ltv:"])] : (baseMeta.idPrefixes || ["tt", "tmdb:"]);
+  const idPrefixes = [...new Set([...(baseMeta.idPrefixes || ["tt", "tmdb:"]), ...(hasLive ? ["ltv:"] : []), ...(hasCustomCat ? ["cscat:"] : [])])];
   return {
     ...baseMeta,
     resources,
@@ -6804,7 +7605,9 @@ async function handleProxy(req, res, token) {
     const cacheKey = spec.u + '|' + stableHeaderKey(effH);
     const cached = bodyCache.get(cacheKey);
     const hasFreshCache = !!(cached && Date.now() - cached.t < 120000);
-    const isPlaylistHint = isLikelyHlsUrl(spec.u) || /\.m3u8(\?|$)/i.test(String(req.url || '')) || Boolean(spec.l);
+    const reqUrlStr = String(req.url || '');
+    const isExplicitSegReq = /\.(ts|m4s|mp4|m4a|aac|mkv|webm|vtt|srt|key|bin)(\?|$)/i.test(reqUrlStr);
+    const isPlaylistHint = !isExplicitSegReq && (isLikelyHlsUrl(spec.u) || /\.m3u8(\?|$)/i.test(reqUrlStr));
     if (!hasFreshCache && !isPlaylistHint && (req.method === 'HEAD' || req.headers.range)) {
       const upHdrs = { ...effH };
       if (req.headers.range) upHdrs.Range = req.headers.range;
@@ -6854,7 +7657,7 @@ async function handleProxy(req, res, token) {
       if (!up.ok) throw Object.assign(new Error('upstream ' + up.status), { status: up.status });
       const ct = String(up.headers.get('content-type') || '');
       const cl = parseInt(up.headers.get('content-length') || '0', 10);
-      if ((cl === 0 || cl > BODY_CACHE_MAX_ITEM_BYTES) && !/mpegurl/i.test(ct) && !isLikelyHlsUrl(upFinalUrl || spec.u)) {
+      if ((cl > BODY_CACHE_MAX_ITEM_BYTES && !/mpegurl/i.test(ct)) || (cl === 0 && !/mpegurl/i.test(ct) && !isLikelyHlsUrl(upFinalUrl || spec.u))) {
         const outH = {
           'Access-Control-Allow-Origin': '*',
           'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes',
@@ -7733,13 +8536,14 @@ async function handleHttpRequest(req, res) {
     try {
       const p = await readJsonBody(req, 16384);
       const type = (p && p.type === "cs3") ? "cs3" : "nuvio";
-      const chk = await validateCustomRepoUrlAsync(p && p.url);
+      const wantCustomCatalog = type === "cs3" && Boolean(p && p.customCatalog);
+      const chk = await resolveAndVerifyCustomRepo(p && p.url, type);
       if (!chk.ok) { adminJson(res, 400, { ok: false, error: chk.error }); return; }
       const items = loadCustomRepos();
       if (items.length >= 50) { adminJson(res, 400, { ok: false, error: "En fazla 50 özel depo eklenebilir" }); return; }
       if (!items.some(x => x.type === type && x.url === chk.url)) {
         const rawName = String((p && p.name) || "").trim().slice(0, 60);
-        let label = rawName;
+        let label = rawName || (chk.name || "").trim().slice(0, 60);
         if (!label) {
           try {
             const u = new URL(chk.url);
@@ -7747,15 +8551,77 @@ async function handleHttpRequest(req, res) {
             label = segs.length >= 2 ? (segs[0] + "/" + segs[1]) : u.hostname;
           } catch { label = chk.url.slice(0, 40); }
         }
-        items.push({ id: crypto.randomBytes(6).toString("hex"), type, name: label, url: chk.url, addedAt: Date.now() });
+        items.push({ id: crypto.randomBytes(6).toString("hex"), type, name: label, url: chk.url, customCatalog: wantCustomCatalog, addedAt: Date.now() });
         saveCustomRepos(items);
       }
+      syncUnrestrictedReposFile(loadCustomRepos());
       syncCustomRepoToBackend(type, chk.url, true);
+      customRepoHealthCache.clear();
       enrichedHubCache.clear();
       streamCache.clear();
-      adminJson(res, 200, { ok: true, items: loadCustomRepos() });
+      const updatedItems = loadCustomRepos();
+      const addedItem = updatedItems.find(x => x.type === type && x.url === chk.url) || { id: "", type, url: chk.url };
+      const health = await checkCustomRepoHealth(addedItem).catch(() => null);
+      if (health && addedItem.id) customRepoHealthCache.set(addedItem.id, health);
+      adminJson(res, 200, { ok: true, items: updatedItems, resolvedUrl: chk.url, resolved: Boolean(chk.resolved), health });
     } catch (e) {
       adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
+    return;
+  }
+  if (adminApiPath === "/api/custom-repos/toggle-catalog" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 8192);
+      const id = String((p && p.id) || "").trim();
+      const enabled = Boolean(p && p.enabled);
+      const items = loadCustomRepos();
+      const hit = items.find(x => x.id === id && x.type === "cs3");
+      if (!hit) { adminJson(res, 404, { ok: false, error: "CS3 deposu bulunamadı" }); return; }
+      hit.customCatalog = enabled;
+      saveCustomRepos(items);
+      syncUnrestrictedReposFile(items);
+      triggerCsHostSync();
+      customRepoHealthCache.delete(hit.id);
+      enrichedHubCache.clear();
+      streamCache.clear();
+      const health = await checkCustomRepoHealth(hit).catch(() => null);
+      if (health) customRepoHealthCache.set(hit.id, health);
+      adminJson(res, 200, { ok: true, items: loadCustomRepos(), health });
+    } catch (e) {
+      adminJson(res, e?.status || 400, { ok: false, error: e?.message || "Bad request" });
+    }
+    return;
+  }
+  if (adminApiPath === "/api/custom-repos/health" && (req.method === "GET" || req.method === "POST")) {
+    try {
+      const reqUrlObj = new URL(req.url, "http://127.0.0.1");
+      const forceRefresh = reqUrlObj.searchParams.get("refresh") === "1" || req.method === "POST";
+      const onlyId = String(reqUrlObj.searchParams.get("id") || "").trim();
+      const allItems = loadCustomRepos();
+      const targetItems = onlyId ? allItems.filter(x => x.id === onlyId) : allItems;
+      const hasCs3 = targetItems.some(x => x.type === "cs3");
+      const csHostProviders = hasCs3 ? await fetchCsHostProviders(2500) : null;
+      const now = Date.now();
+      const results = {};
+      const settled = await Promise.all(targetItems.map(async (it) => {
+        const cached = customRepoHealthCache.get(it.id);
+        if (!forceRefresh && cached && (now - cached.checkedAt) < CUSTOM_REPO_HEALTH_TTL_MS && cached.url === it.url) {
+          return [it.id, cached];
+        }
+        const h = await checkCustomRepoHealth(it, { csHostProviders });
+        customRepoHealthCache.set(it.id, h);
+        return [it.id, h];
+      }));
+      const summary = { total: settled.length, ok: 0, warn: 0, err: 0 };
+      for (const [id, h] of settled) {
+        results[id] = h;
+        if (h.status === "ok") summary.ok++;
+        else if (h.status === "warn") summary.warn++;
+        else summary.err++;
+      }
+      adminJson(res, 200, { ok: true, checkedAt: Date.now(), summary, results });
+    } catch (e) {
+      adminJson(res, 500, { ok: false, error: e?.message || "Health check failed" });
     }
     return;
   }
@@ -7767,7 +8633,9 @@ async function handleHttpRequest(req, res) {
       const hit = items.find(x => x.id === id);
       if (hit) {
         saveCustomRepos(items.filter(x => x.id !== id));
+        syncUnrestrictedReposFile(loadCustomRepos());
         syncCustomRepoToBackend(hit.type, hit.url, false);
+        customRepoHealthCache.delete(hit.id);
         enrichedHubCache.clear();
         streamCache.clear();
       }
@@ -8145,6 +9013,12 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
+  if (routeUrl.startsWith("/custom/")) {
+    const cu = routeUrl.slice(7);
+    if (cu === "/manifest.json") { json(res, 200, customAddonManifest()); return; }
+    routeUrl = cu;
+  }
+
   if (routeUrl === "/manifest.json") {
       await ensureProviders({ needEn: langsNeedEnRepos(cfg.langs || ["en", "tr"]) });
     if (!stremioMeta) { json(res, 503, { error:"Loading providers, retry in 30s" }); return; }
@@ -8327,7 +9201,26 @@ async function handleHttpRequest(req, res) {
     res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store, no-cache, must-revalidate", "Access-Control-Allow-Origin": "*" });
     if (nrp[1].toLowerCase() === "livetv") res.end(liveTv.buildNuvioLiveTvJs(origin, prefix));
     else if (nrp[1].toLowerCase() === "trcat") res.end(trCatalog.buildNuvioTrCatalogJs(origin, prefix));
+    else if (nrp[1].toLowerCase() === "custom") res.end(buildNuvioCustomCatalogJs(origin, prefix));
     else res.end(buildNuvioScraperJs(origin, prefix, nrp[1]));
+    return;
+  }
+
+  const nrc = routeUrl.match(/^\/nuvio-repo\/custom\/(catalog|meta|stream)$/i);
+  if (nrc) {
+    const q = new URL(req.url, origin).searchParams;
+    const kind = nrc[1].toLowerCase();
+    try {
+      if (kind === "catalog") {
+        json(res, 200, await getCustomCatalogMetas({ search: q.get("search") || "", skip: q.get("skip") || "0" }));
+      } else if (kind === "meta") {
+        json(res, 200, await getCustomCatalogMeta(q.get("id") || ""));
+      } else {
+        json(res, 200, await getCustomCatalogStreams(q.get("id") || "", origin));
+      }
+    } catch {
+      json(res, 200, kind === "catalog" ? { metas: [] } : kind === "meta" ? { meta: null } : { streams: [] });
+    }
     return;
   }
 
@@ -8685,6 +9578,22 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
+  const catCustM = routeUrl.match(/^\/catalog\/movie\/lanettirr_custom(?:\/([^/]+))?\.json$/i);
+  if (catCustM) {
+    try {
+      const extra = {};
+      if (catCustM[1]) {
+        for (const seg of decodeURIComponent(catCustM[1]).split("&")) {
+          const eq = seg.indexOf("=");
+          if (eq > 0) extra[seg.slice(0, eq)] = seg.slice(eq + 1);
+        }
+      }
+      extra.langs = orderHubLangs(cfg);
+      json(res, 200, await getCustomCatalogMetas(extra));
+    } catch { json(res, 200, { metas: [] }); }
+    return;
+  }
+
   const trCatM = routeUrl.match(/^\/catalog\/(movie|series)\/([^/]+?)(?:\/([^/]+))?\.json$/i);
   if (trCatM) {
     try {
@@ -8732,6 +9641,20 @@ async function handleHttpRequest(req, res) {
       telemetry.recordClientRequest("stremio", "tv");
       json(res, 200, await liveTv.getChannelStreams(decodeURIComponent(streamLtvM[1])));
     } catch { json(res, 200, { streams: [] }); }
+    return;
+  }
+
+  const metaCustM = routeUrl.match(/^\/meta\/(?:movie|series|other)\/(cscat(?::|%3a)[^/]+)\.json$/i);
+  if (metaCustM) {
+    try { json(res, 200, await getCustomCatalogMeta(decodeURIComponent(metaCustM[1]))); }
+    catch { json(res, 200, { meta: null }); }
+    return;
+  }
+
+  const streamCustM = routeUrl.match(/^\/stream\/(?:movie|series|other)\/(cscat(?::|%3a)[^/]+)\.json$/i);
+  if (streamCustM) {
+    try { json(res, 200, await getCustomCatalogStreams(decodeURIComponent(streamCustM[1]), origin)); }
+    catch { json(res, 200, { streams: [] }); }
     return;
   }
 
@@ -8954,6 +9877,14 @@ module.exports = {
   createBoundServer,
   get server() { return activeServer; },
   validateCustomRepoUrl,
+  parseGitHubRepoUrl,
+  buildCustomRepoCandidates,
+  validateCustomRepoPayload,
+  resolveAndVerifyCustomRepo,
+  classifyCs3PluginForHost,
+  checkCustomRepoHealth,
+  encodeCustomCatId,
+  decodeCustomCatId,
   isQualAllowed,
   qualBucket,
   safeOrigin,

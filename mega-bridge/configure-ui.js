@@ -937,6 +937,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.cr-seg button.is-active{background:var(--surface);color:var(--fg);box-shadow:var(--shadow-sm)}' +
     '.cr-inp{flex:1 1 220px;min-width:0;height:40px;padding:0 13px;border-radius:12px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg);font-size:12.5px;outline:none;transition:border-color .12s,background .12s,box-shadow .12s}' +
     '.cr-inp:focus{background:var(--surface);border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
+    '.cr-inp.cr-inp-name{flex:0 1 170px}' +
+    '.cr-addon{cursor:default;flex-wrap:wrap}' +
+    '.cr-addon.hidden{display:none}' +
+    '.cr-addon .cr-addon-ctrl{display:flex;gap:8px;align-items:center;flex:1 1 280px;justify-content:flex-end}' +
+    '.cr-addon .cr-inp{flex:1 1 200px;max-width:340px;height:36px}' +
     '.cr-btn{height:40px;padding:0 16px;border-radius:12px;font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}' +
     '.cr-list{display:flex;flex-direction:column;gap:8px}' +
     '.cr-list > .count.is-plain{display:block;width:100%;padding:15px 14px;border-radius:12px;border:1px dashed var(--border-strong);background:var(--surface-2);text-align:center;font-size:12px;color:var(--fg-muted)}' +
@@ -946,6 +951,22 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.cr-badge{font-size:10px;font-weight:700;padding:2px 7px;border-radius:999px;background:var(--sel-chip);color:var(--fg);text-transform:uppercase}' +
     '.cr-name{font-size:12.5px;font-weight:600;color:var(--fg)}' +
     '.cr-url{font-size:11px;color:var(--fg-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+    '.cr-health{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px}' +
+    '.cr-pill{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--surface);border:1px solid var(--border);color:var(--fg-muted)}' +
+    '.cr-pill.is-ok{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}' +
+    '.cr-pill.is-warn{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}' +
+    '.cr-pill.is-err{background:var(--danger-soft);border-color:var(--danger);color:var(--danger)}' +
+    '.cr-note{font-size:11px;color:var(--fg-muted);margin-top:3px;line-height:1.35}' +
+    '.cr-note.is-warn{color:var(--warn)}' +
+    '.cr-note.is-err{color:var(--danger)}' +
+    '.cr-check-btn{height:28px;padding:0 10px;font-size:11.5px;border-radius:999px}' +
+    '.cr-opt-card{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:11px 14px;margin:10px 0;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);cursor:pointer;transition:border-color .15s,background .15s}' +
+    '.cr-opt-card:hover{border-color:var(--border-strong);background:var(--surface-hover)}' +
+    '.cr-opt-card.hidden{display:none}' +
+    '.cr-opt-card .switch-wrap{gap:0}' +
+    '.cr-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}' +
+    '.cr-cat-btn{height:30px;padding:0 10px;font-size:11px;border-radius:999px}' +
+    '.cr-cat-btn.is-on{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}' +
     '.cr-msg{font-size:12px;margin-top:8px;min-height:0;color:var(--fg-muted)}' +
     '.cr-msg:empty{display:none;margin-top:0}' +
     '@media (max-width:740px){.cr-form-m3u{grid-template-columns:1fr 1fr}.cr-form-m3u #m3uNameInp,.cr-form-m3u #m3uUrlInp{grid-column:1/-1}}' +
@@ -1212,15 +1233,26 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
               '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><circle cx="12" cy="12" r="10" fill="url(#fcAddG1)"/><path d="M12 7.5v9M7.5 12h9" stroke="#fff" stroke-width="2.1" stroke-linecap="round"/><defs><linearGradient id="fcAddG1" x1="4" x2="20" y1="3" y2="21" gradientUnits="userSpaceOnUse"><stop stop-color="#34d399"/><stop offset="1" stop-color="#059669"/></linearGradient></defs></svg>' +
               '<span class="panel-title" data-i18n="secCustomRepos">' + esc(tr('secCustomRepos')) + '</span>' +
             '</div>' +
-            '<div class="panel-actions"><span class="count" id="crCount">0</span></div>' +
+            '<div class="panel-actions"><span class="count hidden" id="crHealthSum"></span><button type="button" class="btn btn-flat cr-check-btn hidden" id="crCheckBtn" data-i18n="crCheckBtn">' + esc(tr('crCheckBtn')) + '</button><span class="count" id="crCount">0</span></div>' +
           '</div>' +
           '<div class="panel-body">' +
             '<div class="cr-form">' +
               '<div class="cr-seg" id="crTypeSeg"><button type="button" data-crtype="nuvio" class="is-active">Nuvio</button><button type="button" data-crtype="cs3">CS3</button></div>' +
               '<input type="url" class="cr-inp" id="crUrlInp" data-i18n-ph="crUrlPh" placeholder="' + esc(tr('crUrlPh')) + '" />' +
+              '<input type="text" class="cr-inp cr-inp-name" id="crNameInp" maxlength="60" data-i18n-ph="crNamePh" placeholder="' + esc(tr('crNamePh')) + '" />' +
               '<button type="button" class="btn btn-primary cr-btn" id="crAddBtn" data-i18n="add">' + esc(tr('add')) + '</button>' +
             '</div>' +
             '<div class="cr-list" id="crList"></div>' +
+            '<div class="cr-opt-card cr-addon hidden" id="crAddonBox">' +
+              '<div class="mix-info">' +
+                '<span class="lim-title" data-i18n="crAddonTitle">' + esc(tr('crAddonTitle')) + '</span>' +
+                '<span class="lim-hint" data-i18n="crAddonHint">' + esc(tr('crAddonHint')) + '</span>' +
+              '</div>' +
+              '<div class="cr-addon-ctrl">' +
+                '<input type="text" class="cr-inp" id="crAddonUrl" readonly />' +
+                '<button type="button" class="btn btn-flat cr-btn" id="crAddonCopy" data-i18n="crAddonCopy">' + esc(tr('crAddonCopy')) + '</button>' +
+              '</div>' +
+            '</div>' +
             '<div class="cr-msg" id="crMsg"></div>' +
           '</div>' +
         '</section>' +
@@ -3654,15 +3686,37 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const crMsg = document.getElementById("crMsg");' +
     '  const crUrlInp = document.getElementById("crUrlInp");' +
     '  const crAddBtn = document.getElementById("crAddBtn");' +
+    '  const crCheckBtn = document.getElementById("crCheckBtn");' +
+    '  const crHealthSum = document.getElementById("crHealthSum");' +
+    '  const crCs3OptRow = document.getElementById("crCs3OptRow");' +
+    '  const crNameInp = document.getElementById("crNameInp");' +
+    '  const crAddonBox = document.getElementById("crAddonBox");' +
+    '  const crAddonUrl = document.getElementById("crAddonUrl");' +
+    '  const crAddonCopy = document.getElementById("crAddonCopy");' +
+    '  const crCustomCatChk = document.getElementById("crCustomCatChk");' +
+    '  let crHealthMap = {};' +
+    '  let crCheckingNow = false;' +
     '  const setCrMsg = (txt, cls) => { if (!crMsg) return; crMsg.textContent = txt || ""; crMsg.className = "cr-msg" + (cls ? (" " + cls) : ""); };' +
     '  document.querySelectorAll("#crTypeSeg button[data-crtype]").forEach(b => b.addEventListener("click", () => {' +
     '    crType = b.dataset.crtype === "cs3" ? "cs3" : "nuvio";' +
     '    document.querySelectorAll("#crTypeSeg button[data-crtype]").forEach(x => x.classList.toggle("is-active", x === b));' +
+    '    if (crCs3OptRow) crCs3OptRow.classList.toggle("hidden", crType !== "cs3");' +
     '  }));' +
     '  function renderCustomRepos(items) {' +
     '    const list = Array.isArray(items) ? items : [];' +
     '    lastCustomRepos = list;' +
     '    if (crCount) crCount.textContent = String(list.length);' +
+    '    if (crAddonBox) { const showAddon = list.some(it => it && it.customCatalog); crAddonBox.classList.toggle("hidden", !showAddon); if (showAddon && crAddonUrl) crAddonUrl.value = ORIGIN + "/saved/custom/manifest.json"; }' +
+    '    if (crCheckBtn) crCheckBtn.classList.toggle("hidden", list.length === 0);' +
+    '    if (crHealthSum) {' +
+    '      if (!list.length) { crHealthSum.classList.add("hidden"); crHealthSum.textContent = ""; }' +
+    '      else {' +
+    '        let okN = 0, checkedN = 0;' +
+    '        list.forEach(it => { const h = crHealthMap[it.id]; if (h) { checkedN++; if (h.status === "ok") okN++; } });' +
+    '        if (checkedN > 0) { crHealthSum.textContent = tf("crSumOk", { ok: okN, total: list.length }); crHealthSum.classList.remove("hidden"); }' +
+    '        else { crHealthSum.classList.add("hidden"); }' +
+    '      }' +
+    '    }' +
     '    if (!crList) return;' +
     '    crList.innerHTML = "";' +
     '    if (!list.length) { const sp = document.createElement("span"); sp.className = "count is-plain"; sp.textContent = t("crEmpty"); crList.appendChild(sp); return; }' +
@@ -3675,24 +3729,75 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      top.append(bdg, nm);' +
     '      const uEl = document.createElement("div"); uEl.className = "cr-url"; uEl.textContent = it.url;' +
     '      meta.append(top, uEl);' +
+    '      const h = crHealthMap[it.id];' +
+    '      const hRow = document.createElement("div"); hRow.className = "cr-health";' +
+    '      if (h) {' +
+    '        const stPill = document.createElement("span");' +
+    '        stPill.className = "cr-pill " + (h.status === "ok" ? "is-ok" : (h.status === "warn" ? "is-warn" : "is-err"));' +
+    '        stPill.textContent = h.status === "ok" ? t("crStOk") : (h.status === "warn" ? t("crStWarn") : t("crStErr"));' +
+    '        hRow.appendChild(stPill);' +
+    '        if (h.latencyMs > 0) { const pMs = document.createElement("span"); pMs.className = "cr-pill"; pMs.textContent = h.latencyMs + " ms"; hRow.appendChild(pMs); }' +
+    '        if (h.total > 0) { const pCmp = document.createElement("span"); pCmp.className = "cr-pill"; pCmp.textContent = tf("crStatCompat", { compat: h.compatible, total: h.total }); hRow.appendChild(pCmp); }' +
+    '        if (h.status !== "err" && (h.total > 0 || h.loaded > 0)) { const pLd = document.createElement("span"); pLd.className = "cr-pill"; pLd.textContent = tf("crStatLoaded", { loaded: h.loaded }); hRow.appendChild(pLd); }' +
+    '        if ((h.okCount || 0) + (h.failCount || 0) > 0) { const pHit = document.createElement("span"); pHit.className = "cr-pill"; pHit.textContent = tf("crStatHits", { ok: h.okCount || 0, fail: h.failCount || 0 }); hRow.appendChild(pHit); }' +
+    '        if (h.skipReasons && h.skipReasons.nsfw > 0) { const pNs = document.createElement("span"); pNs.className = "cr-pill is-warn"; pNs.textContent = "Tür filtresi: " + h.skipReasons.nsfw; hRow.appendChild(pNs); }' +
+    '        meta.appendChild(hRow);' +
+    '        if (h.note) { const nt = document.createElement("div"); nt.className = "cr-note" + (h.status === "err" ? " is-err" : (h.status === "warn" ? " is-warn" : "")); nt.textContent = h.note; meta.appendChild(nt); }' +
+    '      } else if (crCheckingNow) {' +
+    '        const pWait = document.createElement("span"); pWait.className = "cr-pill"; pWait.textContent = t("crChecking"); hRow.appendChild(pWait); meta.appendChild(hRow);' +
+    '      }' +
     '      const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-flat"; del.style.height = "30px"; del.style.padding = "0 10px"; del.style.fontSize = "11.5px"; del.textContent = t("crRemoveBtn");' +
     '      del.addEventListener("click", async () => {' +
     '        del.disabled = true;' +
-    '        try { const r = await apiFetch("/api/custom-repos/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { renderCustomRepos(j.items); setCrMsg(t("crRemoved"), "is-ok"); } else setCrMsg((j && j.error) || t("crRemoveErr"), "is-err"); }' +
+    '        try { const r = await apiFetch("/api/custom-repos/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id }) }); const j = await r.json(); if (r.ok && j.ok) { delete crHealthMap[it.id]; renderCustomRepos(j.items); setCrMsg(t("crRemoved"), "is-ok"); } else setCrMsg((j && j.error) || t("crRemoveErr"), "is-err"); }' +
     '        catch (_e) { setCrMsg(t("crConnErr"), "is-err"); } finally { del.disabled = false; }' +
     '      });' +
-    '      row.append(meta, del); crList.appendChild(row);' +
+    '      const acts = document.createElement("div"); acts.className = "cr-actions";' +
+    '      if (it.type === "cs3") {' +
+    '        const catBtn = document.createElement("button"); catBtn.type = "button"; catBtn.className = "btn btn-flat cr-cat-btn" + (it.customCatalog ? " is-on" : "");' +
+    '        catBtn.textContent = it.customCatalog ? t("crCatOn") : t("crCatOff");' +
+    '        catBtn.addEventListener("click", async () => {' +
+    '          catBtn.disabled = true;' +
+    '          try {' +
+    '            const r = await apiFetch("/api/custom-repos/toggle-catalog", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: it.id, enabled: !it.customCatalog }) });' +
+    '            const j = await r.json();' +
+    '            if (r.ok && j && j.ok) { if (j.health && j.health.id) crHealthMap[j.health.id] = j.health; renderCustomRepos(j.items); setCrMsg(t("crCatUpdated"), "is-ok"); }' +
+    '            else setCrMsg((j && j.error) || t("crAddErr"), "is-err");' +
+    '          } catch (_e) { setCrMsg(t("crConnErr"), "is-err"); } finally { catBtn.disabled = false; }' +
+    '        });' +
+    '        acts.appendChild(catBtn);' +
+    '      }' +
+    '      acts.appendChild(del);' +
+    '      row.append(meta, acts); crList.appendChild(row);' +
     '    });' +
     '  }' +
-    '  async function loadCustomRepos() { try { const r = await apiFetch("/api/custom-repos"); const j = await r.json(); if (r.ok && j.ok) renderCustomRepos(j.items); } catch (_e) {} }' +
+    '  async function loadCustomRepoHealth(forceRefresh) {' +
+    '    if (!lastCustomRepos.length) return;' +
+    '    crCheckingNow = true;' +
+    '    if (crCheckBtn) { crCheckBtn.disabled = true; crCheckBtn.textContent = t("crChecking"); }' +
+    '    renderCustomRepos(lastCustomRepos);' +
+    '    try {' +
+    '      const r = await apiFetch("/api/custom-repos/health" + (forceRefresh ? "?refresh=1" : ""));' +
+    '      const j = await r.json();' +
+    '      if (r.ok && j && j.ok && j.results) { crHealthMap = j.results; }' +
+    '    } catch (_e) {} finally {' +
+    '      crCheckingNow = false;' +
+    '      if (crCheckBtn) { crCheckBtn.disabled = false; crCheckBtn.textContent = t("crCheckBtn"); }' +
+    '      renderCustomRepos(lastCustomRepos);' +
+    '    }' +
+    '  }' +
+    '  if (crCheckBtn) crCheckBtn.addEventListener("click", () => { loadCustomRepoHealth(true); });' +
+    '  if (crAddonCopy) crAddonCopy.addEventListener("click", async () => { const ok = await copyText(crAddonUrl ? crAddonUrl.value : ""); setCrMsg(ok ? t("crAddonCopied") : t("bkCopyFail"), ok ? "is-ok" : "is-err"); });' +
+    '  async function loadCustomRepos() { try { const r = await apiFetch("/api/custom-repos"); const j = await r.json(); if (r.ok && j.ok) { renderCustomRepos(j.items); if (Array.isArray(j.items) && j.items.length) loadCustomRepoHealth(false); } } catch (_e) {} }' +
     '  if (crAddBtn) crAddBtn.addEventListener("click", async () => {' +
     '    const url = crUrlInp ? crUrlInp.value.trim() : "";' +
     '    if (!url) { setCrMsg(t("crNeedUrl"), "is-err"); return; }' +
     '    crAddBtn.disabled = true; setCrMsg(t("crAdding"), "");' +
     '    try {' +
-    '      const r = await apiFetch("/api/custom-repos/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: crType, url }) });' +
+    '      const wantCat = crType === "cs3" && Boolean(crCustomCatChk && crCustomCatChk.checked);' +
+    '      const r = await apiFetch("/api/custom-repos/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: crType, url, name: crNameInp ? crNameInp.value.trim() : "", customCatalog: wantCat }) });' +
     '      const j = await r.json();' +
-    '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; renderCustomRepos(j.items); setCrMsg(t("crAdded"), "is-ok"); }' +
+    '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; if (crNameInp) crNameInp.value = ""; if (j.health && j.health.id) crHealthMap[j.health.id] = j.health; renderCustomRepos(j.items); setCrMsg(j.resolved && j.resolvedUrl ? (t("crAdded") + " → " + j.resolvedUrl) : t("crAdded"), "is-ok"); if (!j.health) loadCustomRepoHealth(true); }' +
     '      else setCrMsg((j && j.error) || t("crAddErr"), "is-err");' +
     '    } catch (_e) { setCrMsg(t("crConnErr"), "is-err"); } finally { crAddBtn.disabled = false; }' +
     '  });' +

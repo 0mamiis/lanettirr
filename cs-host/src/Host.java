@@ -42,6 +42,7 @@ public class Host {
   static class Entry {
     String name, key, version, lang, url, scope = "core", repoUrl = ""; int status; List<String> tvTypes = new ArrayList<>();
     Set<String> dynLangs = ConcurrentHashMap.newKeySet();
+    boolean customCatalog = false;
     List<Object> providers = new ArrayList<>(); URLClassLoader loader; String error; AtomicInteger ok = new AtomicInteger(), fail = new AtomicInteger();
   }
 
@@ -202,6 +203,22 @@ public class Host {
     return true;
   }
 
+  static Set<String> loadUnrestrictedRepos() {
+    Set<String> out = new HashSet<>();
+    try {
+      Path rf = Paths.get(env("BB_REPOS_FILE", "repos.txt"));
+      Path parent = rf.toAbsolutePath().getParent();
+      Path uf = parent != null ? parent.resolve("unrestricted-repos.txt") : Paths.get("unrestricted-repos.txt");
+      if (Files.isReadable(uf)) {
+        for (String l : Files.readAllLines(uf)) {
+          l = l.trim();
+          if (!l.isEmpty() && !l.startsWith("#")) out.add(l);
+        }
+      }
+    } catch (Throwable ignored) {}
+    return out;
+  }
+
   static Set<String> loadHiddenCs3Names() {
     Set<String> out = new HashSet<>();
     if (!"1".equals(env("BB_SKIP_HIDDEN", "0").trim())) return out;
@@ -236,6 +253,7 @@ public class Host {
       Files.createDirectories(CACHE);
       JsonNode arr = collectPlugins();
       Set<String> hidden = loadHiddenCs3Names();
+      Set<String> unrestricted = loadUnrestrictedRepos();
       long now = System.currentTimeMillis();
       FAILED_KEYS.entrySet().removeIf(en -> now - en.getValue() >= FAILED_KEY_TTL_MS);
       int loaded = 0, skipped = 0, failed = 0; List<String> seen = new ArrayList<>();
@@ -244,17 +262,28 @@ public class Host {
         String dispName = p.path("name").asText("").trim();
         int status = p.path("status").asInt(1);
         String hash = p.path("fileHash").asText(""); String url = p.path("url").asText("");
-        if (!isCoreVodPlugin(p, name)) { skipped++; continue; }
+        String repoUrl = p.path("_repoUrl").asText("").trim();
+        boolean isUnrestricted = !repoUrl.isEmpty() && unrestricted.contains(repoUrl);
+        if (isUnrestricted) {
+          if (name.isEmpty() || url.isEmpty() || status == 0) { skipped++; continue; }
+        } else {
+          if (!isCoreVodPlugin(p, name)) { skipped++; continue; }
+        }
         if (hidden.contains(name.toLowerCase(Locale.ROOT)) || (!dispName.isEmpty() && hidden.contains(dispName.toLowerCase(Locale.ROOT)))) { skipped++; continue; }
         seen.add(name);
         String cleanHash = hash.replace("sha256-", "").trim();
         String verTag = cleanHash.isEmpty() ? p.path("version").asText("").trim() : cleanHash.substring(0, Math.min(10, cleanHash.length()));
         String key = (name + "-" + verTag).replaceAll("[^A-Za-z0-9._-]", "_");
         Entry old = REG.get(name);
-        if (old != null && old.key.equals(key) && old.error == null) { old.status = status; old.scope = "core"; continue; }
+        if (old != null && old.key.equals(key) && old.error == null) { old.status = status; old.scope = "core"; old.repoUrl = repoUrl; old.customCatalog = isUnrestricted; continue; }
         Long failedAt = FAILED_KEYS.get(key);
         if (failedAt != null && (now - failedAt) < FAILED_KEY_TTL_MS) { skipped++; continue; }
-        try { loadPlugin(p, name, key, hash, url, status, old, "core", "", null); FAILED_KEYS.remove(key); loaded++; }
+        try {
+          loadPlugin(p, name, key, hash, url, status, old, "core", repoUrl, null);
+          Entry loadedEn = REG.get(name);
+          if (loadedEn != null) loadedEn.customCatalog = isUnrestricted;
+          FAILED_KEYS.remove(key); loaded++;
+        }
         catch (Throwable t) {
           FAILED_KEYS.put(key, now);
           failed++;
@@ -443,6 +472,13 @@ public class Host {
     Path rf = Paths.get(env("BB_REPOS_FILE", "repos.txt"));
     if (Files.exists(rf)) for (String l : Files.readAllLines(rf)) { l = l.trim(); if (!l.isEmpty() && !l.startsWith("#")) urls.add(l); }
     if (urls.isEmpty()) urls.add(PLUGINS_URL);
+    Set<String> prio = loadUnrestrictedRepos();
+    if (!prio.isEmpty()) {
+      List<String> ordered = new ArrayList<>();
+      for (String u : urls) if (prio.contains(u)) ordered.add(u);
+      for (String u : urls) if (!prio.contains(u)) ordered.add(u);
+      urls = ordered;
+    }
     com.fasterxml.jackson.databind.node.ArrayNode merged = MAPPER.createArrayNode();
     Set<String> seenNames = new HashSet<>();
     for (String u : urls) {
@@ -452,6 +488,11 @@ public class Host {
         if (root.isArray()) lists.add(root);
         else for (JsonNode pl : root.path("pluginLists")) { try { lists.add(MAPPER.readTree(get(pl.asText().replace("%s", "")))); } catch (Throwable t) { log("pluginList failed " + pl + ": " + t); } }
         for (JsonNode l : lists) for (JsonNode p : l) if (seenNames.add(p.path("internalName").asText())) merged.add(p);
+        for (JsonNode l : lists) for (JsonNode p : l) {
+          if (p instanceof com.fasterxml.jackson.databind.node.ObjectNode && !((com.fasterxml.jackson.databind.node.ObjectNode) p).has("_repoUrl")) {
+            ((com.fasterxml.jackson.databind.node.ObjectNode) p).put("_repoUrl", u);
+          }
+        }
       } catch (Throwable t) { log("repo failed " + u + ": " + t); }
     }
     return merged;
@@ -711,6 +752,38 @@ public class Host {
     if (m == null) throw new NoSuchMethodException("load method not found on " + prov.getClass().getName());
     final Method mm = m; return blocking(c -> invoke(mm, prov, url, c));
   }
+  static Object home(Object prov) throws Exception {
+    Method mp = null;
+    for (Method x : prov.getClass().getMethods()) {
+      if (x.getName().equals("getMainPage") && x.getParameterCount() == 3) { mp = x; break; }
+    }
+    if (mp == null) return Collections.emptyList();
+    Method getList = null;
+    for (Method x : prov.getClass().getMethods()) {
+      if (x.getName().equals("getMainPage") && x.getParameterCount() == 0) { getList = x; break; }
+    }
+    Object firstReq = null;
+    if (getList != null) {
+      Object listObj = getList.invoke(prov);
+      if (listObj instanceof List && !((List<?>) listObj).isEmpty()) {
+        Object item = ((List<?>) listObj).get(0);
+        String reqData = ""; String reqName = "";
+        try { reqData = String.valueOf(item.getClass().getMethod("getData").invoke(item)); } catch (Throwable ignored) {}
+        try { reqName = String.valueOf(item.getClass().getMethod("getName").invoke(item)); } catch (Throwable ignored) {}
+        Class<?> reqCls = mp.getParameterTypes()[1];
+        for (Constructor<?> ctor : reqCls.getConstructors()) {
+          Class<?>[] pt = ctor.getParameterTypes();
+          if (pt.length == 3 && pt[0] == String.class && pt[1] == String.class && pt[2] == boolean.class) {
+            firstReq = ctor.newInstance(reqData, reqName, false);
+            break;
+          }
+        }
+      }
+    }
+    if (firstReq == null) return Collections.emptyList();
+    final Method mm = mp; final Object reqArg = firstReq;
+    return blocking(c -> invoke(mm, prov, 1, reqArg, c));
+  }
   @SuppressWarnings({"rawtypes", "unchecked"})
   static Map<String, Object> links(Entry e, Object prov, String data) throws Exception {
     return links(e, prov, data, 45000);
@@ -887,7 +960,7 @@ public class Host {
         List<Object> out = new ArrayList<>();
         for (Entry e : REG.values()) for (Object p : e.providers) {
           Map<String, Object> m = new LinkedHashMap<>(); try { m.put("name", p.getClass().getMethod("getName").invoke(p)); m.put("mainUrl", p.getClass().getMethod("getMainUrl").invoke(p)); } catch (Throwable t) { continue; }
-          m.put("plugin", e.name); m.put("version", e.version); m.put("status", e.status); m.put("lang", e.lang); m.put("tvTypes", e.tvTypes); m.put("scope", e.scope); m.put("repoUrl", e.repoUrl); m.put("dynLangs", new ArrayList<>(e.dynLangs)); m.put("ok", e.ok.get()); m.put("fail", e.fail.get()); out.add(m);
+          m.put("plugin", e.name); m.put("version", e.version); m.put("status", e.status); m.put("lang", e.lang); m.put("tvTypes", e.tvTypes); m.put("scope", e.scope); m.put("repoUrl", e.repoUrl); m.put("customCatalog", e.customCatalog); m.put("dynLangs", new ArrayList<>(e.dynLangs)); m.put("ok", e.ok.get()); m.put("fail", e.fail.get()); out.add(m);
         }
         reply(ex, 200, json(out)); return;
       }
@@ -927,6 +1000,7 @@ public class Host {
       if (left < 300) { reply(ex, 200, "{\"error\":\"expired\"}"); return; }
       try {
         if (path.equals("/search")) reply(ex, 200, json(timed(en, Math.min(25000L, left), left < 25000L, () -> search(prov, q.get("q")))));
+        else if (path.equals("/home")) reply(ex, 200, json(timed(en, Math.min(20000L, left), left < 20000L, () -> home(prov))));
         else if (path.equals("/load")) reply(ex, 200, json(timed(en, Math.min(30000L, left), left < 30000L, () -> load(prov, q.get("url")))));
         else if (path.equals("/links")) reply(ex, 200, json(links(en, prov, q.get("data"), Math.min(45000L, left))));
         else reply(ex, 404, "{\"error\":\"not found\"}");

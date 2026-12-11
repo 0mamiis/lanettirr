@@ -2,6 +2,7 @@ package com.lanettirr.app;
 
 import android.content.Context;
 import android.content.pm.PackageInfo;
+import android.os.Build;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
@@ -351,7 +352,7 @@ public final class NodeProcessManager {
             startMs = System.currentTimeMillis();
             proc = pb.start();
             if (stopping || gen != runGeneration.get()) {
-                try { proc.destroyForcibly(); } catch (Throwable ignored) {}
+                try { destroyProcessForcibly(proc); } catch (Throwable ignored) {}
                 return null;
             }
             processes.put(name, proc);
@@ -599,20 +600,55 @@ public final class NodeProcessManager {
         if (p == null) return;
         try {
             p.destroy();
-            if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                p.destroyForcibly();
-                p.waitFor(500, TimeUnit.MILLISECONDS);
+            if (!waitForProcess(p, 1500L)) {
+                destroyProcessForcibly(p);
+                waitForProcess(p, 500L);
             }
         } catch (Throwable ignored) {
-            try { p.destroyForcibly(); } catch (Throwable ignored2) {}
+            try { destroyProcessForcibly(p); } catch (Throwable ignored2) {}
         }
         LogBuffer.add(name, "Stopped");
+    }
+
+    private static boolean isProcessAlive(Process p) {
+        if (p == null) return false;
+        if (Build.VERSION.SDK_INT >= 26) {
+            return p.isAlive();
+        }
+        try {
+            p.exitValue();
+            return false;
+        } catch (IllegalThreadStateException e) {
+            return true;
+        }
+    }
+
+    private static void destroyProcessForcibly(Process p) {
+        if (p == null) return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            p.destroyForcibly();
+        } else {
+            p.destroy();
+        }
+    }
+
+    private static boolean waitForProcess(Process p, long timeoutMs) throws InterruptedException {
+        if (p == null) return true;
+        if (Build.VERSION.SDK_INT >= 26) {
+            return p.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+        }
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        while (isProcessAlive(p)) {
+            if (System.currentTimeMillis() >= deadline) return false;
+            Thread.sleep(50L);
+        }
+        return true;
     }
 
     private boolean waitTcp(Process proc, int port, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (!stopping && System.currentTimeMillis() < deadline) {
-            if (proc != null && !proc.isAlive()) return false;
+            if (proc != null && !isProcessAlive(proc)) return false;
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress("127.0.0.1", port), 350);
                 return true;
@@ -625,7 +661,7 @@ public final class NodeProcessManager {
     private boolean waitHttp(Process proc, String urlStr, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (!stopping && System.currentTimeMillis() < deadline) {
-            if (proc != null && !proc.isAlive()) return false;
+            if (proc != null && !isProcessAlive(proc)) return false;
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(urlStr).openConnection();

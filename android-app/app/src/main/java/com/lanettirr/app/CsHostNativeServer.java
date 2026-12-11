@@ -1,9 +1,11 @@
 package com.lanettirr.app;
 
 import android.content.Context;
+import android.os.Build;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import dalvik.system.InMemoryDexClassLoader;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dalvik.system.DexClassLoader;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -64,9 +66,15 @@ import kotlinx.coroutines.BuildersKt;
 
 /**
  * Native Android ART CloudStream (.cs3) host server listening on 127.0.0.1:7200.
- * Loads .cs3 classes.dex directly via InMemoryDexClassLoader without dex2jar or OpenJDK.
+ * Loads .cs3 classes.dex directly via InMemoryDexClassLoader (API 26+) or DexClassLoader (API 24-25).
  */
 public final class CsHostNativeServer {
+    private static final class Api26DexLoader {
+        static ClassLoader load(byte[] dexBytes, ClassLoader parent) {
+            return new dalvik.system.InMemoryDexClassLoader(ByteBuffer.wrap(dexBytes), parent);
+        }
+    }
+
     private final int port;
     private static final long SYNC_MS = 30L * 60_000L;
     private static final long FAILED_KEY_TTL_MS = 86_400_000L;
@@ -106,6 +114,7 @@ public final class CsHostNativeServer {
         int status;
         List<String> tvTypes = new ArrayList<>();
         Set<String> dynLangs = ConcurrentHashMap.newKeySet();
+        boolean customCatalog = false;
         List<Object> providers = new ArrayList<>();
         ClassLoader loader;
         String error;
@@ -405,7 +414,8 @@ public final class CsHostNativeServer {
                         } catch (Throwable t) { continue; }
                         m.put("plugin", e.name); m.put("version", e.version); m.put("status", e.status);
                         m.put("lang", e.lang); m.put("tvTypes", e.tvTypes); m.put("scope", e.scope);
-                        m.put("repoUrl", e.repoUrl); m.put("dynLangs", new ArrayList<>(e.dynLangs));
+                        m.put("repoUrl", e.repoUrl); m.put("customCatalog", e.customCatalog);
+                        m.put("dynLangs", new ArrayList<>(e.dynLangs));
                         m.put("ok", e.ok.get()); m.put("fail", e.fail.get());
                         list.add(m);
                     }
@@ -455,6 +465,7 @@ public final class CsHostNativeServer {
             if (left < 300) { writeReply(out, 200, "{\"error\":\"expired\"}"); return; }
             try {
                 if ("/search".equals(path)) writeReply(out, 200, json(timed(en, Math.min(25000L, left), left < 25000L, () -> search(prov, q.get("q")))));
+                else if ("/home".equals(path)) writeReply(out, 200, json(timed(en, Math.min(20000L, left), left < 20000L, () -> home(prov))));
                 else if ("/load".equals(path)) writeReply(out, 200, json(timed(en, Math.min(30000L, left), left < 30000L, () -> load(prov, q.get("url")))));
                 else if ("/links".equals(path)) writeReply(out, 200, json(links(en, prov, q.get("data"), Math.min(45000L, left))));
                 else writeReply(out, 404, "{\"error\":\"not found\"}");
@@ -673,19 +684,26 @@ public final class CsHostNativeServer {
             failedKeys.entrySet().removeIf(fe -> (nowMs - fe.getValue()) >= FAILED_KEY_TTL_MS);
             List<JsonNode> list = fetchPlugins();
             Set<String> hidden = loadHiddenCs3Names();
+            Set<String> unrestricted = loadUnrestrictedRepos();
             Set<String> seen = new HashSet<>();
             int loaded = 0, failed = 0, skipped = 0;
             for (JsonNode p : list) {
                 String name = p.path("internalName").asText("");
                 String dispName = p.path("name").asText("").trim();
-                if (!isCoreVodPlugin(p, name)) { skipped++; continue; }
+                String url = p.path("url").asText("");
+                int status = p.path("status").asInt(1);
+                String repoUrl = p.path("_repoUrl").asText("").trim();
+                boolean isUnrestricted = !repoUrl.isEmpty() && unrestricted.contains(repoUrl);
+                if (isUnrestricted) {
+                    if (name.isEmpty() || url.isEmpty() || status == 0) { skipped++; continue; }
+                } else {
+                    if (!isCoreVodPlugin(p, name)) { skipped++; continue; }
+                }
                 if (hidden.contains(name.toLowerCase(Locale.ROOT)) || (!dispName.isEmpty() && hidden.contains(dispName.toLowerCase(Locale.ROOT)))) {
                     skipped++;
                     continue;
                 }
-                String url = p.path("url").asText("");
                 seen.add(name);
-                int status = p.path("status").asInt(1);
                 String hash = p.path("fileHash").asText("");
                 String ver = p.path("version").asText("");
                 String cleanHash = hash.replace("sha256-", "");
@@ -693,12 +711,14 @@ public final class CsHostNativeServer {
                 String key = (name + "-" + suffix).replaceAll("[^A-Za-z0-9._-]", "_");
                 Entry old = reg.get(name);
                 if (old != null && old.key.equals(key) && old.error == null) {
-                    old.status = status; old.scope = "core"; skipped++; continue;
+                    old.status = status; old.scope = "core"; old.repoUrl = repoUrl; old.customCatalog = isUnrestricted; skipped++; continue;
                 }
                 Long failAt = failedKeys.get(key);
                 if (failAt != null && (nowMs - failAt) < FAILED_KEY_TTL_MS) { skipped++; continue; }
                 try {
-                    loadPlugin(p, name, key, hash, url, status, old, "core", "", null);
+                    loadPlugin(p, name, key, hash, url, status, old, "core", repoUrl, null);
+                    Entry loadedEn = reg.get(name);
+                    if (loadedEn != null) loadedEn.customCatalog = isUnrestricted;
                     failedKeys.remove(key);
                     loaded++;
                 } catch (Throwable t) {
@@ -840,6 +860,20 @@ public final class CsHostNativeServer {
         }
     }
 
+    private Set<String> loadUnrestrictedRepos() {
+        Set<String> out = new HashSet<>();
+        try {
+            File uf = new File(new File(appRootDir, "cs-host"), "unrestricted-repos.txt");
+            if (uf.exists() && uf.canRead()) {
+                for (String l : readFileUtf8(uf).split("\r?\n")) {
+                    l = l.trim();
+                    if (!l.isEmpty() && !l.startsWith("#")) out.add(l);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     private List<JsonNode> fetchPlugins() throws Exception {
         List<String> urls = new ArrayList<>();
         if (reposFile.exists() && reposFile.canRead()) {
@@ -852,6 +886,13 @@ public final class CsHostNativeServer {
         if (urls.isEmpty()) {
             urls.add("https://raw.githubusercontent.com/F0Rextasy/bigbullapp-cs/builds/plugins.json");
         }
+        Set<String> prio = loadUnrestrictedRepos();
+        if (!prio.isEmpty()) {
+            List<String> ordered = new ArrayList<>();
+            for (String u : urls) if (prio.contains(u)) ordered.add(u);
+            for (String u : urls) if (!prio.contains(u)) ordered.add(u);
+            urls = ordered;
+        }
         List<JsonNode> merged = new ArrayList<>();
         Set<String> seenNames = new HashSet<>();
         for (String u : urls) {
@@ -863,7 +904,12 @@ public final class CsHostNativeServer {
                     try { lists.add(MAPPER.readTree(httpGetString(pl.asText().replace("%s", "")))); }
                     catch (Throwable t) { log("pluginList failed " + pl + ": " + t.getMessage()); }
                 }
-                for (JsonNode l : lists) for (JsonNode p : l) if (seenNames.add(p.path("internalName").asText())) merged.add(p);
+                for (JsonNode l : lists) for (JsonNode p : l) {
+                    if (p instanceof ObjectNode && !((ObjectNode) p).has("_repoUrl")) {
+                        ((ObjectNode) p).put("_repoUrl", u);
+                    }
+                    if (seenNames.add(p.path("internalName").asText())) merged.add(p);
+                }
             } catch (Throwable t) { log("repo failed " + u + ": " + t.getMessage()); }
         }
         return merged;
@@ -916,7 +962,15 @@ public final class CsHostNativeServer {
         for (JsonNode t : p.path("tvTypes")) e.tvTypes.add(t.asText());
 
         synchronized (loadLock) {
-            ClassLoader cl = new InMemoryDexClassLoader(ByteBuffer.wrap(dexBytes), CsHostNativeServer.class.getClassLoader());
+            ClassLoader parentCl = CsHostNativeServer.class.getClassLoader();
+            ClassLoader cl;
+            if (Build.VERSION.SDK_INT >= 26) {
+                cl = Api26DexLoader.load(dexBytes, parentCl);
+            } else {
+                File odexDir = new File(appContext.getCodeCacheDir(), "cs-odex");
+                odexDir.mkdirs();
+                cl = new DexClassLoader(cs3.getAbsolutePath(), odexDir.getAbsolutePath(), null, parentCl);
+            }
             Class<?> pc = cl.loadClass(pluginClass);
             Object plugin = pc.getDeclaredConstructor().newInstance();
             List<Object> all = allProviders();
@@ -924,7 +978,7 @@ public final class CsHostNativeServer {
             try {
                 boolean did = false;
                 for (Method m : pc.getMethods()) {
-                    if (m.getName().equals("load") && m.getParameterCount() == 1) {
+                    if (m.getName().equals("load") && m.getParameterTypes().length == 1) {
                         m.invoke(plugin, appContext);
                         did = true;
                         break;
@@ -1185,8 +1239,9 @@ public final class CsHostNativeServer {
         for (Method m : prov.getClass().getMethods()) {
             if (m.getName().equals("search")) {
                 boolean own = m.getDeclaringClass() != mainApi;
-                if (m.getParameterCount() == 2 && (two == null || own)) two = m;
-                else if (m.getParameterCount() == 3 && (three == null || own)) three = m;
+                int pc = m.getParameterTypes().length;
+                if (pc == 2 && (two == null || own)) two = m;
+                else if (pc == 3 && (three == null || own)) three = m;
             }
         }
         boolean twoOwn = two != null && two.getDeclaringClass() != mainApi;
@@ -1200,13 +1255,46 @@ public final class CsHostNativeServer {
     private static Object load(Object prov, String url) throws Exception {
         Method m = null;
         for (Method x : prov.getClass().getMethods()) {
-            if (x.getName().equals("load") && x.getParameterCount() == 2 && x.getParameterTypes()[0] == String.class) m = x;
+            if (x.getName().equals("load") && x.getParameterTypes().length == 2 && x.getParameterTypes()[0] == String.class) m = x;
         }
         final Method mm = m;
         if (mm == null) {
             throw new NoSuchMethodException("load method not found on " + prov.getClass().getName());
         }
         return blocking(c -> invoke(mm, prov, url, c));
+    }
+
+    private static Object home(Object prov) throws Exception {
+        Method mp = null;
+        for (Method x : prov.getClass().getMethods()) {
+            if (x.getName().equals("getMainPage") && x.getParameterTypes().length == 3) { mp = x; break; }
+        }
+        if (mp == null) return Collections.emptyList();
+        Method getList = null;
+        for (Method x : prov.getClass().getMethods()) {
+            if (x.getName().equals("getMainPage") && x.getParameterTypes().length == 0) { getList = x; break; }
+        }
+        Object firstReq = null;
+        if (getList != null) {
+            Object listObj = getList.invoke(prov);
+            if (listObj instanceof List && !((List<?>) listObj).isEmpty()) {
+                Object item = ((List<?>) listObj).get(0);
+                String reqData = ""; String reqName = "";
+                try { reqData = String.valueOf(item.getClass().getMethod("getData").invoke(item)); } catch (Throwable ignored) {}
+                try { reqName = String.valueOf(item.getClass().getMethod("getName").invoke(item)); } catch (Throwable ignored) {}
+                Class<?> reqCls = mp.getParameterTypes()[1];
+                for (Constructor<?> ctor : reqCls.getConstructors()) {
+                    Class<?>[] pt = ctor.getParameterTypes();
+                    if (pt.length == 3 && pt[0] == String.class && pt[1] == String.class && pt[2] == boolean.class) {
+                        firstReq = ctor.newInstance(reqData, reqName, false);
+                        break;
+                    }
+                }
+            }
+        }
+        if (firstReq == null) return Collections.emptyList();
+        final Method mm = mp; final Object reqArg = firstReq;
+        return blocking(c -> invoke(mm, prov, 1, reqArg, c));
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -1220,7 +1308,7 @@ public final class CsHostNativeServer {
         List<Object> subs = Collections.synchronizedList(new ArrayList<>());
         Method m = null;
         for (Method x : prov.getClass().getMethods()) {
-            if (x.getName().equals("loadLinks") && x.getParameterCount() == 5) m = x;
+            if (x.getName().equals("loadLinks") && x.getParameterTypes().length == 5) m = x;
         }
         final Method mm = m;
         if (mm == null) {
@@ -1347,7 +1435,7 @@ public final class CsHostNativeServer {
                 Set<String> done = new HashSet<>();
                 for (Method m : o.getClass().getMethods()) {
                     String n = m.getName();
-                    if (m.getParameterCount() != 0 || Modifier.isStatic(m.getModifiers()) || m.getDeclaringClass() == Object.class) continue;
+                    if (m.getParameterTypes().length != 0 || Modifier.isStatic(m.getModifiers()) || m.getDeclaringClass() == Object.class) continue;
                     String prop = n.startsWith("get") && n.length() > 3
                         ? Character.toLowerCase(n.charAt(3)) + n.substring(4)
                         : (n.startsWith("is") && n.length() > 2 ? Character.toLowerCase(n.charAt(2)) + n.substring(3) : null);

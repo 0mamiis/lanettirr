@@ -139,7 +139,7 @@ say "[1/5] Ayarlar yedekleniyor..."
 write_status true "backup" 15 "Backing up user settings..." false ""
 BAK_DIR="$TMP_WORK/backup"
 mkdir -p "$BAK_DIR"
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key mega-bridge/.admin-csrf-token saved-config.json blacklist.json .proxy-hmac-key .admin-csrf-token; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key mega-bridge/.admin-csrf-token cs-host/unrestricted-repos.txt saved-config.json blacklist.json .proxy-hmac-key .admin-csrf-token; do
   if [ -f "$ROOT/$rel" ]; then
     mkdir -p "$BAK_DIR/$(dirname "$rel")"
     cp -f "$ROOT/$rel" "$BAK_DIR/$rel"
@@ -206,7 +206,7 @@ else
     (cd "$SRC_ROOT" && find . -type f) | while IFS= read -r rel; do
       clean="${rel#./}"
       case "$clean" in
-        .git/*|.runtime/*|node_modules/*|*/node_modules/*|.env|cloudflared.exe|mega-bridge/saved-config.json|mega-bridge/blacklist.json|mega-bridge/custom-repos.json|mega-bridge/custom-m3u.json|mega-bridge/.proxy-hmac-key|mega-bridge/.admin-csrf-token|saved-config.json|blacklist.json|.proxy-hmac-key|.admin-csrf-token|trhub/speed.json|trhub/provstat.json|trhub/tl/*|kraptor-bridge/cache/*|kraptor-bridge/tx/*|cs-host/cache/*|cs-host/lib/*|cs-host/tools/*) continue ;;
+        .git/*|.runtime/*|node_modules/*|*/node_modules/*|.env|cloudflared.exe|mega-bridge/saved-config.json|mega-bridge/blacklist.json|mega-bridge/custom-repos.json|mega-bridge/custom-m3u.json|mega-bridge/.proxy-hmac-key|mega-bridge/.admin-csrf-token|cs-host/unrestricted-repos.txt|saved-config.json|blacklist.json|.proxy-hmac-key|.admin-csrf-token|trhub/speed.json|trhub/provstat.json|trhub/tl/*|kraptor-bridge/cache/*|kraptor-bridge/tx/*|cs-host/cache/*|cs-host/lib/*|cs-host/tools/*) continue ;;
       esac
       mkdir -p "$ROOT/$(dirname "$clean")"
       copy_atomic "$SRC_ROOT/$clean" "$ROOT/$clean"
@@ -217,7 +217,7 @@ else
   fi
 fi
 
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key mega-bridge/.admin-csrf-token saved-config.json blacklist.json .proxy-hmac-key .admin-csrf-token; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key mega-bridge/.admin-csrf-token cs-host/unrestricted-repos.txt saved-config.json blacklist.json .proxy-hmac-key .admin-csrf-token; do
   if [ -f "$BAK_DIR/$rel" ] && [ ! -f "$ROOT/$rel" ]; then
     mkdir -p "$ROOT/$(dirname "$rel")"
     cp -f "$BAK_DIR/$rel" "$ROOT/$rel"

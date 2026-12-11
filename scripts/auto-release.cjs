@@ -141,7 +141,8 @@ const SYNC_PROTECTED_FILES = new Set([
   'mega-bridge/.proxy-hmac-key',
   'mega-bridge/.admin-csrf-token',
   'trhub/speed.json',
-  'trhub/provstat.json'
+  'trhub/provstat.json',
+  'cs-host/unrestricted-repos.txt'
 ]);
 const SYNC_PROTECTED_PREFIXES = [
   '.runtime/',

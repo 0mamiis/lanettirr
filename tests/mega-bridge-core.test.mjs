@@ -182,6 +182,112 @@ test('custom repository URLs allow public HTTPS and bracketed public IPv6 only',
   for (const url of denied) assert.equal(bridge.validateCustomRepoUrl(url).ok, false, url);
 });
 
+test('custom repository GitHub URL resolver and JSON payload validator', async () => {
+  assert.deepEqual(bridge.parseGitHubRepoUrl('https://github.com/Kraptor123/Cs-GizliKeyif'), {
+    kind: 'repo', owner: 'Kraptor123', repo: 'Cs-GizliKeyif', branch: null,
+  });
+  assert.deepEqual(bridge.parseGitHubRepoUrl('https://github.com/Kraptor123/Cs-GizliKeyif/blob/master/repo.json'), {
+    kind: 'raw-file', owner: 'Kraptor123', repo: 'Cs-GizliKeyif', branch: 'master',
+    rawUrl: 'https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/master/repo.json',
+  });
+  assert.equal(bridge.parseGitHubRepoUrl('https://github.com/settings/profile'), null);
+  assert.equal(bridge.parseGitHubRepoUrl('https://raw.githubusercontent.com/a/b/main/repo.json'), null);
+
+  const cs3Cands = bridge.buildCustomRepoCandidates('https://github.com/Kraptor123/Cs-GizliKeyif', 'cs3');
+  assert.equal(cs3Cands[0], 'https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/main/repo.json');
+  assert.equal(cs3Cands[1], 'https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/master/repo.json');
+  assert.ok(cs3Cands.includes('https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/builds/plugins.json'));
+
+  assert.equal(bridge.validateCustomRepoPayload('cs3', { name: 'Demo', pluginLists: ['https://x/plugins.json'] }).ok, true);
+  assert.equal(bridge.validateCustomRepoPayload('cs3', [{ name: 'P1', url: 'https://x/p1.cs3' }]).ok, true);
+  assert.equal(bridge.validateCustomRepoPayload('cs3', { foo: 'bar' }).ok, false);
+  assert.equal(bridge.validateCustomRepoPayload('nuvio', { name: 'Nuv', scrapers: [] }).ok, true);
+  assert.equal(bridge.validateCustomRepoPayload('nuvio', { foo: 'bar' }).ok, false);
+
+  const mockFetch = async (url) => {
+    if (url === 'https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/master/repo.json') {
+      return {
+        res: { ok: true, status: 200, text: async () => JSON.stringify({ name: 'Cs-GizliKeyif', pluginLists: ['https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/builds/plugins.json'] }) },
+        finalUrl: url,
+      };
+    }
+    if (url === 'https://example.com/page') {
+      return { res: { ok: true, status: 200, text: async () => '<!DOCTYPE html><html></html>' }, finalUrl: url };
+    }
+    return { res: { ok: false, status: 404, text: async () => 'Not Found' }, finalUrl: url };
+  };
+
+  const okRes = await bridge.resolveAndVerifyCustomRepo('https://github.com/Kraptor123/Cs-GizliKeyif', 'cs3', { skipDns: true, fetchImpl: mockFetch });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.resolved, true);
+  assert.equal(okRes.url, 'https://raw.githubusercontent.com/Kraptor123/Cs-GizliKeyif/master/repo.json');
+  assert.equal(okRes.name, 'Cs-GizliKeyif');
+
+  const htmlRes = await bridge.resolveAndVerifyCustomRepo('https://example.com/page', 'cs3', { skipDns: true, fetchImpl: mockFetch });
+  assert.equal(htmlRes.ok, false);
+  assert.match(htmlRes.error, /HTML/i);
+});
+
+test('custom repository health check classifies NSFW/non-VOD CS3 plugins and reports cs-host stats', async () => {
+  assert.deepEqual(bridge.classifyCs3PluginForHost({ name: 'FilmModu', url: 'https://x/a.cs3', status: 1, tvTypes: ['Movie', 'TvSeries'] }), { compatible: true, reason: null });
+  assert.deepEqual(bridge.classifyCs3PluginForHost({ name: '18EU', url: 'https://x/b.cs3', status: 1, tvTypes: ['NSFW'] }), { compatible: false, reason: 'nsfw' });
+  assert.deepEqual(bridge.classifyCs3PluginForHost({ name: 'CanliTV', url: 'https://x/c.cs3', status: 1, tvTypes: ['Live'] }), { compatible: false, reason: 'nonVod' });
+  assert.deepEqual(bridge.classifyCs3PluginForHost({ name: 'Dead', url: 'https://x/d.cs3', status: 0, tvTypes: ['Movie'] }), { compatible: false, reason: 'disabled' });
+
+  const nsfwFetch = async (url) => {
+    if (url.endsWith('/repo.json')) {
+      return { res: { ok: true, status: 200, text: async () => JSON.stringify({ name: 'AdultRepo', pluginLists: ['https://raw.githubusercontent.com/u/r/builds/plugins.json'] }) }, finalUrl: url };
+    }
+    if (url.endsWith('/plugins.json')) {
+      return { res: { ok: true, status: 200, text: async () => JSON.stringify([
+        { name: '18EU', url: 'https://x/1.cs3', status: 1, tvTypes: ['NSFW'] },
+        { name: '3XChina', url: 'https://x/2.cs3', status: 1, tvTypes: ['NSFW'] },
+      ]) }, finalUrl: url };
+    }
+    return { res: { ok: false, status: 404, text: async () => 'Not Found' }, finalUrl: url };
+  };
+  const nsfwHealth = await bridge.checkCustomRepoHealth(
+    { id: 'r1', type: 'cs3', url: 'https://raw.githubusercontent.com/u/r/master/repo.json' },
+    { fetchImpl: nsfwFetch, csHostProviders: [] }
+  );
+  assert.equal(nsfwHealth.status, 'warn');
+  assert.equal(nsfwHealth.total, 2);
+  assert.equal(nsfwHealth.compatible, 0);
+  assert.equal(nsfwHealth.skipReasons.nsfw, 2);
+  assert.match(nsfwHealth.note, /Tür filtresi: 2/);
+
+  const vodFetch = async (url) => {
+    if (url.endsWith('/repo.json')) {
+      return { res: { ok: true, status: 200, text: async () => JSON.stringify({ name: 'VodRepo', pluginLists: ['https://raw.githubusercontent.com/u/v/builds/plugins.json'] }) }, finalUrl: url };
+    }
+    return { res: { ok: true, status: 200, text: async () => JSON.stringify([
+      { name: 'FilmHub', url: 'https://x/f.cs3', status: 1, tvTypes: ['Movie'] },
+    ]) }, finalUrl: url };
+  };
+  const vodHealth = await bridge.checkCustomRepoHealth(
+    { id: 'r2', type: 'cs3', url: 'https://raw.githubusercontent.com/u/v/master/repo.json' },
+    { fetchImpl: vodFetch, csHostProviders: [{ plugin: 'FilmHub', repoUrl: 'https://raw.githubusercontent.com/u/v/master/repo.json', ok: 12, fail: 1 }] }
+  );
+  assert.equal(vodHealth.status, 'ok');
+  assert.equal(vodHealth.compatible, 1);
+  assert.equal(vodHealth.loaded, 1);
+  assert.equal(vodHealth.okCount, 12);
+  assert.equal(vodHealth.failCount, 1);
+
+  const unrestrictedHealth = await bridge.checkCustomRepoHealth(
+    { id: 'r3', type: 'cs3', url: 'https://raw.githubusercontent.com/u/r/master/repo.json', customCatalog: true },
+    { fetchImpl: nsfwFetch, csHostProviders: [{ plugin: '18EU', repoUrl: 'https://raw.githubusercontent.com/u/r/master/repo.json', customCatalog: true, ok: 3, fail: 0 }] }
+  );
+  assert.equal(unrestrictedHealth.status, 'ok');
+  assert.equal(unrestrictedHealth.compatible, 2);
+  assert.equal(unrestrictedHealth.loaded, 1);
+
+  const enc = bridge.encodeCustomCatId('DemoProv', 'https://example.com/item/123');
+  assert.ok(enc.startsWith('cscat:'));
+  assert.deepEqual(bridge.decodeCustomCatId(enc), { p: 'DemoProv', u: 'https://example.com/item/123' });
+  assert.equal(bridge.decodeCustomCatId('invalid:123'), null);
+});
+
 test('IPv6 private classifier covers special, translated and transitional ranges', () => {
   const blocked = [
     '::', '::1', '::2', '::ffff:127.0.0.1', '::ffff:7f00:1',

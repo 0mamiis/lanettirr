@@ -52,9 +52,17 @@ if (Test-Path -LiteralPath $envFile) {
     }
 }
 if ([string]::IsNullOrWhiteSpace($env:CS_HOST_TOKEN)) {
-    $tokBytes = New-Object byte[] 32
-    [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($tokBytes)
-    $env:CS_HOST_TOKEN = ([System.BitConverter]::ToString($tokBytes) -replace '-', '').ToLowerInvariant()
+    $tokFile = Join-Path $PSScriptRoot '..\.runtime\cs-host-token'
+    $saved = ''
+    try { if (Test-Path -LiteralPath $tokFile) { $saved = (Get-Content -LiteralPath $tokFile -Raw).Trim() } } catch {}
+    if ($saved -match '^[0-9a-f]{64}$') {
+        $env:CS_HOST_TOKEN = $saved
+    } else {
+        $tokBytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($tokBytes)
+        $env:CS_HOST_TOKEN = ([System.BitConverter]::ToString($tokBytes) -replace '-', '').ToLowerInvariant()
+        try { New-Item -ItemType Directory -Force -Path (Split-Path $tokFile) | Out-Null; Set-Content -LiteralPath $tokFile -Value $env:CS_HOST_TOKEN -NoNewline } catch {}
+    }
 }
 
 function Resolve-Port {

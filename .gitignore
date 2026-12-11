@@ -12,6 +12,7 @@ kraptor-bridge/tx/
 cs-host/cache/
 cs-host/lib/
 cs-host/tools/
+cs-host/unrestricted-repos.txt
 *.zip
 *.apk
 run-loop-*.ps1
