@@ -77,6 +77,14 @@ No Termux, no terminal commands, and no manual dependencies required — Node.js
 1. Download via [**Download ZIP**](https://github.com/0mamiis/lanettirr/archive/refs/heads/main.zip) or `git clone` and extract.
 2. Run `install.bat` → then `start.bat`.
 
+![Linux](https://img.shields.io/badge/Linux_%2F_Raspberry_Pi-f59e0b?style=for-the-badge&logo=linux&logoColor=white)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/linux-install.sh | bash
+```
+
+> On `<= 768 MB` RAM boards (e.g. Raspberry Pi Zero 2 W), Java/CS3 is skipped automatically (`--no-cs3`) while Nuvio EN+TR hubs run in low-memory mode.
+
 ![Android Termux](https://img.shields.io/badge/Android_Termux-16a34a?style=for-the-badge&logo=android&logoColor=white)
 
 > **Video Setup Guide (OLD - TERMUX):** [Watch on YouTube](https://youtu.be/BLeFO-JHLOQ)

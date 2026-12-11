@@ -21,6 +21,7 @@ mega-bridge/blacklist.json
 mega-bridge/custom-repos.json
 mega-bridge/custom-m3u.json
 mega-bridge/.proxy-hmac-key
+mega-bridge/.admin-csrf-token
 .proxy-hmac-key
 .cs-host-token
 *.log.old

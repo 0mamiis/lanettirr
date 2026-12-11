@@ -4,6 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { Readable } from 'node:stream';
+import zlib from 'node:zlib';
 
 export function parseIpv6Groups(raw) {
   let s = String(raw || '').replace(/^\[|\]$/g, '').toLowerCase().split('%')[0];
@@ -167,7 +168,22 @@ function singlePinnedRequest(u, pinned, opts) {
           }
           chunks.push(chunk);
         }
-        return Buffer.concat(chunks);
+        const raw = Buffer.concat(chunks);
+        if (opts.rawEncoding || raw.length === 0) return raw;
+        const ce = String(res.headers['content-encoding'] || '').split(',')[0].trim().toLowerCase();
+        if (!ce || ce === 'identity') return raw;
+        const zOpts = maxBytes > 0 ? { maxOutputLength: maxBytes } : undefined;
+        try {
+          if (ce === 'gzip' || ce === 'x-gzip') return zlib.gunzipSync(raw, zOpts);
+          if (ce === 'deflate') return zlib.inflateSync(raw, zOpts);
+          if (ce === 'br') return zlib.brotliDecompressSync(raw, zOpts);
+        } catch (err) {
+          if (err && err.code === 'ERR_BUFFER_TOO_LARGE') {
+            throw Object.assign(new Error('response too large'), { status: 413 });
+          }
+          return raw;
+        }
+        return raw;
       };
       resolve({
         ok: res.statusCode >= 200 && res.statusCode < 300,

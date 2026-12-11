@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-06",
+  "updatedAt": "2026-12-10",
   "curated": [
     {
       "id": "trt1",
@@ -468,9 +468,9 @@
       "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/bloomberght.png",
       "streams": [
         {
-          "url": "https://mumbai-edge.smartplaytv.in/BloombergHT/index.m3u8",
-          "label": "Bloomberg HT HD",
-          "res": 1080
+          "url": "https://ciner.daioncdn.net/bloomberght/bloomberght.m3u8",
+          "label": "Bloomberg HT Official",
+          "res": 720
         }
       ]
     },
@@ -1091,16 +1091,16 @@
       ]
     },
     {
-      "id": "cnn_brasil",
+      "id": "times_brasil",
       "lang": "pt_br",
-      "name": "CNN Brasil",
+      "name": "Times Brasil (CNBC)",
       "category": "News",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/5f/CNN_Brasil.svg/960px-CNN_Brasil.svg.png",
+      "logo": "",
       "streams": [
         {
-          "url": "https://d25usgadhphvwi.cloudfront.net/hls/main.m3u8",
-          "label": "CNN Brasil Official",
-          "res": 1080
+          "url": "https://ssai2-ads.api.leiniao.com/global-adinsertion-api/hls/live/v2/21fdb6dd7491406bba86497a24390a25/playlist.m3u8",
+          "label": "Times Brasil Official",
+          "res": 720
         }
       ]
     },
