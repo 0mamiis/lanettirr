@@ -2,8 +2,16 @@ package com.lanettirr;
 
 import android.os.Looper;
 import android.util.Log;
+import com.lagradost.cloudstream3.HomePageList;
+import com.lagradost.cloudstream3.HomePageResponse;
+import com.lagradost.cloudstream3.MainAPIKt;
+import com.lagradost.cloudstream3.MainPageData;
+import com.lagradost.cloudstream3.MainPageRequest;
+import com.lagradost.cloudstream3.MovieSearchResponse;
+import com.lagradost.cloudstream3.SearchResponse;
 import com.lagradost.cloudstream3.SubtitleFile;
 import com.lagradost.cloudstream3.TvType;
+import com.lagradost.cloudstream3.TvSeriesSearchResponse;
 import com.lagradost.cloudstream3.metaproviders.TmdbProvider;
 import com.lagradost.cloudstream3.utils.ExtractorLink;
 import com.lagradost.cloudstream3.utils.ExtractorLinkType;
@@ -21,11 +29,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -87,6 +97,89 @@ public class LanettirrProvider extends TmdbProvider {
 
     @Override
     public Set<TvType> getSupportedTypes() { return this.types; }
+
+    @Override
+    public List<MainPageData> getMainPage() {
+        return Collections.singletonList(new MainPageData(this.providerName, "lanettirr_home", false));
+    }
+
+    @Override
+    public Object getMainPage(int page, MainPageRequest request, Continuation<? super HomePageResponse> continuation) {
+        try {
+            String reqData = request != null ? request.getData() : "";
+            if ("lanettirr_home".equals(reqData)) {
+                int p = page < 1 ? 1 : page;
+                String body = fetchStringSafe(this.baseUrl + "/cs3/home?page=" + p);
+                if (body != null && !body.trim().isEmpty()) {
+                    JSONObject obj = new JSONObject(body);
+                    if (obj.optBoolean("enabled", false)) {
+                        JSONArray arr = obj.optJSONArray("lists");
+                        List<HomePageList> homeLists = new ArrayList<HomePageList>();
+                        if (arr != null) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject row = arr.optJSONObject(i);
+                                if (row == null) continue;
+                                String rowName = row.optString("name", "").trim();
+                                JSONArray items = row.optJSONArray("items");
+                                if (rowName.isEmpty() || items == null || items.length() == 0) continue;
+                                List<SearchResponse> cards = new ArrayList<SearchResponse>();
+                                for (int j = 0; j < items.length(); j++) {
+                                    JSONObject it = items.optJSONObject(j);
+                                    if (it == null) continue;
+                                    int tmdbId = it.optInt("tmdbId", 0);
+                                    String title = it.optString("name", "").trim();
+                                    if (tmdbId <= 0 || title.isEmpty()) continue;
+                                    String tp = it.optString("type", "movie").trim();
+                                    boolean isSeries = "series".equalsIgnoreCase(tp) || "tv".equalsIgnoreCase(tp);
+                                    String url = "https://www.themoviedb.org/" + (isSeries ? "tv/" : "movie/") + tmdbId;
+                                    final String poster = it.optString("poster", "").trim();
+                                    if (isSeries) {
+                                        TvSeriesSearchResponse card = MainAPIKt.newTvSeriesSearchResponse(
+                                            this, title, url, TvType.TvSeries, false,
+                                            new Function1<TvSeriesSearchResponse, Unit>() {
+                                                @Override
+                                                public Unit invoke(TvSeriesSearchResponse r) {
+                                                    if (!poster.isEmpty()) r.setPosterUrl(poster);
+                                                    return Unit.INSTANCE;
+                                                }
+                                            }
+                                        );
+                                        cards.add(card);
+                                    } else {
+                                        MovieSearchResponse card = MainAPIKt.newMovieSearchResponse(
+                                            this, title, url, TvType.Movie, false,
+                                            new Function1<MovieSearchResponse, Unit>() {
+                                                @Override
+                                                public Unit invoke(MovieSearchResponse r) {
+                                                    if (!poster.isEmpty()) r.setPosterUrl(poster);
+                                                    return Unit.INSTANCE;
+                                                }
+                                            }
+                                        );
+                                        cards.add(card);
+                                    }
+                                }
+                                if (!cards.isEmpty()) {
+                                    homeLists.add(new HomePageList(rowName, cards, false));
+                                }
+                            }
+                        }
+                        if (!homeLists.isEmpty()) {
+                            return MainAPIKt.newHomePageResponse(homeLists, Boolean.valueOf(obj.optBoolean("hasNext", false)));
+                        }
+                    }
+                }
+                List<MainPageData> superPages = super.getMainPage();
+                if (superPages != null && !superPages.isEmpty()) {
+                    MainPageData first = superPages.get(0);
+                    return super.getMainPage(page, new MainPageRequest(first.getName(), first.getData(), false), continuation);
+                }
+            }
+        } catch (Throwable t) {
+            System.err.println("[LanettirrProvider] getMainPage error: " + t);
+        }
+        return super.getMainPage(page, request, continuation);
+    }
 
     @Override
     public Object loadLinks(
@@ -204,7 +297,7 @@ public class LanettirrProvider extends TmdbProvider {
         }
     }
 
-    private static String enc(String v) {
+    static String enc(String v) {
         try {
             return URLEncoder.encode(v, "UTF-8");
         } catch (Throwable e) {
@@ -221,7 +314,7 @@ public class LanettirrProvider extends TmdbProvider {
         }
     }
 
-    private static String fetchStringSafe(final String urlStr) {
+    static String fetchStringSafe(final String urlStr) {
         if (isAndroidMainThread()) {
             try { Log.w("LanettirrProvider", "Refusing blocking HTTP fetch on Android main thread"); } catch (Throwable ignored) {}
             return null;

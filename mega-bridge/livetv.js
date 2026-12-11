@@ -500,10 +500,11 @@ function createLiveTvManager(opts = {}) {
       }
       for (const ch of ordered) {
         ch.streams.sort((a, b) => {
-          if (a.curated !== b.curated) return a.curated ? -1 : 1;
           if (a.not247 !== b.not247) return a.not247 ? 1 : -1;
+          if ((b.res || 0) !== (a.res || 0)) return (b.res || 0) - (a.res || 0);
+          if (a.curated !== b.curated) return a.curated ? -1 : 1;
           if (a.https !== b.https) return a.https ? -1 : 1;
-          return (b.res || 0) - (a.res || 0);
+          return 0;
         });
         ch.bestRes = ch.streams[0]?.res || 0;
         delete ch.seenUrls;
@@ -569,12 +570,19 @@ function createLiveTvManager(opts = {}) {
   async function getChannelStreams(id) {
     const ch = await findChannelById(id);
     if (!ch) return { streams: [] };
-    const streams = ch.streams.map((s, idx) => {
+    const seenLabels = new Map();
+    const streams = ch.streams.map((s) => {
       const resTxt = s.res ? (s.res >= 2160 ? "4K" : s.res + "p") : "LIVE";
-      const badge = s.curated ? "Official" : s.label;
+      const baseSrc = String(s.label || (s.curated ? (ch.name + " Official") : "Live TV")).trim();
+      const cnt = (seenLabels.get(baseSrc) || 0) + 1;
+      seenLabels.set(baseSrc, cnt);
+      const srcName = cnt > 1 ? (baseSrc + " #" + cnt) : baseSrc;
+      const metaParts = [ch.name];
+      if (resTxt && resTxt !== "LIVE") metaParts.push(resTxt);
+      if (ch.category) metaParts.push(ch.category);
       const obj = {
-        name: "Live TV · " + resTxt,
-        title: ch.name + " · " + badge + (s.not247 ? " [Not 24/7]" : " [LIVE]") + (idx > 0 ? (" #" + (idx + 1)) : ""),
+        name: srcName,
+        title: metaParts.join(" · ") + (s.not247 ? " [Not 24/7]" : " [LIVE]"),
         url: s.url,
         quality: resTxt,
         behaviorHints: { notWebReady: false, bingeGroup: "lanettirr-livetv-" + ch.lang },

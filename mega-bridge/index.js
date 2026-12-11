@@ -3781,7 +3781,7 @@ function manifestForConfig(cfg, opts = {}) {
       idPrefixes: hasLive ? ["ltv:"] : [],
       catalogs: allCatalogs,
       id: "community.lanettirr." + slug + ".catalogs",
-      name: shortName + " · Catalogs",
+      name: "Lanettirr",
       description: "Lanettirr (" + ls.join(", ") + ") · Catalogs" + (hasLive ? " + Live TV" : "") + " (no VOD stream dupes)",
       behaviorHints: { configurable: true, configurationRequired: false },
     };
@@ -6227,46 +6227,6 @@ function buildNuvioRepoManifest(cfg) {
     };
     scrapers = cfg.mixOnly ? [mixScraper] : [mixScraper, ...langScrapers];
   }
-  if (!cfg || cfg.liveTv !== false) {
-    const liveCatalogs = liveTv.getCatalogDefs(orderedLangs, LANG_CATALOG);
-    if (liveCatalogs.length) {
-      scrapers = scrapers.concat([{
-        id: "hub_livetv",
-        name: "Live TV",
-        description: "Free-to-air Live TV channels (" + orderedLangs.map(c => c.toUpperCase()).join(", ") + ")",
-        version: "2.0.0",
-        author: "Lanettirr",
-        supportedTypes: ["tv", "channel"],
-        idPrefixes: ["ltv:"],
-        resources: ["catalog", "meta", "stream"],
-        catalogs: liveCatalogs,
-        filename: "p/livetv.js",
-        enabled: true,
-        supportsExternalPlayer: true,
-        contentLanguage: orderedLangs.slice(),
-      }]);
-    }
-  }
-  if (cfg && cfg.trCat) {
-    const catLangs = orderHubLangs(cfg);
-    const trCatalogs = trCatalog.getCatalogDefs(cfg.trCatList, catLangs);
-    const hubMeta = trCatalog.getHubMeta(catLangs);
-    if (trCatalogs.length) {
-      scrapers = scrapers.concat([{
-        id: "hub_trcat",
-        name: hubMeta.name,
-        description: hubMeta.description,
-        version: "2.0.0",
-        author: "Lanettirr",
-        supportedTypes: ["movie", "tv", "series"],
-        resources: ["catalog"],
-        catalogs: trCatalogs,
-        filename: "p/trcat.js",
-        enabled: true,
-        contentLanguage: hubMeta.contentLanguage,
-      }]);
-    }
-  }
   scrapers.forEach((sc, idx) => { sc.name = zwSortPrefix(idx) + sc.name; });
   return {
     name: "Lanettirr",
@@ -6314,6 +6274,8 @@ function buildNuvioScraperJs(origin, prefix, slug) {
     "}",
     "async function getStreams(tmdbId, mediaType, season, episode) {",
     "  try {",
+    "    var rawId = String(tmdbId || '').trim();",
+    "    if (!rawId || /^(ltv|cscat):/i.test(rawId)) return [];",
     '    var u = ' + JSON.stringify(endpoint) + ' + "?tmdbId=" + encodeURIComponent(tmdbId || "") + "&mediaType=" + encodeURIComponent(mediaType || "movie") + "&season=" + encodeURIComponent(season || "") + "&episode=" + encodeURIComponent(episode || "");',
     "    var st = (typeof globalThis !== 'undefined' && globalThis.SCRAPER_SETTINGS) ? globalThis.SCRAPER_SETTINGS : null;",
     "    if (st && typeof st === 'object' && Object.keys(st).length > 0) {",
@@ -9104,9 +9066,9 @@ async function handleHttpRequest(req, res) {
       name: "Lanettirr",
       internalName: "Lanettirr",
       authors: ["Lanettirr"],
-      description: "Lanettirr self-hosted multi-language VOD bridge (" + orderedLangs.map(x => x.toUpperCase()).join(", ") + ")",
+      description: "Lanettirr self-hosted multi-language VOD, Catalogs & Live TV (" + orderedLangs.map(x => x.toUpperCase()).join(", ") + ")",
       repositoryUrl: "https://github.com/0mamiis/lanettirr",
-      tvTypes: ["Movie", "TvSeries", "Anime", "AnimeMovie", "AsianDrama"],
+      tvTypes: ["Movie", "TvSeries", "Anime", "AnimeMovie", "AsianDrama", "Live"],
       language: cs3LangCode(orderedLangs),
       iconUrl: origin + "/cs3/icon.png",
       fileSize: pkg ? pkg.length : 0,
@@ -9130,6 +9092,156 @@ async function handleHttpRequest(req, res) {
       "Cache-Control": "no-cache",
     });
     res.end(req.method === "HEAD" ? undefined : pkg);
+    return;
+  }
+
+  if (routeUrl === "/cs3/home" && req.method === "GET") {
+    const effCfg = routePrefix ? cfg : parseConfig(loadSavedConfigStr());
+    if (!effCfg.trCat) {
+      json(res, 200, { enabled: false, hasNext: false, lists: [] });
+      return;
+    }
+    try {
+      const q = new URL(req.url, origin).searchParams;
+      const page = Math.max(1, Math.min(20, parseInt(q.get("page") || "1", 10) || 1));
+      const skip = (page - 1) * 20;
+      const orderedLangs = orderHubLangs(effCfg);
+      const defs = trCatalog.getCatalogDefs(effCfg.trCatList, orderedLangs).slice(0, 14);
+      const rows = await Promise.all(defs.map(async (d) => {
+        try {
+          const out = await trCatalog.getCatalogMetas(d.id, d.type, { skip, langs: orderedLangs });
+          const items = (out && Array.isArray(out.metas) ? out.metas : []).map((m) => {
+            let tmdbId = Number(m.tmdbId || 0) || 0;
+            if (!tmdbId && typeof m.id === "string" && m.id.startsWith("tmdb:")) {
+              tmdbId = parseInt(m.id.slice(5), 10) || 0;
+            }
+            if (!tmdbId) return null;
+            return {
+              tmdbId,
+              imdbId: (typeof m.id === "string" && m.id.startsWith("tt")) ? m.id : "",
+              type: m.type || d.type || "movie",
+              name: m.name || "",
+              poster: m.poster || "",
+              year: m.releaseInfo || ""
+            };
+          }).filter(Boolean);
+          return items.length ? { id: d.id, name: d.name, type: d.type, items } : null;
+        } catch {
+          return null;
+        }
+      }));
+      const lists = rows.filter(Boolean);
+      json(res, 200, { enabled: true, hasNext: page < 5 && lists.some((l) => l.items.length >= 10), lists });
+    } catch (e) {
+      console.error("CS3 home error:", e.message);
+      json(res, 200, { enabled: false, hasNext: false, lists: [] });
+    }
+    return;
+  }
+
+  if (routeUrl === "/cs3/livetv/home" && req.method === "GET") {
+    const effCfg = routePrefix ? cfg : parseConfig(loadSavedConfigStr());
+    if (!effCfg.liveTv) {
+      json(res, 200, { enabled: false, hasNext: false, lists: [] });
+      return;
+    }
+    try {
+      const defs = liveTv.getCatalogDefs(orderHubLangs(effCfg), LANG_CATALOG);
+      const rows = await Promise.all(defs.map(async (d) => {
+        try {
+          const out = await liveTv.getCatalogMetas(d.id, { skip: 0 });
+          const items = (out && Array.isArray(out.metas) ? out.metas : []).map((m) => ({
+            id: m.id,
+            name: m.name || "",
+            poster: m.poster || m.logo || "",
+            category: (Array.isArray(m.genres) && m.genres[0]) || "Live TV"
+          })).filter((x) => x.id && x.name);
+          return items.length ? { id: d.id, name: d.name, items } : null;
+        } catch {
+          return null;
+        }
+      }));
+      json(res, 200, { enabled: true, hasNext: false, lists: rows.filter(Boolean) });
+    } catch (e) {
+      console.error("CS3 livetv home error:", e.message);
+      json(res, 200, { enabled: false, hasNext: false, lists: [] });
+    }
+    return;
+  }
+
+  if (routeUrl === "/cs3/livetv/search" && req.method === "GET") {
+    const effCfg = routePrefix ? cfg : parseConfig(loadSavedConfigStr());
+    if (!effCfg.liveTv) { json(res, 200, { items: [] }); return; }
+    try {
+      const q = new URL(req.url, origin).searchParams;
+      const query = (q.get("q") || "").trim();
+      if (!query) { json(res, 200, { items: [] }); return; }
+      const defs = liveTv.getCatalogDefs(orderHubLangs(effCfg), LANG_CATALOG);
+      const seen = new Set();
+      const items = [];
+      const results = await Promise.all(defs.map((d) => liveTv.getCatalogMetas(d.id, { search: query }).catch(() => ({ metas: [] }))));
+      for (const out of results) {
+        for (const m of (out && Array.isArray(out.metas) ? out.metas : [])) {
+          if (!m || !m.id || seen.has(m.id)) continue;
+          seen.add(m.id);
+          items.push({
+            id: m.id,
+            name: m.name || "",
+            poster: m.poster || m.logo || "",
+            category: (Array.isArray(m.genres) && m.genres[0]) || "Live TV"
+          });
+        }
+      }
+      json(res, 200, { items });
+    } catch (e) {
+      console.error("CS3 livetv search error:", e.message);
+      json(res, 200, { items: [] });
+    }
+    return;
+  }
+
+  if (routeUrl === "/cs3/livetv/meta" && req.method === "GET") {
+    try {
+      const q = new URL(req.url, origin).searchParams;
+      const id = (q.get("id") || "").trim();
+      if (!id) { json(res, 200, { meta: null }); return; }
+      json(res, 200, await liveTv.getChannelMeta(id));
+    } catch (e) {
+      console.error("CS3 livetv meta error:", e.message);
+      json(res, 200, { meta: null });
+    }
+    return;
+  }
+
+  if (routeUrl === "/cs3/livetv/streams" && req.method === "GET") {
+    try {
+      const q = new URL(req.url, origin).searchParams;
+      const id = (q.get("id") || "").trim();
+      if (!id) { json(res, 200, { streams: [] }); return; }
+      const out = await liveTv.getChannelStreams(id);
+      const streams = (out && Array.isArray(out.streams) ? out.streams : []).map((s) => {
+        const hdrs = (s.headers && typeof s.headers === "object")
+          ? s.headers
+          : (s.behaviorHints && s.behaviorHints.proxyHeaders && s.behaviorHints.proxyHeaders.request) || {};
+        const referer = hdrs.Referer || hdrs.referer || "";
+        const qNum = parseInt(String(s.quality || "").replace(/[^0-9]/g, ""), 10) || 0;
+        const isHls = isLikelyHlsUrl(s.url) || /\.m3u8(\?|$)/i.test(String(s.url || ""));
+        const isDash = /\.mpd(\?|$)/i.test(String(s.url || ""));
+        return {
+          url: s.url,
+          name: s.title || s.name || "Live TV",
+          source: "Lanettirr Live TV",
+          quality: qNum,
+          type: isDash ? "DASH" : (isHls ? "M3U8" : "VIDEO"),
+          referer,
+          headers: hdrs
+        };
+      }).filter((x) => x.url);
+      json(res, 200, { streams });
+    } catch (e) {
+      console.error("CS3 livetv streams error:", e.message);
+      json(res, 200, { streams: [] });
+    }
     return;
   }
 
@@ -9282,7 +9394,7 @@ async function handleHttpRequest(req, res) {
       } else if (kind === "meta") {
         json(res, 200, await liveTv.getChannelMeta(q.get("id") || ""));
       } else {
-        json(res, 200, await liveTv.getChannelStreams(q.get("id") || ""));
+        json(res, 200, { streams: [] });
       }
     } catch {
       json(res, 200, kind === "catalog" ? { metas: [] } : kind === "meta" ? { meta: null } : { streams: [] });
@@ -9304,8 +9416,10 @@ async function handleHttpRequest(req, res) {
       stType = (mt === "tv" || mt === "series") ? "series" : "movie";
       const se = parseInt(q.get("season") || "1", 10) || 1;
       const ep = parseInt(q.get("episode") || "1", 10) || 1;
-      if (!tmdbId) { json(res, 200, []); return; }
-      const idBase = /^tt\d+$/i.test(tmdbId) ? tmdbId : ("tmdb:" + tmdbId);
+      if (!tmdbId || /^(ltv|cscat):/i.test(tmdbId)) { json(res, 200, []); return; }
+      const cleanId = tmdbId.replace(/^tmdb:/i, "");
+      if (!/^tt\d+$/i.test(cleanId) && !/^\d+$/.test(cleanId)) { json(res, 200, []); return; }
+      const idBase = /^tt\d+$/i.test(cleanId) ? cleanId : ("tmdb:" + cleanId);
       const sid = stType === "series" ? (idBase + ":" + se + ":" + ep) : idBase;
       const prefix = routePrefix;
       const effCfg = (() => {
@@ -9656,14 +9770,14 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
-  const metaLtvM = routeUrl.match(/^\/meta\/(?:tv|channel|movie)\/(ltv:[^/]+)\.json$/i);
+  const metaLtvM = routeUrl.match(/^\/meta\/(?:tv|channel|movie)\/(ltv(?::|%3a)[^/]+)\.json$/i);
   if (metaLtvM) {
     try { json(res, 200, await liveTv.getChannelMeta(decodeURIComponent(metaLtvM[1]))); }
     catch { json(res, 200, { meta: null }); }
     return;
   }
 
-  const streamLtvM = routeUrl.match(/^\/stream\/(?:tv|channel|movie)\/(ltv:[^/]+)\.json$/i);
+  const streamLtvM = routeUrl.match(/^\/stream\/(?:tv|channel|movie)\/(ltv(?::|%3a)[^/]+)\.json$/i);
   if (streamLtvM) {
     try {
       telemetry.recordClientRequest("stremio", "tv");

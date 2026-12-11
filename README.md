@@ -58,7 +58,7 @@
 
 - **All-in-One Android APK (Android 7.0+ / Fire OS 6, 64-bit & 32-bit TV Box)**: Built-in Node.js, FFmpeg, native CloudStream host, D-Pad remote navigation, auto-start on boot, and SHA-256 verified in-app updates.
 - **MIX Hub & Fake Dub Guard**: Live-syncs high-quality video with external dub audio, filters out fake dubs via audio waveform matching, and fails over within the same resolution.
-- **Global Catalogs & Platform Lists (Auto-Language)**: Automatically adapts to your selected primary language & region across 46 languages — showing Local Movies/Series plus regional Netflix, Disney+, Prime Video, Max, Apple TV+, and local streaming platforms (e.g. Tabii/Gain/Exxen in TR, Hulu/Peacock/Paramount+ in US, RTL+/Joyn in DE) for Nuvio & Stremio.
+- **Global Catalogs & Platform Lists (Auto-Language)**: Automatically adapts to your selected primary language & region across 46 languages — showing Local Movies/Series plus regional Netflix, Disney+, Prime Video, Max, Apple TV+, and local streaming platforms (e.g. Tabii/Gain/Exxen in TR, Hulu/Peacock/Paramount+ in US, RTL+/Joyn in DE) for Nuvio, CloudStream (CS3) & Stremio.
 - **Live TV & Custom M3U**: Built-in Live TV plus support for adding your own M3U URL or `.m3u` playlist from the config panel.
 - **Custom Repos, Custom Library & LAN Sync**: Add custom Nuvio/CS3 repos with health checks, expose custom CS3 repos as a Library catalog in Nuvio/Stremio, export/import your full setup as JSON, and share over local Wi-Fi with one-tap QR code for TV Boxes.
 
@@ -134,7 +134,7 @@ Open `http://127.0.0.1:17410/configure` (or tap **Lanettirr-Config** in the Andr
 1. **Settings → Extensions → Add repository** → add `http://127.0.0.1:17410/saved/cs3/repo.json`
 2. Install **Lanettirr**
 
-*CloudStream uses its own TMDB home screen; Live TV and platform catalogs are for Nuvio and Stremio.*
+*Includes VOD + Global Catalogs & Platform Lists (`Lanettirr`) and built-in/M3U Live TV (`Lanettirr Live TV`) from a single install.*
 
 ![Stremio](https://img.shields.io/badge/Stremio-6366f1?style=for-the-badge&logo=stremio&logoColor=white)
 

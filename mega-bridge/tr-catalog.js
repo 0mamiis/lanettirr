@@ -294,6 +294,7 @@ function createTrCatalogManager(opts = {}) {
         const year = rel.length >= 4 ? rel.slice(0, 4) : "";
         metas[idx] = {
           id: imdb || ("tmdb:" + it.id),
+         tmdbId: it.id,
           type: mediaType,
           name: title,
           poster: it.poster_path ? (TMDB_IMG + it.poster_path) : undefined,

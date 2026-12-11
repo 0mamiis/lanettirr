@@ -33,6 +33,7 @@ public class LanettirrPlugin extends Plugin {
         String lang = trimOrDefault(props.getProperty("lang"), "tr");
         String name = trimOrDefault(props.getProperty("name"), "Lanettirr");
         registerMainAPI(new LanettirrProvider(baseUrl, lang, name));
+        registerMainAPI(new LanettirrLiveTvProvider(baseUrl, lang, name + " Live TV"));
         registered = true;
     }
 

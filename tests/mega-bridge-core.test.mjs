@@ -672,6 +672,75 @@ test('catalog-only Stremio endpoint serves catalogs + Live TV without tt/tmdb VO
     assert.equal(ltvCatRes.status, 200);
     const ltvCatBody = JSON.parse(ltvCatRes.body);
     assert.ok(ltvCatBody.metas.some(m => m.id === 'ltv:tr:dmax'));
+
+    const encMetaRes = await request('/saved/catalogs/meta/tv/ltv%3Atr%3Atv8.json');
+    assert.equal(encMetaRes.status, 200);
+    const encMetaBody = JSON.parse(encMetaRes.body);
+    assert.equal(encMetaBody.meta?.id, 'ltv:tr:tv8');
+    assert.equal(encMetaBody.meta?.name, 'TV8');
+
+    const encStreamRes = await request('/saved/catalogs/stream/tv/ltv%3Atr%3Atv8.json');
+    assert.equal(encStreamRes.status, 200);
+    const encStreamBody = JSON.parse(encStreamRes.body);
+    assert.ok(Array.isArray(encStreamBody.streams) && encStreamBody.streams.length > 0);
+    assert.ok(String(encStreamBody.streams[0].url || '').includes('tv8'));
+
+    const nuvioMan = JSON.parse((await request('/saved/nuvio-repo/manifest.json')).body);
+    assert.ok(!nuvioMan.scrapers.some(s => s.id === 'hub_livetv' || s.id === 'hub_trcat'));
+    const staleLtvStream = JSON.parse((await request('/saved/nuvio-repo/livetv/stream?id=' + encodeURIComponent('ltv:tr:atv'))).body);
+    assert.deepEqual(staleLtvStream, { streams: [] });
+    const hubLtvSkip = JSON.parse((await request('/saved/nuvio-repo/hub/en?tmdbId=' + encodeURIComponent('ltv:tr:dmax') + '&mediaType=tv')).body);
+    assert.deepEqual(hubLtvSkip, []);
+  } finally {
+    await request('/api/save-config', 'POST', JSON.stringify({ cfg: prevSaved }));
+  }
+});
+
+test('CS3 endpoints expose Live TV provider metadata, home, search, meta, streams and respect config flags', async () => {
+  const prevSaved = JSON.parse((await request('/api/saved-config')).body).cfg || '';
+  try {
+    const saveRes = await request('/api/save-config', 'POST', JSON.stringify({
+      cfg: 'langs=tr&trcat=1&ltv=1',
+    }));
+    assert.equal(saveRes.status, 200);
+
+    const pluginsRes = await request('/saved/cs3/plugins.json');
+    assert.equal(pluginsRes.status, 200);
+    const plugins = JSON.parse(pluginsRes.body);
+    assert.ok(Array.isArray(plugins) && plugins.length === 1);
+    assert.ok(plugins[0].tvTypes.includes('Live'));
+    assert.ok(plugins[0].fileSize > 1000);
+
+    const ltvHomeRes = await request('/saved/cs3/livetv/home?page=1');
+    assert.equal(ltvHomeRes.status, 200);
+    const ltvHome = JSON.parse(ltvHomeRes.body);
+    assert.equal(ltvHome.enabled, true);
+    assert.ok(Array.isArray(ltvHome.lists) && ltvHome.lists.length > 0);
+    assert.ok(ltvHome.lists.some(l => l.items.some(i => i.id === 'ltv:tr:tv8')));
+
+    const ltvSearchRes = await request('/saved/cs3/livetv/search?q=tv8');
+    assert.equal(ltvSearchRes.status, 200);
+    const ltvSearch = JSON.parse(ltvSearchRes.body);
+    assert.ok(ltvSearch.items.some(i => i.id === 'ltv:tr:tv8'));
+
+    const ltvMetaRes = await request('/saved/cs3/livetv/meta?id=' + encodeURIComponent('ltv:tr:tv8'));
+    assert.equal(ltvMetaRes.status, 200);
+    const ltvMeta = JSON.parse(ltvMetaRes.body);
+    assert.equal(ltvMeta.meta?.id, 'ltv:tr:tv8');
+
+    const ltvStreamsRes = await request('/saved/cs3/livetv/streams?id=' + encodeURIComponent('ltv:tr:tv8'));
+    assert.equal(ltvStreamsRes.status, 200);
+    const ltvStreams = JSON.parse(ltvStreamsRes.body);
+    assert.ok(Array.isArray(ltvStreams.streams) && ltvStreams.streams.length > 0);
+    assert.equal(ltvStreams.streams[0].type, 'M3U8');
+
+    const disabledHome = JSON.parse((await request('/c/langs=tr&trcat=0&ltv=0/cs3/home?page=1')).body);
+    assert.equal(disabledHome.enabled, false);
+    assert.deepEqual(disabledHome.lists, []);
+
+    const disabledLtv = JSON.parse((await request('/c/langs=tr&trcat=0&ltv=0/cs3/livetv/home?page=1')).body);
+    assert.equal(disabledLtv.enabled, false);
+    assert.deepEqual(disabledLtv.lists, []);
   } finally {
     await request('/api/save-config', 'POST', JSON.stringify({ cfg: prevSaved }));
   }
