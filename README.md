@@ -56,10 +56,11 @@
 
 ### Highlights
 
-- **All-in-One Android APK (64-bit & 32-bit TV Box)**: Built-in Node.js, FFmpeg, native CloudStream host, D-Pad remote navigation, auto-start on boot, and SHA-256 verified in-app updates.
+- **All-in-One Android APK (Android 7.0+ / Fire OS 6, 64-bit & 32-bit TV Box)**: Built-in Node.js, FFmpeg, native CloudStream host, D-Pad remote navigation, auto-start on boot, and SHA-256 verified in-app updates.
+- **MIX Hub & Fake Dub Guard**: Live-syncs high-quality video with external dub audio, filters out fake dubs via audio waveform matching, and fails over within the same resolution.
 - **Global Catalogs & Platform Lists (Auto-Language)**: Automatically adapts to your selected primary language & region across 46 languages — showing Local Movies/Series plus regional Netflix, Disney+, Prime Video, Max, Apple TV+, and local streaming platforms (e.g. Tabii/Gain/Exxen in TR, Hulu/Peacock/Paramount+ in US, RTL+/Joyn in DE) for Nuvio & Stremio.
 - **Live TV & Custom M3U**: Built-in Live TV plus support for adding your own M3U URL or `.m3u` playlist from the config panel.
-- **Custom Repos, Backup & LAN Sync**: Add custom Nuvio/CS3 repos, export/import your full setup as JSON, and share over local Wi-Fi with one-tap QR code for TV Boxes.
+- **Custom Repos, Custom Library & LAN Sync**: Add custom Nuvio/CS3 repos with health checks, expose custom CS3 repos as a Library catalog in Nuvio/Stremio, export/import your full setup as JSON, and share over local Wi-Fi with one-tap QR code for TV Boxes.
 
 ![Android APK](https://img.shields.io/badge/Android_APK_(Recommended)-16a34a?style=for-the-badge&logo=android&logoColor=white)
 
@@ -67,7 +68,7 @@ No Termux, no terminal commands, and no manual dependencies required — Node.js
 
 > **Video Setup Guide (Android APK):** [Watch on YouTube](https://youtu.be/02zg2T9uFfA)
 
-1. Download and install [**Lanettirr-arm64-v8a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-arm64-v8a.apk) (64-bit phones & modern TV Boxes) or [**Lanettirr-armeabi-v7a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-armeabi-v7a.apk) (32-bit Mi Box S / Mi Stick / older TV Boxes).
+1. Download and install [**Lanettirr-arm64-v8a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-arm64-v8a.apk) (64-bit phones & modern TV Boxes) or [**Lanettirr-armeabi-v7a.apk**](https://github.com/0mamiis/lanettirr/releases/latest/download/Lanettirr-armeabi-v7a.apk) (32-bit Mi Box S / Mi Stick / Fire TV 4K / older TV Boxes — Android 7.0+ / Fire OS 6+).
 2. Open **Lanettirr** — all 5 services start automatically and the config panel opens right inside the app.
 3. Tap **Pil** (Battery) once if prompted to allow background playback.
 4. For **Android TV Box** or another device on the same Wi-Fi, turn on **TV Box / Local Network (LAN)** in the Install tab (and tap **QR** to scan the link), or enable **Auto-start on boot** inside the app's **Log** menu.
@@ -77,7 +78,7 @@ No Termux, no terminal commands, and no manual dependencies required — Node.js
 1. Download via [**Download ZIP**](https://github.com/0mamiis/lanettirr/archive/refs/heads/main.zip) or `git clone` and extract.
 2. Run `install.bat` → then `start.bat`.
 
-![Linux](https://img.shields.io/badge/Linux_%2F_Raspberry_Pi-f59e0b?style=for-the-badge&logo=linux&logoColor=white)
+![Linux](https://img.shields.io/badge/Linux-f59e0b?style=for-the-badge&logo=linux&logoColor=white)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0mamiis/lanettirr/main/linux-install.sh | bash
@@ -115,6 +116,7 @@ Open `http://127.0.0.1:17410/configure` (or tap **Lanettirr-Config** in the Andr
 | :--- | :--- |
 | **Web Config Panel** | `http://127.0.0.1:17410/configure` |
 | **Nuvio Plugins Repo** | `http://127.0.0.1:17410/saved/nuvio-repo/manifest.json` |
+| **Nuvio Catalogs & Live TV Addon** | `http://127.0.0.1:17410/saved/catalogs/manifest.json` |
 | **Nuvio Fusion Badges** | `http://127.0.0.1:17410/badges.json` |
 | **CloudStream (CS3) Repo** | `http://127.0.0.1:17410/saved/cs3/repo.json` |
 | **Stremio Manifest** | `http://127.0.0.1:17410/saved/manifest.json` |
@@ -124,16 +126,21 @@ Open `http://127.0.0.1:17410/configure` (or tap **Lanettirr-Config** in the Andr
 
 1. **Settings → Media → Content & Discovery → Plugins** → add `http://127.0.0.1:17410/saved/nuvio-repo/manifest.json`
 2. Enable **Group plugin providers by repository**
-3. **Appearance → Layout → Streams → Fusion Badges URL** → `http://127.0.0.1:17410/badges.json`
+3. *(Optional — Home Catalogs & Live TV)* **Addons** → add `http://127.0.0.1:17410/saved/catalogs/manifest.json`
+4. *(Optional)* **Appearance → Layout → Streams → Fusion Badges URL** → `http://127.0.0.1:17410/badges.json`
 
 ![CloudStream CS3](https://img.shields.io/badge/CloudStream_CS3-d97706?style=for-the-badge&logo=kotlin&logoColor=white)
 
 1. **Settings → Extensions → Add repository** → add `http://127.0.0.1:17410/saved/cs3/repo.json`
 2. Install **Lanettirr**
 
+*CloudStream uses its own TMDB home screen; Live TV and platform catalogs are for Nuvio and Stremio.*
+
 ![Stremio](https://img.shields.io/badge/Stremio-6366f1?style=for-the-badge&logo=stremio&logoColor=white)
 
 Add `http://127.0.0.1:17410/saved/manifest.json`
+
+*Includes streams, Global Catalogs & Platform Lists, and Live TV automatically from a single link.*
 
 ## Commands
 

@@ -1349,6 +1349,16 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                 '<div class="trcat-chips' + (trCatOn ? '' : ' hidden') + '" id="trCatChips">' + trCatChipsHtml + '</div>' +
               '</div>' +
             '</div>' +
+            '<div class="cr-opt-card cr-addon' + ((cfg.liveTv === false && !cfg.trCat) ? ' hidden' : '') + '" id="catAddonBox">' +
+              '<div class="mix-info">' +
+                '<span class="lim-title" data-i18n="catAddonTitle">' + esc(tr('catAddonTitle')) + '</span>' +
+                '<span class="lim-hint" data-i18n="catAddonHint">' + esc(tr('catAddonHint')) + '</span>' +
+              '</div>' +
+              '<div class="cr-addon-ctrl">' +
+                '<input type="text" class="cr-inp" id="catAddonUrl" readonly />' +
+                '<button type="button" class="btn btn-flat cr-btn" id="catAddonCopy" data-i18n="crAddonCopy">' + esc(tr('crAddonCopy')) + '</button>' +
+              '</div>' +
+            '</div>' +
           '</div>' +
         '</section>' +
         '<section class="panel" id="sec-sort">' +
@@ -2094,6 +2104,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const trCatOnEl = document.getElementById("trCatOn");' +
     'const trCatChipsEl = document.getElementById("trCatChips");' +
     'const trCatInputs = [...document.querySelectorAll("input[data-trcat]")];' +
+    'const catAddonBoxEl = document.getElementById("catAddonBox");' +
+    'const catAddonUrlEl = document.getElementById("catAddonUrl");' +
+    'const catAddonCopyEl = document.getElementById("catAddonCopy");' +
     'const mixOnEl = document.getElementById("mixOn");' +
     'const mixSettingsBox = document.getElementById("mixSettingsBox");' +
     'const mixOnlyWrap = document.getElementById("mixOnlyWrap");' +
@@ -2532,6 +2545,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const sb = document.getElementById("saveBtn"); if (sb) sb.classList.toggle("is-dirty", savedCfgSnapshot !== cfg);' +
     '  const baseOrigin = getActiveOrigin();' +
     '  const url = linkMode === "saved" ? (installMode === "nuvio" ? (baseOrigin + "/saved/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/saved/cs3/repo.json") : (baseOrigin + "/saved/manifest.json"))) : (installMode === "nuvio" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/cs3/repo.json") : (baseOrigin + "/c/" + encodeURIComponent(cfg + "&mode=direct") + "/manifest.json")));' +
+    '  if (catAddonBoxEl) {' +
+    '    const showCatAddon = ltvOn || trcOn;' +
+    '    catAddonBoxEl.classList.toggle("hidden", !showCatAddon);' +
+    '    if (catAddonUrlEl) catAddonUrlEl.value = linkMode === "saved" ? (baseOrigin + "/saved/catalogs/manifest.json") : (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/catalogs/manifest.json");' +
+    '  }' +
     '  document.getElementById("saveBtn").classList.toggle("hidden", linkMode !== "saved");' +
     '  out.textContent = url;' +
     '  if (typeof renderQrIfOpen === "function") renderQrIfOpen(url);' +
@@ -2827,6 +2845,11 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (linkMode === "saved") await saveToServer(true);' +
     '  const copied = await copyText(out.textContent);' +
     '  setStatus(copied ? (linkMode === "saved" ? t("stSavedCopied") : t("stCopied")) : t("stSelectCopy"), copied ? 2500 : 3000, false);' +
+    '});' +
+    'if (catAddonCopyEl) catAddonCopyEl.addEventListener("click", async () => {' +
+    '  if (linkMode === "saved") await saveToServer(true);' +
+    '  const ok = await copyText(catAddonUrlEl ? catAddonUrlEl.value : "");' +
+    '  setStatus(ok ? t("catAddonCopied") : t("bkCopyFail"), 2500, !ok);' +
     '});' +
     'function encodeQrMatrix(str) {' +
     '  const bytes = Array.from(new TextEncoder().encode(String(str || "")));' +

@@ -630,3 +630,49 @@ test('mixOnly skips individual language hubs on /nuvio-repo/hub/* and bare /nuvi
     await request('/api/save-config', 'POST', JSON.stringify({ cfg: prevSaved }));
   }
 });
+
+test('catalog-only Stremio endpoint serves catalogs + Live TV without tt/tmdb VOD stream dupes', async () => {
+  const prevSaved = JSON.parse((await request('/api/saved-config')).body).cfg || '';
+  try {
+    const saveRes = await request('/api/save-config', 'POST', JSON.stringify({
+      cfg: 'langs=en,tr&trcat=1&ltv=1',
+    }));
+    assert.equal(saveRes.status, 200);
+
+    for (const p of ['/saved/catalogs/manifest.json', '/c/langs=en,tr&trcat=1/catalogs/manifest.json', '/saved/manifest.json?catalogonly=1']) {
+      const mRes = await request(p);
+      assert.equal(mRes.status, 200, p);
+      const man = JSON.parse(mRes.body);
+      assert.equal(man.id, 'community.lanettirr.en_tr.catalogs', p);
+      assert.deepEqual(man.idPrefixes, ['ltv:'], p);
+      assert.ok(man.catalogs.some(c => c.id === 'lanettirr_cat_en_movies'), p);
+      assert.ok(man.catalogs.some(c => c.id === 'lanettirr_tv_tr'), p);
+    }
+
+    const noLiveRes = await request('/c/langs=tr&trcat=1&ltv=0/catalogs/manifest.json');
+    assert.equal(noLiveRes.status, 200);
+    const noLiveMan = JSON.parse(noLiveRes.body);
+    assert.deepEqual(noLiveMan.resources, ['catalog']);
+    assert.deepEqual(noLiveMan.idPrefixes, []);
+    assert.deepEqual(noLiveMan.types, ['movie', 'series']);
+    assert.ok(noLiveMan.catalogs.some(c => c.id === 'lanettirr_cat_tr_movies'));
+
+    for (const sPath of ['/saved/catalogs/stream/movie/tt1877830.json', '/saved/catalogs/stream/series/tt0944947:1:1.json', '/saved/stream/movie/tt1877830.json?catalogonly=1']) {
+      const sRes = await request(sPath);
+      assert.equal(sRes.status, 200, sPath);
+      assert.deepEqual(JSON.parse(sRes.body), { streams: [] }, sPath);
+    }
+
+    const ltvStreamRes = await request('/saved/catalogs/stream/tv/ltv:tr:dmax.json');
+    assert.equal(ltvStreamRes.status, 200);
+    const ltvBody = JSON.parse(ltvStreamRes.body);
+    assert.ok(Array.isArray(ltvBody.streams) && ltvBody.streams.length > 0);
+
+    const ltvCatRes = await request('/saved/catalogs/catalog/tv/lanettirr_tv_tr/search=dmax.json');
+    assert.equal(ltvCatRes.status, 200);
+    const ltvCatBody = JSON.parse(ltvCatRes.body);
+    assert.ok(ltvCatBody.metas.some(m => m.id === 'ltv:tr:dmax'));
+  } finally {
+    await request('/api/save-config', 'POST', JSON.stringify({ cfg: prevSaved }));
+  }
+});

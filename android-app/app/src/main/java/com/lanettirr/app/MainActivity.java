@@ -30,6 +30,7 @@ import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.WindowInsets;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -57,7 +58,10 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private static final String NUVIO_LOCAL_URL = "http://127.0.0.1:17410/saved/nuvio-repo/manifest.json";
     private static final int CONFIGURE_PORT = 17410;
     private static final int REQ_NOTIF = 1001;
+    private static final int REQ_FILE_CHOOSER = 1002;
     private static final int MAX_CLIPBOARD_LEN = 16384;
+
+    private ValueCallback<Uri[]> pendingFileChooserCallback;
 
     private static final Set<String> ALLOWED_EXTERNAL_SCHEMES = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList("http", "https", "stremio", "nuvio"))
@@ -248,6 +252,10 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
         LanettirrService.removeListener(this);
+        if (pendingFileChooserCallback != null) {
+            try { pendingFileChooserCallback.onReceiveValue(null); } catch (Throwable ignored) {}
+            pendingFileChooserCallback = null;
+        }
         lastWebViewUrl = null;
         if (webView != null) {
             try {
@@ -261,6 +269,32 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             webView = null;
         }
         super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FILE_CHOOSER) {
+            ValueCallback<Uri[]> cb = pendingFileChooserCallback;
+            pendingFileChooserCallback = null;
+            if (cb == null) return;
+            Uri[] results = null;
+            try {
+                results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                if (resultCode == RESULT_OK && results == null && data != null) {
+                    if (data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                        int count = data.getClipData().getItemCount();
+                        results = new Uri[count];
+                        for (int i = 0; i < count; i++) {
+                            results[i] = data.getClipData().getItemAt(i).getUri();
+                        }
+                    } else if (data.getData() != null) {
+                        results = new Uri[]{ data.getData() };
+                    }
+                }
+            } catch (Throwable ignored) {}
+            cb.onReceiveValue(results);
+        }
     }
 
     @Override
@@ -703,7 +737,40 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         ws.setCacheMode(WebSettings.LOAD_DEFAULT);
 
         webView.addJavascriptInterface(new AndroidBridge(), "LanettirrAndroid");
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                if (pendingFileChooserCallback != null) {
+                    try { pendingFileChooserCallback.onReceiveValue(null); } catch (Throwable ignored) {}
+                    pendingFileChooserCallback = null;
+                }
+                String curUrl = view != null ? view.getUrl() : null;
+                if (curUrl == null || !isTrustedConfigureOrigin(Uri.parse(curUrl))) {
+                    if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                    return false;
+                }
+                pendingFileChooserCallback = filePathCallback;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                try {
+                    startActivityForResult(intent, REQ_FILE_CHOOSER);
+                    return true;
+                } catch (Throwable t1) {
+                    try {
+                        Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                        fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                        fallback.setType("*/*");
+                        startActivityForResult(Intent.createChooser(fallback, "Dosya Seç"), REQ_FILE_CHOOSER);
+                        return true;
+                    } catch (Throwable t2) {
+                        pendingFileChooserCallback = null;
+                        if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                        return false;
+                    }
+                }
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {

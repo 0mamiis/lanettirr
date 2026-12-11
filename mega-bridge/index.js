@@ -3756,7 +3756,8 @@ async function getProvidersForLangs(langs, disabledRepos = []) {
   }
   return out;
 }
-function manifestForConfig(cfg) {
+function manifestForConfig(cfg, opts = {}) {
+  const catalogOnly = Boolean(opts && opts.catalogOnly);
   const ls = (cfg.langs || ["en", "tr"]).map(s => s.toUpperCase());
   const slug = cfg.langs.slice().sort().join("_");
   const shortName = ls.length === 1 ? ("Lanettirr \u00b7 " + ls[0]) : ls.length <= 3 ? ("Lanettirr \u00b7 " + ls.join("+")) : ("Lanettirr \u00b7 " + ls.length + " Lang");
@@ -3769,6 +3770,22 @@ function manifestForConfig(cfg) {
   const hasLive = liveCatalogs.length > 0;
   const hasCustomCat = customCatalogs.length > 0;
   const hasAnyCat = allCatalogs.length > 0;
+  if (catalogOnly) {
+    const catTypes = hasLive
+      ? [...new Set([...(trCatalogs.length ? ["movie", "series"] : []), "tv"])]
+      : ["movie", "series"];
+    return {
+      ...baseMeta,
+      resources: hasLive ? ["catalog", "meta", "stream"] : ["catalog"],
+      types: catTypes,
+      idPrefixes: hasLive ? ["ltv:"] : [],
+      catalogs: allCatalogs,
+      id: "community.lanettirr." + slug + ".catalogs",
+      name: shortName + " · Catalogs",
+      description: "Lanettirr (" + ls.join(", ") + ") · Catalogs" + (hasLive ? " + Live TV" : "") + " (no VOD stream dupes)",
+      behaviorHints: { configurable: true, configurationRequired: false },
+    };
+  }
   const resources = hasAnyCat ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", ...((hasLive || hasCustomCat) ? ["meta"] : []), "stream"])] : (baseMeta.resources || ["stream"]);
   const types = hasLive ? [...new Set([...(baseMeta.types || ["movie", "series"]), "tv"])] : (baseMeta.types || ["movie", "series"]);
   const idPrefixes = [...new Set([...(baseMeta.idPrefixes || ["tt", "tmdb:"]), ...(hasLive ? ["ltv:"] : []), ...(hasCustomCat ? ["cscat:"] : [])])];
@@ -9018,12 +9035,23 @@ async function handleHttpRequest(req, res) {
     if (cu === "/manifest.json") { json(res, 200, customAddonManifest()); return; }
     routeUrl = cu;
   }
+  let catalogOnly = false;
+  if (routeUrl === "/catalogs" || routeUrl.startsWith("/catalogs/")) {
+    catalogOnly = true;
+    routeUrl = routeUrl.slice(9) || "/";
+  } else {
+    const reqQ = new URL(req.url, origin).searchParams;
+    const co = (reqQ.get("catalogonly") || reqQ.get("catalogsonly") || "").trim().toLowerCase();
+    if (co === "1" || co === "true") catalogOnly = true;
+  }
 
   if (routeUrl === "/manifest.json") {
+    if (!catalogOnly) {
       await ensureProviders({ needEn: langsNeedEnRepos(cfg.langs || ["en", "tr"]) });
-    if (!stremioMeta) { json(res, 503, { error:"Loading providers, retry in 30s" }); return; }
+      if (!stremioMeta) { json(res, 503, { error:"Loading providers, retry in 30s" }); return; }
+    }
     const effManifestCfg = cfgRaw ? cfg : parseConfig(loadSavedConfigStr());
-    json(res, 200, manifestForConfig(effManifestCfg));
+    json(res, 200, manifestForConfig(effManifestCfg, { catalogOnly }));
     return;
   }
 
@@ -9660,6 +9688,7 @@ async function handleHttpRequest(req, res) {
 
   const m = routeUrl.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
   if (m) {
+      if (catalogOnly) { json(res, 200, { streams: [] }); return; }
       const stremioStartMs = Date.now();
       telemetry.recordClientRequest('stremio', m[1]);
       await ensureProviders({ needEn: langsNeedEnRepos(cfg.langs || ["en", "tr"]) });
@@ -9912,5 +9941,6 @@ module.exports = {
   evaluateDurationAnomaly,
   annotateDurationMismatches,
   pickAudioDonorsForLang,
+  manifestForConfig,
   CRYPTOJS_SHIM,
 };
