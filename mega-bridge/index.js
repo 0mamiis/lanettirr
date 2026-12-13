@@ -6184,7 +6184,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     const uKey = canonicalizeStreamUrl(s.url);
     if (seenUrls.has(uKey)) continue;
     const res = detectResolution(s.name) || detectResolution(s.title);
-    if (!isQualAllowed(res, cfg)) continue;
+    if (res ? !isQualAllowed(res, cfg) : !s._fromTrHub) continue;
     seenUrls.add(uKey);
     filtered.push({ ...s });
   }
@@ -6753,6 +6753,20 @@ function detectResolution(text) {
   if (/\b360p\b|640[x\u00d7]360/i.test(t)) return '360p';
   if (/\b240p\b|426[x\u00d7]240/i.test(t)) return '240p';
   if (/\b144p\b/i.test(t)) return '144p';
+  const wh = /\b(\d{3,4})[x\u00d7](\d{3,4})\b/i.exec(t);
+  if (wh) {
+    const r = dimsToRes(parseInt(wh[1], 10), parseInt(wh[2], 10));
+    if (r) return r;
+  }
+  const nonStd = /\b(\d{3,4})p\b/i.exec(t);
+  if (nonStd) {
+    const h = parseInt(nonStd[1], 10);
+    if (h >= 1580 && h < 2160) return '2160p';
+    if (h >= 1200 && h < 1440) return '1440p';
+    if (h >= 790 && h < 1080) return '1080p';
+    if (h >= 520 && h < 720 && h !== 576) return '720p';
+    if (h >= 420 && h < 480) return '480p';
+  }
   if (/\b8k\b/i.test(t)) return '4320p';
   if (/\b(4k|uhd|ultra\s*hd)\b/i.test(t)) return '2160p';
   if (/\b(2k|qhd)\b/i.test(t)) return '1440p';

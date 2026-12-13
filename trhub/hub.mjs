@@ -166,7 +166,29 @@ export async function metaFor(type, imdb) {
 
 // ---------- provider helpers ----------
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ı/g, 'i').replace(/[^a-z0-9]+/g, ' ').trim();
-const resOf = (t) => { const m = String(t || '').match(/(\d{3,4})p|\b(4k|2160|1440|2k)\b/i); if (!m) return 0; if (m[1]) return +m[1]; const k = m[2].toLowerCase(); return k === '4k' || k === '2160' ? 2160 : 1440; };
+const resOf = (t) => {
+  const s = String(t || '');
+  const wh = s.match(/\b(\d{3,4})[x\u00d7](\d{3,4})\b/i);
+  if (wh) {
+    const W = +wh[1], H = +wh[2];
+    if (W >= 3200 || H >= 1800) return 2160;
+    if (W >= 2200 || H >= 1300) return 1440;
+    if (W >= 1700 || H >= 960) return 1080;
+    if (W >= 1150 || H >= 640) return 720;
+    if (W >= 700 || H >= 420) return 480;
+  }
+  const m = s.match(/(\d{3,4})p|\b(4k|2160|1440|2k)\b/i);
+  if (!m) return 0;
+  if (m[1]) {
+    const h = +m[1];
+    if (h >= 1580 && h < 2160) return 2160;
+    if (h >= 790 && h < 1080) return 1080;
+    if (h >= 520 && h < 720 && h !== 576) return 720;
+    return h;
+  }
+  const k = m[2].toLowerCase();
+  return k === '4k' || k === '2160' ? 2160 : 1440;
+};
 const resLabel = (r) => (r >= 2160 ? '4K' : r >= 1440 ? '2K' : r ? r + 'p' : '');
 const langOf = (t) => {
   const raw = String(t || '');
@@ -237,7 +259,7 @@ async function csStreams(type, m, season, episode, st, sink, runOpts = null) {
   await bb.get({
     type, titles: [...new Set([m.tr, m.name].filter(Boolean))], year: m.year, season, episode, out: tmp, pxUrl: pxExtra, log, only,
     deadlineAt: runOpts?.deadlineAt, signal: runOpts?.signal,
-    rank: (n) => provScore(csKey(n)),
+    rank: (n) => provScore(csKey(n), type),
     unproven: (n) => provUnproven(csKey(n)),
     onStat: (s) => { if (s && s.provider && !s.cut) provHit(csKey(s.provider), s.n || 0, s.ms || 0); },
   });
@@ -256,27 +278,39 @@ const provSave = () => {
   provSaveTimer.unref?.();
 };
 const provSkip = (n) => { const x = provStat.get(n); if (!x) return false; if (x.until > Date.now()) return true; return (x.runs || 0) >= 6 && !(x.hits) && Date.now() - (x.last0 || 0) < 24 * 3600e3; };   // 6 farkli bolumde hic kaynak getirmeyen: 1 gun atla
-// Bilinen yuksek verimli TR dublaj / cift-ses / 1080p saglayicilari: yeni kurulumda provstat bosken kuyrukta en one alinir.
-const PRIORITY_TR_PROVIDERS = new Map([
-  ['turkcedizi', 68], ['dizifilmizle', 67], ['noland', 66], ['imu', 65], ['dizilife', 64], ['saul', 63],
-  ['diziyou', 62], ['hdfilmcehennemi', 61], ['sinemacx', 60], ['bigbullapp premium', 58],
-  ['filmmodu', 55], ['fullhdfilmizlesene', 54], ['setfilmizle', 53], ['dizibox', 52],
-  ['ddizibox', 51], ['dizimom', 50], ['dizipal', 49], ['hdfilmdelisi', 48],
-  ['anthology+', 47], ['liderfilm', 46], ['dizibol', 45], ['dizibal', 44], ['rectv', 43],
+// Bilinen yuksek verimli TR dublaj / cift-ses / 4K-1080p saglayicilari: film ve dizi icin ayri oncelik.
+const PRIORITY_TR_MOVIE_PROVIDERS = new Map([
+  ['xebec', 72], ['hdfilmcehennemi', 71], ['fullhdfilmizlesene', 70], ['filmmodu', 69],
+  ['sinemacx', 68], ['selcukflix', 67], ['filmekseni', 66], ['corazon', 65], ['enel', 64],
+  ['shiki', 63], ['shanks', 62], ['imu', 61], ['anthology+', 60], ['dizifilmizle', 59],
+  ['noland', 58], ['bigbullapp premium', 57], ['setfilmizle', 56], ['hdfilmdelisi', 55],
+  ['safakstream cinema', 54], ['kultfilmler', 53], ['liderfilm', 52], ['rectv', 50],
 ]);
-const provScore = (n) => {
+const PRIORITY_TR_SERIES_PROVIDERS = new Map([
+  ['turkcedizi', 72], ['dizifilmizle', 71], ['dizilife', 70], ['diziyou', 69], ['noland', 68],
+  ['imu', 67], ['hdfilmcehennemi', 66], ['selcukflix', 65], ['dizibox', 64], ['ddizibox', 63],
+  ['dizimom', 62], ['dizipal', 61], ['xebec', 60], ['corazon', 59], ['enel', 58], ['shiki', 57],
+  ['shanks', 56], ['saul', 55], ['dizibol', 54], ['dizibal', 53], ['anthology+', 52],
+  ['bigbullapp premium', 51], ['setfilmizle', 50], ['rectv', 48],
+]);
+const isPriorityTrProvider = (n) => {
+  const key = String(n || '').replace(/^cs3:/i, '').trim().toLowerCase();
+  return PRIORITY_TR_MOVIE_PROVIDERS.has(key) || PRIORITY_TR_SERIES_PROVIDERS.has(key);
+};
+const provScore = (n, type = 'movie') => {
   const x = provStat.get(n);
+  const key = String(n || '').replace(/^cs3:/i, '').trim().toLowerCase();
+  const prioMap = type === 'series' ? PRIORITY_TR_SERIES_PROVIDERS : PRIORITY_TR_MOVIE_PROVIDERS;
   if (!x || !(x.runs > 0)) {
-    const key = String(n || '').replace(/^cs3:/i, '').trim().toLowerCase();
-    return PRIORITY_TR_PROVIDERS.get(key) || 0;
+    return prioMap.get(key) || 0;
   }
-  return (x.hits || 0) / Math.max(1, x.runs || 0) * 100 - Math.min(30, (x.ms || 0) / 1000);
+  const base = (x.hits || 0) / Math.max(1, x.runs || 0) * 100 - Math.min(30, (x.ms || 0) / 1000);
+  return base + ((prioMap.get(key) || 0) * 0.15);
 };
 const provHit = (n, cnt, ms) => { const x = provStat.get(n) || { fail: 0, until: 0 }; x.runs = Math.min(50, (x.runs || 0) + 1); if (cnt > 0) x.hits = Math.min(50, (x.hits || 0) + 1); else x.last0 = Date.now(); x.ms = Math.round(((x.ms || ms) * 3 + ms) / 4); provStat.set(n, x); capMap(provStat, 500); provSave(); };
 const provMark = (n, ok) => { const x = provStat.get(n) || { fail: 0, until: 0 }; if (ok) { x.fail = 0; x.until = 0; } else if (++x.fail >= 3 && !x.hits) { x.until = Date.now() + 2 * 3600e3; log('saglayici 2 saat atlaniyor', n); } provStat.set(n, x); capMap(provStat, 500); provSave(); };
-// Henuz hic kaynak getirmemis saglayici. Kuyruk doluyken bunlarin yanit vermeyen sitelerde 20 sn slot tutmasi
-// sirada bekleyen saglayicilarin hic baslamamasina yol aciyordu; kaynak getirenler (hits>0) sinirlanmaz.
-const provUnproven = (n) => { const x = provStat.get(n); return !(x && x.hits); };
+// Henuz hic kaynak getirmemis saglayici. Oncelikli bilinen TR dublaj saglayicilari yeni kurulumda 4.5 sn'de kesilmez.
+const provUnproven = (n) => { const x = provStat.get(n); if (x && x.hits) return false; if (isPriorityTrProvider(n) && !(x && x.runs >= 3)) return false; return true; };
 const UNPROVEN_CAP_MS = Math.max(2000, Number(process.env.UNPROVEN_CAP_MS || (IS_LOW_MEM ? 4500 : 8000)));
 async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, runOpts = null) {
   const signal = runOpts?.signal;
@@ -301,7 +335,7 @@ async function nuvioStreams(type, imdb, m, season, episode, st, sink, onDone, ru
       if (q.length > round) rrOrder.set(q[round], rrSeq++);
     }
   }
-  list.sort((a, b) => (provScore(b.name) - provScore(a.name)) || ((rrOrder.get(a) || 0) - (rrOrder.get(b) || 0)));   // kaynak getirenler + oncelikli TR dublajlar once calisir
+  list.sort((a, b) => (provScore(b.name, type) - provScore(a.name, type)) || ((rrOrder.get(a) || 0) - (rrOrder.get(b) || 0)));   // kaynak getirenler + oncelikli TR dublajlar once calisir
   const baseTo = Number(process.env.SCRAPER_TIMEOUT || 20000);
   let ranN = 0, skippedN = 0;
   await Promise.all(list.map(async (sc) => {

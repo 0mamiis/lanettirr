@@ -84,23 +84,55 @@ function languageMark(text) {
   return '';
 }
 
+function dimsToStdHeight(w, h) {
+  const W = Number(w) || 0, H = Number(h) || 0;
+  if (W >= 7000 || H >= 4000) return 4320;
+  if (W >= 3200 || H >= 1800) return 2160;
+  if (W >= 2200 || H >= 1300) return 1440;
+  if (W >= 1700 || H >= 960) return 1080;
+  if (W >= 1150 || H >= 640) return 720;
+  if (W >= 700 || H >= 420) return 480;
+  if (W >= 460 || H >= 300) return 360;
+  return H >= 240 ? 240 : 0;
+}
+function normalizeNonStdHeight(h) {
+  const H = Number(h) || 0;
+  if (H >= 4000) return 4320;
+  if (H >= 1580) return 2160; // incl. 2.39:1 cinemascope 4K (3840x1600)
+  if (H >= 1200) return 1440;
+  if (H >= 790) return 1080;  // incl. 2.39:1 cinemascope 1080p (1920x800)
+  if (H >= 520 && H !== 576) return 720; // incl. 2.39:1 cinemascope 720p (1280x532)
+  if (H >= 420) return 480;
+  if (H >= 300) return 360;
+  return H >= 240 ? 240 : 0;
+}
 function qualityOf(link) {
   const q = Number(link.quality);
   // CloudStream uses 400 for "quality unknown"; only real heights count
-  if (q !== 400 && q >= 240 && q <= 4320) return q;
-  const m = /(2160|1440|1080|720|480|360)p?/.exec(String(link.name || '') + ' ' + String(link.source || ''));
+  if (q !== 400 && q >= 240 && q <= 4320) return normalizeNonStdHeight(q) || q;
+  const txt = String(link.name || '') + ' ' + String(link.source || '');
+  const wh = /\b(\d{3,4})[x\u00d7](\d{3,4})\b/i.exec(txt);
+  if (wh) {
+    const std = dimsToStdHeight(Number(wh[1]), Number(wh[2]));
+    if (std) return std;
+  }
+  const m = /(2160|1440|1080|720|480|360)p?/.exec(txt);
   return m ? Number(m[1]) : 0;
 }
 
-// Reads an HLS master playlist (through the local proxy) and returns its highest RESOLUTION height, or 0.
+// Reads an HLS master playlist (through the local proxy) and returns its highest standard resolution height (aspect-ratio aware), or 0.
 async function hlsHeight(url, opts) {
   try {
     const r = await fetch(url, { signal: buildSignal(7000, opts) });
     if (!r.ok) return 0;
     const t = (await r.text()).slice(0, 200000);
     if (!t.startsWith('#EXTM3U')) return 0;
-    const hs = [...t.matchAll(/RESOLUTION=\d+x(\d+)/g)].map((m) => Number(m[1]));
-    return hs.length ? hs.reduce((m, v) => (v > m ? v : m), 0) : 0;
+    let bestW = 0, bestH = 0;
+    for (const m of t.matchAll(/RESOLUTION=(\d+)x(\d+)/gi)) {
+      const w = Number(m[1]), h = Number(m[2]);
+      if (w * h > bestW * bestH) { bestW = w; bestH = h; }
+    }
+    return bestW > 0 ? dimsToStdHeight(bestW, bestH) : 0;
   } catch { return 0; }
 }
 
