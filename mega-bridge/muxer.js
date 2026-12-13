@@ -531,7 +531,7 @@ function buildFfmpegInputArgs(url, rawHeaders, extraPre = []) {
       if (kl === 'host' || kl === 'content-length' || kl === 'connection' || kl === 'accept-encoding') continue;
       lines.push(k + ': ' + cleanVal);
     }
-    args.push('-protocol_whitelist', 'http,https,tcp,tls,crypto,data');
+    args.push('-protocol_whitelist', 'http,https,tcp,tls,crypto');
     args.push('-user_agent', ua);
     if (lines.length) args.push('-headers', lines.join('\r\n') + '\r\n');
     if (!isLocal) {
@@ -563,7 +563,7 @@ function buildFfprobeHeaderArgs(url, rawHeaders) {
     if (kl === 'host' || kl === 'content-length' || kl === 'connection' || kl === 'accept-encoding') continue;
     lines.push(k + ': ' + cleanVal);
   }
-  args.push('-protocol_whitelist', 'http,https,tcp,tls,crypto,data');
+  args.push('-protocol_whitelist', 'http,https,tcp,tls,crypto');
   args.push('-user_agent', ua);
   if (lines.length) args.push('-headers', lines.join('\r\n') + '\r\n');
   if (isLikelyHlsInput(u)) {
@@ -1935,6 +1935,20 @@ function segFile(session, name) {
   return path.join(d, name);
 }
 
+function stripCamouflagedTsHeader(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 188) return buf;
+  if (buf[0] === 0x47) return buf;
+  if (buf[0] === 0x89 && buf.subarray(1, 4).toString() === 'PNG') {
+    const limit = Math.min(1024, buf.length - 188 * 5);
+    for (let o = 0; o < limit; o++) {
+      let c = 0;
+      for (let k = 0; k < 6; k++) if (buf[o + k * 188] === 0x47) c++;
+      if (c === 6) return buf.subarray(o);
+    }
+  }
+  return buf;
+}
+
 function isMpegTsBuffer(buf) {
   return Buffer.isBuffer(buf) && buf.length >= 188 && buf[0] === 0x47;
 }
@@ -1967,7 +1981,7 @@ function makeSilenceSegment(tsOffsetSec, durSec, channels = 2) {
   p.catch(() => {
     if (silentCache.get(key) === p) silentCache.delete(key);
   });
-  if (silentCache.size > 120) {
+  if (silentCache.size > 20) {
     const first = silentCache.keys().next().value;
     silentCache.delete(first);
   }
@@ -2125,7 +2139,7 @@ function replaceWorkerWithRetry(session, worker, retrySpec = worker?.retrySpec) 
   killRollingWorker(worker);
   if (session.rolling === worker) session.rolling = null;
   if (!retrySpec || retrySpec.retryCount > 1 || session._disposed) return null;
-  return startRollingVideoCopy(session, worker.nextLogicalSeg, retrySpec);
+  return startRollingVideoCopy(session, worker.nextLogicalSeg, retrySpec).catch(() => null);
 }
 
 function invalidateDiscontinuousAhead(session, logicalIdx, meta, runId) {
@@ -2156,7 +2170,7 @@ function shouldStopRolling(session, worker) {
     || (Date.now() - session.lastAccess > ROLLING_IDLE_STOP_MS);
 }
 
-function startRollingVideoCopy(session, startSeg, opts = {}) {
+async function startRollingVideoCopy(session, startSeg, opts = {}) {
   const active = session.rolling;
   if (active && !active.done && !active.failed && !active.killed && startSeg >= active.startSeg && startSeg <= active.highestLogicalSeg + 8) return active;
   if (active && !active.done) stopRollingWorker(session);
@@ -2195,8 +2209,12 @@ function startRollingVideoCopy(session, startSeg, opts = {}) {
     '-segment_format', 'mpegts', '-segment_list', csvPath, '-segment_list_type', 'csv',
     '-muxdelay', '0', '-muxpreload', '0', pattern,
   ];
+  let safeArgs;
+  try { safeArgs = await rewriteProcMediaArgs(FFMPEG, args); }
+  catch (e) { return null; }
+  if (session._disposed) return null;
   let proc;
-  try { proc = spawn(FFMPEG, args, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] }); }
+  try { proc = spawn(FFMPEG, safeArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] }); }
   catch (e) { return null; }
   const worker = {
     runId, startSeg, endSeg: total, proc, done: false, failed: false, killed: false,
@@ -2403,7 +2421,7 @@ async function waitForRollingSegment(session, n, timeoutMs = 45000) {
   const frontier = getWorkerFrontier(worker);
   const covered = worker && !worker.killed && n >= worker.startSeg;
   const tooFarAhead = worker && n > Math.max(worker.startSeg + 8, frontier + 8);
-  if (!covered || tooFarAhead || worker.done || worker.failed) worker = startRollingVideoCopy(session, n);
+  if (!covered || tooFarAhead || worker.done || worker.failed) worker = await startRollingVideoCopy(session, n);
   if (!worker) return { buf: null, preempted: false, stalled: false };
   const deadline = Date.now() + timeoutMs;
   let restartAttempted = false;
@@ -2437,7 +2455,7 @@ async function waitForRollingSegment(session, n, timeoutMs = 45000) {
       }
       if (!restartAttempted && !worker.stalled && !session._disposed) {
         restartAttempted = true;
-        const replacement = startRollingVideoCopy(session, n);
+        const replacement = await startRollingVideoCopy(session, n);
         if (replacement) { worker = replacement; lastBytes = -1; lastProgressAt = Date.now(); continue; }
       }
       break;
@@ -2650,7 +2668,7 @@ function fetchHlsVideoSegment(session, n) {
     ]);
     const r = segFetch.res;
     if (!r.ok) throw new Error('upstream hls seg HTTP ' + r.status);
-    const raw = Buffer.from(await r.arrayBuffer());
+    const raw = stripCamouflagedTsHeader(Buffer.from(await r.arrayBuffer()));
     if (initBuf && initBuf.length > 0) {
       const codec = normalizeCodec(session.info?.vcodec);
       const bsf = codec === 'hevc' ? ['-bsf:v', 'hevc_mp4toannexb'] : (codec === 'h264' ? ['-bsf:v', 'h264_mp4toannexb'] : []);
@@ -2727,7 +2745,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
       ]);
       const r = segFetch.res;
       if (!r.ok) throw new Error('upstream HLS audio segment HTTP ' + r.status);
-      const segRaw = Buffer.from(await r.arrayBuffer());
+      const segRaw = stripCamouflagedTsHeader(Buffer.from(await r.arrayBuffer()));
       const raw = (initBuf && initBuf.length > 0) ? Buffer.concat([initBuf, segRaw]) : segRaw;
       return runProc(FFMPEG, [
         '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
@@ -2786,10 +2804,29 @@ function buildOrigAudioSegment(session, trackIdx, n) {
     if (!buf || buf.length < (isLast ? 512 : 4096)) {
       throw new Error('orig audio truncated (' + (buf ? buf.length : 0) + 'B)');
     }
+    session._origAudioConsecFails = 0;
     return buf;
   }).catch(async (e) => {
+    session._origAudioConsecFails = (session._origAudioConsecFails || 0) + 1;
     console.log('[MUX-ORIG] seg error track=' + trackIdx, 'n=' + n, (e?.message || String(e)).slice(0, 120));
-      emitDiag({ kind: 'mux_orig_err', provider: session.video?.provider || '', media: session.id, msg: 'track=' + trackIdx + ' n=' + n + ' ' + (e?.message || String(e)) });
+    emitDiag({ kind: 'mux_orig_err', provider: session.video?.provider || '', media: session.id, msg: 'track=' + trackIdx + ' n=' + n + ' ' + (e?.message || String(e)) });
+    if (session._origAudioConsecFails >= 2 && Array.isArray(session.videoFallbacks) && session.videoFallbacks.length > 0) {
+      const isColdStart = session.lastServedVideoSeg === null;
+      const fbOpts = isColdStart ? {} : {
+        requireCodec: session.info?.vcodec || 'h264',
+        requireDuration: Number(session.info?.duration) || 0,
+        prevSegCount: segCount(session),
+        forceSegmentWindows: !session.hls,
+      };
+      const switched = await tryFailoverSessionVideo(session, 'orig audio failed: ' + (e?.message || 'error'), fbOpts).catch(() => false);
+      if (switched) {
+        session._origAudioConsecFails = 0;
+        try {
+          const retryBuf = await encode(audio._outChannels || 2);
+          if (retryBuf && retryBuf.length >= (isLast ? 512 : 4096)) return retryBuf;
+        } catch {}
+      }
+    }
     return { buf: await makeSilenceSegment(tsOff, win.dur, audio._outChannels || 2), noStore: true };
   });
 }

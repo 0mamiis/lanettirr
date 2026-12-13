@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
-const LIVE_DIR = process.env.LANETTIRR_LIVE_DIR || process.env.LANETTIRR_INSTALL_DIR || null;
+const DEFAULT_LIVE_DIR = path.join(os.homedir(), 'Lanettirr');
+const LIVE_DIR = process.env.LANETTIRR_LIVE_DIR || process.env.LANETTIRR_INSTALL_DIR || (fs.existsSync(path.join(DEFAULT_LIVE_DIR, 'mega-bridge', 'index.js')) ? DEFAULT_LIVE_DIR : null);
 const UA_BROWSER = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const STRICT = process.argv.includes('--strict');
 const JSON_OUT = process.argv.includes('--json');
@@ -143,7 +145,7 @@ function readDotEnvPort(names, fallback) {
     const v = Number(process.env[n]);
     if (Number.isInteger(v) && v >= 1 && v <= 65535) return v;
   }
-  const liveRoot = String(process.env.LANETTIRR_LIVE_DIR || '').trim();
+  const liveRoot = String(LIVE_DIR || '').trim();
   const envPath = (liveRoot && fs.existsSync(path.join(liveRoot, '.env'))) ? path.join(liveRoot, '.env') : path.join(REPO_ROOT, '.env');
   if (fs.existsSync(envPath)) {
     try {
@@ -376,16 +378,41 @@ async function main() {
   const streams = [];
   const seenChId = new Set();
   const dupChannels = [];
+  let disabledCurated = 0;
   for (const ch of (ltv.curated || [])) {
+    if (ch.disabled === true) { disabledCurated++; continue; }
     if (seenChId.has(ch.id)) dupChannels.push(ch.id);
     seenChId.add(ch.id);
     for (const s of (ch.streams || [])) {
+      if (s.disabled === true) continue;
       streams.push({ lang: ch.lang || '?', id: ch.id, name: ch.name, url: s.url, label: s.label || '' });
     }
   }
   if (dupChannels.length) issues.push(`LIVETV_DUPE_CHANNEL_ID: ${dupChannels.join(', ')}`);
 
   async function verifyHlsDeep(url, timeoutMs) {
+    if (/^yt:\/\/|^https?:\/\/(?:www\.|m\.)?youtube\.com\//i.test(String(url || '').trim())) {
+      const pageUrl = url.startsWith('yt://') ? 'https://www.youtube.com/' + url.slice(5).replace(/^\/+/, '') : url;
+      const pr = await fetchT(pageUrl, timeoutMs);
+      if (!pr.ok) return { ok: false, reason: 'YT_PAGE_' + String(pr.status || pr.err) };
+      const apiKey = (pr.text.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/) || [])[1];
+      const vid = (pr.text.match(/rel="canonical"\s+href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/) || [])[1]
+        || (pr.text.match(/"videoId":"([a-zA-Z0-9_-]{11})"/) || [])[1];
+      if (!apiKey || !vid) return { ok: false, reason: 'YT_NO_VID' };
+      try {
+        const ir = await fetch('https://www.youtube.com/youtubei/v1/player?key=' + encodeURIComponent(apiKey) + '&prettyPrint=false', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip', 'X-YouTube-Client-Name': '3', 'X-YouTube-Client-Version': '20.10.38' },
+          body: JSON.stringify({ videoId: vid, context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'tr', gl: 'TR' } } })
+        });
+        const ij = await ir.json();
+        const hls = ij && ij.streamingData && ij.streamingData.hlsManifestUrl;
+        if (!hls) return { ok: false, reason: 'YT_NO_HLS' };
+        url = hls;
+      } catch (e) {
+        return { ok: false, reason: 'YT_ERR_' + (e && e.message || 'fail') };
+      }
+    }
     const r = await fetchT(url, timeoutMs);
     if (!r.ok || !r.text.includes('#EXTM3U')) return { ok: false, reason: r.ok ? 'NOT_M3U' : String(r.status || r.err) };
     if (r.text.includes('#EXTINF')) return { ok: true, ms: r.ms };

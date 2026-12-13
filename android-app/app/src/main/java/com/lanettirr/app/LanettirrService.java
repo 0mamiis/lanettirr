@@ -26,6 +26,8 @@ public final class LanettirrService extends Service {
     public static final String ACTION_START = "com.lanettirr.app.START";
     public static final String ACTION_STOP = "com.lanettirr.app.STOP";
     public static final String ACTION_RESTART = "com.lanettirr.app.RESTART";
+    public static final String ACTION_OTA_UPDATE = "com.lanettirr.app.OTA_UPDATE";
+    public static final String EXTRA_TARGET_VERSION = "target_version";
 
     private static final String CHANNEL_ID = "lanettirr_service";
     private static final int NOTIF_ID = 17410;
@@ -122,6 +124,16 @@ public final class LanettirrService extends Service {
         else ctx.startService(i);
     }
 
+    public static void requestOtaUpdate(Context ctx, String targetVersion) {
+        Intent i = new Intent(ctx, LanettirrService.class);
+        i.setAction(ACTION_OTA_UPDATE);
+        if (targetVersion != null && !targetVersion.trim().isEmpty()) {
+            i.putExtra(EXTRA_TARGET_VERSION, targetVersion.trim());
+        }
+        if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
+        else ctx.startService(i);
+    }
+
     private final ExecutorService lifecyclePool = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "lanettirr-lifecycle");
         t.setDaemon(true);
@@ -133,6 +145,7 @@ public final class LanettirrService extends Service {
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
     private volatile boolean started = false;
+    private volatile boolean otaInProgress = false;
 
     @Override
     public void onCreate() {
@@ -159,7 +172,10 @@ public final class LanettirrService extends Service {
 
         startForegroundCompat("Başlatılıyor...");
 
-        if (ACTION_RESTART.equals(action)) {
+        if (ACTION_OTA_UPDATE.equals(action)) {
+            final String reqVer = intent != null ? intent.getStringExtra(EXTRA_TARGET_VERSION) : null;
+            lifecyclePool.execute(() -> performOtaUpdateInternal(reqVer));
+        } else if (ACTION_RESTART.equals(action)) {
             lifecyclePool.execute(() -> {
                 stopAllInternal();
                 startAllInternal();
@@ -171,6 +187,54 @@ public final class LanettirrService extends Service {
             });
         }
         return START_STICKY;
+    }
+
+    private void performOtaUpdateInternal(String requestedVersion) {
+        if (otaInProgress) return;
+        otaInProgress = true;
+        java.io.File bundleFile = null;
+        try {
+            nodeManager.writeUpdateStatus(true, "check", 8, "Güncelleme kontrol ediliyor...", false, null, requestedVersion);
+            ApkUpdater.UpdateInfo info = ApkUpdater.checkForUpdateSync(this);
+            if (info.error != null) {
+                nodeManager.writeUpdateStatus(false, "error", 0, "", false, info.error, requestedVersion);
+                return;
+            }
+            if (!info.otaAvailable) {
+                String msg = info.updateAvailable ? "APK güncellemesi gerekiyor" : "Zaten güncel";
+                nodeManager.writeUpdateStatus(false, info.updateAvailable ? "error" : "idle", 0, msg, false, info.updateAvailable ? msg : null, info.latestVersion);
+                return;
+            }
+            final String targetVer = info.latestVersion;
+            bundleFile = ApkUpdater.downloadAndVerifyBundleSync(this, info, (pct, stg, txt) ->
+                nodeManager.writeUpdateStatus(true, stg, pct, txt, false, null, targetVer)
+            );
+            nodeManager.writeUpdateStatus(true, "extract", 78, "Dosyalar uygulanıyor...", false, null, targetVer);
+            stopAllInternal();
+            nodeManager.applyOtaBundle(bundleFile, targetVer);
+            nodeManager.writeUpdateStatus(true, "restart", 90, "Servisler yeniden başlatılıyor...", false, null, targetVer);
+            startAllInternal();
+            if (!nodeManager.isMegaReady()) {
+                LogBuffer.add("updater", "OTA restart failed; rolling back to built-in bundle!");
+                stopAllInternal();
+                nodeManager.rollbackToBuiltinBundle();
+                startAllInternal();
+                nodeManager.writeUpdateStatus(false, "error", 0, "", false, "OTA başlatılamadı, eski sürüme dönüldü", targetVer);
+                return;
+            }
+            nodeManager.writeUpdateStatus(false, "done", 100, "Güncellendi", true, null, targetVer);
+            LogBuffer.add("updater", "OTA update complete: v" + targetVer);
+        } catch (Throwable t) {
+            String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+            LogBuffer.add("updater", "OTA failed: " + err);
+            if (!started) {
+                try { nodeManager.rollbackToBuiltinBundle(); startAllInternal(); } catch (Throwable ignored) {}
+            }
+            nodeManager.writeUpdateStatus(false, "error", 0, "", false, err, requestedVersion);
+        } finally {
+            if (bundleFile != null && bundleFile.exists()) bundleFile.delete();
+            otaInProgress = false;
+        }
     }
 
     private void startAllInternal() {
@@ -192,8 +256,10 @@ public final class LanettirrService extends Service {
                 started = false;
                 releaseLocks();
                 publishState("ERROR", msg);
-                try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
-                stopSelf();
+                if (!otaInProgress) {
+                    try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                    stopSelf();
+                }
                 return;
             }
             // Ic portlardan biri baska bir uygulamada ise (or. Google TV'de AirPlay alicisi :7000) bos bir porta gec
@@ -220,15 +286,19 @@ public final class LanettirrService extends Service {
                 if (err == null) err = "Servisler başlatılamadı";
                 cleanupFailedStart();
                 publishState("ERROR", err);
-                try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
-                stopSelf();
+                if (!otaInProgress) {
+                    try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                    stopSelf();
+                }
             }
         } catch (Throwable e) {
             LogBuffer.add("service", "ERROR: " + e.getMessage());
             cleanupFailedStart();
             publishState("ERROR", e.getMessage());
-            try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
-            stopSelf();
+            if (!otaInProgress) {
+                try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                stopSelf();
+            }
         }
     }
 

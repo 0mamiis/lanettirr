@@ -74,7 +74,7 @@ function txSpawn(job) {
 	if (job.p) return;
 	job.exited = false;
 	job.code = null;
-	const args = ["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto,data", "-rw_timeout", "20000000", "-allowed_extensions", "ALL", "-extension_picky", "0", "-i", job.u, "-map", "0:v:0", "-map", "0:a:0?", ...(job.copy ? ["-c:v", "copy", "-c:a", "copy"] : ["-vf", "scale=-2:'min(1080,ih)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*" + SEG + ")", "-c:a", "aac", "-b:a", "160k"]), "-f", "hls", "-hls_time", String(SEG), "-hls_list_size", "0", "-start_number", "0", "-hls_flags", "independent_segments", "-hls_segment_filename", pathMod.join(job.dir, "s%05d.ts"), pathMod.join(job.dir, "idx_0.m3u8")];
+	const args = ["-hide_banner", "-loglevel", "error", "-protocol_whitelist", "http,https,tcp,tls,crypto", "-rw_timeout", "20000000", "-allowed_extensions", "ALL", "-extension_picky", "0", "-i", job.u, "-map", "0:v:0", "-map", "0:a:0?", ...(job.copy ? ["-c:v", "copy", "-c:a", "copy"] : ["-vf", "scale=-2:'min(1080,ih)'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*" + SEG + ")", "-c:a", "aac", "-b:a", "160k"]), "-f", "hls", "-hls_time", String(SEG), "-hls_list_size", "0", "-start_number", "0", "-hls_flags", "independent_segments", "-hls_segment_filename", pathMod.join(job.dir, "s%05d.ts"), pathMod.join(job.dir, "idx_0.m3u8")];
 	const p = spawn(FFMPEG, args, { windowsHide: true });
 	p.on("error", (e) => { log("ffmpeg spawn error", e.message); if (job.p === p) { job.exited = true; job.code = -1; job.error = e.message; job.finishedAt = Date.now(); } });
 	p.stderr.on("data", (x) => log("ffmpeg", String(x).slice(0, 160)));
@@ -533,7 +533,7 @@ async function streamsFor(type, id) {
 		const bbj = (async () => { const m = await metaPromise; const titles = [...new Set([m.tr, m.name].filter(Boolean))]; const [, se, ep] = id.split(":"); await bb.get({ type, titles, year: m.year, season: parseSeason(se), episode: +ep || 1, out: st.bsink, pxUrl, log }); })().catch((e) => log("bigbull error", e.message));
 		const bj = baseStreams(type, id, metaPromise).then((r) => { st.base = r; }).catch(() => {});
 		const pj = pluginStreams(type, id, st.psink, log).catch((e) => log("plugins", e.message));
-		const ej = (async () => { const m = await metaPromise; const titles = [...new Set([m.tr, m.name].filter(Boolean))]; if (type === "movie") { const rs = await withTimeout(jet.get({ type: "movie", titles, year: m.year, season: 0, episode: 0 }), 40000, "jet"); for (const x of rs) st.extra.push({ name: "Feroxx · JetFilmizle", title: m.name + "\n" + (x.label || "JetFilmizle"), url: (x.referer ? pxUrl(x.url, x.referer, x.origin) : x.url) + (/\.m3u8/i.test(x.url) ? "" : "#.m3u8"), subtitles: (x.subs || []).map((s, i) => ({ id: "jt" + i, url: s.url, lang: s.lang })) }); } else { const [, se, ep] = id.split(":"); const rs = await withTimeout(cm.get({ type: "series", titles, season: +se, episode: +ep, strict: true }), 40000, "cm"); for (const x of rs) st.extra.push({ name: "Feroxx · ÇizgiMax Dublaj", title: m.name + " S" + se + "E" + ep + "\nTürkçe dublaj (" + (x.label || "ÇizgiMax") + ")", url: pxUrl(x.url, x.referer, x.origin) + (/\.m3u8/i.test(x.url) ? "" : "#.m3u8") }); } })().catch((e) => log("jet/cm error", e.message));
+		const ej = (async () => { const m = await metaPromise; const titles = [...new Set([m.tr, m.name].filter(Boolean))]; if (type === "movie") { const rs = await withTimeout(jet.get({ type: "movie", titles, year: m.year, season: 0, episode: 0 }), 40000, "jet"); for (const x of rs) st.extra.push({ name: "Feroxx · JetFilmizle", title: m.name + "\n" + (x.label || "JetFilmizle"), url: (x.referer ? pxUrl(x.url, x.referer, x.origin) : x.url) + (/\.m3u8/i.test(x.url) ? "" : "#.m3u8"), subtitles: (x.subs || []).map((s, i) => ({ id: "jt" + i, url: s.url, lang: s.lang })) }); } else { const [, se, ep] = id.split(":"); const sNum = parseSeason(se), eNum = parseInt(ep, 10); if (!Number.isInteger(eNum) || eNum < 1) return; const rs = await withTimeout(cm.get({ type: "series", titles, season: sNum, episode: eNum, strict: true }), 40000, "cm"); for (const x of rs) st.extra.push({ name: "Feroxx · ÇizgiMax Dublaj", title: m.name + " S" + sNum + "E" + eNum + "\nTürkçe dublaj (" + (x.label || "ÇizgiMax") + ")", url: pxUrl(x.url, x.referer, x.origin) + (/\.m3u8/i.test(x.url) ? "" : "#.m3u8") }); } })().catch((e) => log("jet/cm error", e.message));
 		st.all = Promise.all([bj, pj, ej, bbj]).then(async () => { const v = await rankStreams(merge([...st.base, ...st.extra, ...st.bsink], st.psink)); if (v.length) { mcache.set(key, { t: Date.now(), v }); capMap(mcache, MCACHE_MAX); } log("merged final:", v.length); }).finally(() => inflight.delete(key));
 	}
 	const t0 = Date.now();
@@ -586,7 +586,7 @@ const server = http.createServer(async (req, res) => {
 				if (job.exited) { res.writeHead(502, h); return res.end(JSON.stringify({ error: "transmux failed", code: job.code })); }
 				await sleepMs(250);
 			}
-			if (!readTxPlaylist(job)?.includes("s00000.ts")) { res.writeHead(504, h); return res.end(JSON.stringify({ error: "transmux startup timeout" })); }
+			if (!readTxPlaylist(job)?.includes("s00000.ts")) { dropTxJob(job); res.writeHead(504, h); return res.end(JSON.stringify({ error: "transmux startup timeout" })); }
 			res.writeHead(302, { location: "/tx/" + job.id + "/index.m3u8", "access-control-allow-origin": "*" }); return res.end();
 		}
 		const txm = path.match(/^\/tx\/([0-9a-f]{12})\/([\w.]+)$/);
@@ -702,7 +702,7 @@ const server = http.createServer(async (req, res) => {
 				capMap(bbRaw, BB_RAW_MAX);
 				e.done = (async () => { const m = await meta(bt, bbImdb); const titles = [...new Set([m.tr, m.name].filter(Boolean))]; const [, se, ep] = bid.split(":"); await bb.get({ type: bt, titles, year: m.year, season: parseSeason(se), episode: +ep || 1, out: e.out, pxUrl, log }); })().catch((er) => log("bigbull raw error", er.message));
 			}
-			await Promise.race([e.done, new Promise((r) => setTimeout(r, 50000))]);
+			await withTimeout(e.done, 50000, "bigbull").catch(() => {});
 			const list = e.out.map((s) => ({ name: s.name, title: s.title, url: s.url, subtitles: s.subtitles })).sort((a, b) => a.name.localeCompare(b.name, "tr"));
 			if (!list.length) bbRaw.delete(bbKey);
 			res.writeHead(200, h); return res.end(JSON.stringify({ streams: list }));

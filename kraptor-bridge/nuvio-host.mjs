@@ -74,12 +74,15 @@ function privateIp(ip) {
 	if (g0 === 0x0064 && g1 === 0xff9b && ((g2 === 0 && g3 === 0 && g4 === 0 && g5 === 0) || g2 === 0x0001)) return true; // 64:ff9b::/96 & 64:ff9b:1::/48
 	if (g0 === 0x0100 && g1 === 0 && g2 === 0 && g3 === 0) return true; // 100::/64
 	if (g0 === 0x2002) return true; // 2002::/16 6to4
-	if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8)) return true; // 2001::/32 Teredo & 2001:db8::/32
+	if (g0 === 0x2001 && (g1 === 0x0000 || g1 === 0x0db8 || (g1 === 0x0002 && g2 === 0))) return true; // Teredo, doc, benchmarking
 	if ((g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0 || (g0 & 0xff00) === 0xff00) return true;
 	return false;
 }
 async function assertPublic(host) {
-	const clean = String(host || "").replace(/^\[|\]$/g, "");
+	const clean = String(host || "").replace(/^\[|\]$/g, "").toLowerCase().replace(/\.+$/, "");
+	if (!clean || clean === "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local") || clean.endsWith(".internal") || clean === "metadata" || clean === "metadata.google.internal") {
+		throw new Error("blocked private address");
+	}
 	if (net.isIP(clean)) { if (privateIp(clean)) throw new Error("blocked private address"); return clean; }
 	const answers = await dns.lookup(clean, { all: true });
 	if (!answers.length || answers.some((a) => privateIp(a.address))) throw new Error("blocked private address");
@@ -149,10 +152,16 @@ function readFileCapped(filePath, maxBytes) {
 async function nodeFetch(p, ua, ctx) {
 	let url = new URL(String(p.url));
 	if (!/^https?:$/.test(url.protocol)) throw new Error("unsupported scheme");
-	const method = (p.method || "GET").toUpperCase();
+	let method = String(p.method || "GET").toUpperCase();
+	if (!/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(method)) method = "GET";
 	const headers = {};
-	for (const [k, v] of Object.entries(p.headers || {})) { if (!/^(host|content-length|connection)$/i.test(k)) headers[k] = String(v); }
-	if (!Object.keys(headers).some((k) => /^user-agent$/i.test(k))) headers["User-Agent"] = ua;
+	for (const [k, v] of Object.entries(p.headers || {})) {
+		const ck = String(k || "").trim();
+		if (!/^[!#$%&'*+\-.^_`|~0-9a-z]+$/i.test(ck)) continue;
+		if (/^(host|content-length|connection|transfer-encoding)$/i.test(ck)) continue;
+		headers[ck] = String(v ?? "").replace(/[\r\n\0]+/g, " ").trim();
+	}
+	if (!Object.keys(headers).some((k) => /^user-agent$/i.test(k))) headers["User-Agent"] = String(ua || DEFAULT_UA).replace(/[\r\n\0]+/g, " ");
 	let body;
 	if (p.bodyKind === "text" && p.body) body = String(p.body);
 	else if (p.bodyKind === "base64" && p.bodyBase64) body = Buffer.from(String(p.bodyBase64), "base64");
@@ -245,7 +254,7 @@ async function curlFetch(p, ua, ctx) {
 				let settled = false;
 				let onSigAbort;
 				const cleanupSig = () => { if (onSigAbort && ctx?.signal) { try { ctx.signal.removeEventListener("abort", onSigAbort); } catch {} } };
-    const cp = execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (err, stdout) => {
+    const cp = execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 1024 * 1024, encoding: "utf8", timeout: 35000, killSignal: "SIGKILL", windowsHide: true }, (err, stdout) => {
 					ctx?.activeProcs?.delete(cp);
 					cleanupSig();
 					if (settled) return;
@@ -363,6 +372,11 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 		const activeFetches = new Set();
 		const activeProcs = new Set();
 		const requestControllers = new Map();
+		const MAX_CONCURRENT_FETCHES = 10;
+		const MAX_TOTAL_FETCHES = 60;
+		const MAX_LOGS = 200;
+		let inFlightFetches = 0;
+		let totalFetches = 0;
 		let done = false;
 		const fetchCtx = { signal, activeFetches, activeProcs, isDone: () => done };
 		let t = null;
@@ -381,6 +395,12 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 				sendExecute();
 			} else if (m.type === "fetch") {
 				const rid = m.requestId;
+				if (inFlightFetches >= MAX_CONCURRENT_FETCHES || totalFetches >= MAX_TOTAL_FETCHES) {
+					if (!done) w.postMessage({ type: "fetchResult", requestId: rid, error: "fetch quota exceeded" });
+					return;
+				}
+				inFlightFetches++;
+				totalFetches++;
 				const reqCtrl = new AbortController();
 				if (rid != null) requestControllers.set(rid, reqCtrl);
 				const reqSignal = signal ? AbortSignal.any([signal, reqCtrl.signal]) : reqCtrl.signal;
@@ -391,6 +411,7 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 				} catch (e) {
 					if (!done && !reqCtrl.signal.aborted) w.postMessage({ type: "fetchResult", requestId: rid, error: String(e.message || e) });
 				} finally {
+					inFlightFetches = Math.max(0, inFlightFetches - 1);
 					if (rid != null && requestControllers.get(rid) === reqCtrl) requestControllers.delete(rid);
 				}
 			} else if (m.type === "cancel") {
@@ -400,7 +421,7 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 					requestControllers.delete(rid);
 					try { reqCtrl.abort(); } catch {}
 				}
-			} else if (m.type === "pluginLog") { logs.push(String(m.message || "").slice(0, 1800)); }
+			} else if (m.type === "pluginLog") { if (logs.length < MAX_LOGS) logs.push(String(m.message || "").slice(0, 1800)); }
 			else if (m.type === "result") finish(null, Array.isArray(m.results) ? m.results : []);
 			else if (m.type === "error") finish(new Error(String(m.error || "plugin error")));
 		};

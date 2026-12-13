@@ -644,18 +644,23 @@ test('catalog-only Stremio endpoint serves catalogs + Live TV without tt/tmdb VO
       assert.equal(mRes.status, 200, p);
       const man = JSON.parse(mRes.body);
       assert.equal(man.id, 'community.lanettirr.en_tr.catalogs', p);
-      assert.deepEqual(man.idPrefixes, ['ltv:'], p);
-      assert.ok(man.catalogs.some(c => c.id === 'lanettirr_cat_en_movies'), p);
+      assert.deepEqual(man.idPrefixes, ['tt', 'tmdb:', 'ltv:'], p);
+      const streamResObj = man.resources.find(r => typeof r === 'object' && r.name === 'stream');
+      assert.deepEqual(streamResObj, { name: 'stream', types: ['tv'], idPrefixes: ['ltv:'] }, p);
+      const metaResObj = man.resources.find(r => typeof r === 'object' && r.name === 'meta');
+      assert.deepEqual(metaResObj.idPrefixes, ['tt', 'tmdb:', 'ltv:'], p);
+      assert.ok(man.catalogs.some(c => c.id === 'lanettirr_cat_en_trending_movie'), p);
       assert.ok(man.catalogs.some(c => c.id === 'lanettirr_tv_tr'), p);
     }
 
     const noLiveRes = await request('/c/langs=tr&trcat=1&ltv=0/catalogs/manifest.json');
     assert.equal(noLiveRes.status, 200);
     const noLiveMan = JSON.parse(noLiveRes.body);
-    assert.deepEqual(noLiveMan.resources, ['catalog']);
-    assert.deepEqual(noLiveMan.idPrefixes, []);
+    assert.deepEqual(noLiveMan.idPrefixes, ['tt', 'tmdb:']);
+    assert.ok(!noLiveMan.resources.some(r => (typeof r === 'object' ? r.name : r) === 'stream'));
+    assert.ok(noLiveMan.resources.some(r => typeof r === 'object' && r.name === 'meta' && r.idPrefixes.includes('tt')));
     assert.deepEqual(noLiveMan.types, ['movie', 'series']);
-    assert.ok(noLiveMan.catalogs.some(c => c.id === 'lanettirr_cat_tr_movies'));
+    assert.ok(noLiveMan.catalogs.some(c => c.id === 'lanettirr_cat_tr_trending_movie'));
 
     for (const sPath of ['/saved/catalogs/stream/movie/tt1877830.json', '/saved/catalogs/stream/series/tt0944947:1:1.json', '/saved/stream/movie/tt1877830.json?catalogonly=1']) {
       const sRes = await request(sPath);
@@ -683,7 +688,7 @@ test('catalog-only Stremio endpoint serves catalogs + Live TV without tt/tmdb VO
     assert.equal(encStreamRes.status, 200);
     const encStreamBody = JSON.parse(encStreamRes.body);
     assert.ok(Array.isArray(encStreamBody.streams) && encStreamBody.streams.length > 0);
-    assert.ok(String(encStreamBody.streams[0].url || '').includes('tv8'));
+    assert.match(String(encStreamBody.streams[0].url || ''), /\/p\/[^/]+\/s\.m3u8$/);
 
     const nuvioMan = JSON.parse((await request('/saved/nuvio-repo/manifest.json')).body);
     assert.ok(!nuvioMan.scrapers.some(s => s.id === 'hub_livetv' || s.id === 'hub_trcat'));
@@ -744,4 +749,36 @@ test('CS3 endpoints expose Live TV provider metadata, home, search, meta, stream
   } finally {
     await request('/api/save-config', 'POST', JSON.stringify({ cfg: prevSaved }));
   }
+});
+
+test('Live TV category filter (ltvcats), per-language/channel offLtv, and UI channel index work cleanly', async () => {
+  const { createLiveTvManager } = require('../mega-bridge/livetv');
+  const ltv = createLiveTvManager({ dataDir: path.join(process.cwd(), 'mega-bridge', 'data') });
+  const idx = ltv.getUiChannelIndex();
+  assert.ok(Object.keys(idx.byLang).length >= 10);
+  assert.ok(Object.keys(idx.playlistCounts).length >= 20);
+
+  const defs = ltv.getCatalogDefs(['tr', 'en'], { tr: { name: 'Turkish' }, en: { name: 'English' } }, { offLtv: ['en'], ltvCats: ['News'] });
+  assert.deepEqual(defs.map(d => d.id), ['lanettirr_tv_tr']);
+  assert.deepEqual(defs[0].extra[0].options, ['News']);
+
+  const blockedLang = await ltv.getCatalogMetas('lanettirr_tv_en', { offLtv: ['en'] });
+  assert.deepEqual(blockedLang.metas, []);
+
+  const filteredTr = await ltv.getCatalogMetas('lanettirr_tv_tr', { offLtv: ['tr:tv8'], ltvCats: ['National'] });
+  assert.ok(filteredTr.metas.length > 0);
+  assert.ok(!filteredTr.metas.some(m => m.id === 'ltv:tr:tv8'));
+
+  const cfgMan = await request('/c/langs=tr,en&ltvcats=News&offltv=en/catalogs/manifest.json');
+  assert.equal(cfgMan.status, 200);
+  const parsed = JSON.parse(cfgMan.body);
+  const ltvCats = (parsed.catalogs || []).filter(c => String(c.id).startsWith('lanettirr_tv_') && !String(c.id).startsWith('lanettirr_tv_m3u_'));
+  assert.deepEqual(ltvCats.map(c => c.id), ['lanettirr_tv_tr', 'lanettirr_tv_kt_tr', 'lanettirr_tv_kt_en']);
+  assert.deepEqual(ltvCats[0].extra[0].options, ['News']);
+  assert.deepEqual(ltvCats[1].extra[0].options, ['Kick', 'Twitch']);
+
+  const noKtMan = await request('/c/langs=tr&kt=0/catalogs/manifest.json');
+  assert.equal(noKtMan.status, 200);
+  const noKtParsed = JSON.parse(noKtMan.body);
+  assert.ok(!(noKtParsed.catalogs || []).some(c => String(c.id || '').startsWith('lanettirr_tv_kt')));
 });

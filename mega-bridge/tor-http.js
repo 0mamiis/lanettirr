@@ -1,0 +1,318 @@
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+const DEFAULT_TRACKERS = [
+  "udp://tracker.opentrackr.org:1337/announce",
+  "udp://open.stealth.si:80/announce",
+  "udp://tracker.torrent.eu.org:451/announce",
+  "udp://tracker.dler.org:6969/announce",
+  "udp://open.demonii.com:1337/announce",
+  "udp://exodus.desync.com:6969/announce",
+];
+
+const VIDEO_EXT_RE = /\.(mkv|mp4|m4v|mov|avi|webm|ts|m2ts)$/i;
+const MIME_BY_EXT = {
+  ".mkv": "video/x-matroska",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".avi": "video/x-msvideo",
+  ".webm": "video/webm",
+  ".ts": "video/mp2t",
+  ".m2ts": "video/mp2t",
+};
+
+let torrentStreamFn = null;
+let loadAttempted = false;
+function getTorrentStream() {
+  if (!loadAttempted) {
+    loadAttempted = true;
+    try {
+      torrentStreamFn = require("torrent-stream");
+    } catch {
+      torrentStreamFn = null;
+    }
+  }
+  return torrentStreamFn;
+}
+
+function createTorrentHttpBridge(opts = {}) {
+  const maxEngines = Math.max(1, Number(opts.maxEngines) || 2);
+  const idleTtlMs = Math.max(30000, Number(opts.idleTtlMs) || 4 * 60 * 1000);
+  const readyTimeoutMs = Math.max(5000, Number(opts.readyTimeoutMs) || 22000);
+  const cacheRoot = path.join(os.tmpdir(), "lanettirr-tor-http");
+
+  const registry = new Map(); // token -> { infoHash, fileIdx, fileName, trackers, sizeBytes, createdAt }
+  const engines = new Map();  // infoHash -> { engine, readyPromise, ready, files, lastAccess, tmpDir, activeStreams }
+
+  function isAvailable() {
+    return typeof getTorrentStream() === "function";
+  }
+
+  function normalizeTrackers(sources) {
+    const out = [];
+    const seen = new Set();
+    if (Array.isArray(sources)) {
+      for (const s of sources) {
+        if (typeof s !== "string") continue;
+        const tr = s.startsWith("tracker:") ? s.slice(8).trim() : s.trim();
+        if (/^(?:udp|https?):\/\//i.test(tr) && !seen.has(tr)) {
+          seen.add(tr);
+          out.push(tr);
+        }
+      }
+    }
+    for (const tr of DEFAULT_TRACKERS) {
+      if (!seen.has(tr)) { seen.add(tr); out.push(tr); }
+    }
+    return out.slice(0, 12);
+  }
+
+  function register({ infoHash, fileIdx, fileName, sources, sizeBytes }) {
+    const hash = String(infoHash || "").trim().toLowerCase();
+    if (!/^[a-f0-9]{40}$/i.test(hash)) return null;
+    const idxPart = Number.isInteger(fileIdx) && fileIdx >= 0 ? String(fileIdx) : "auto";
+    const token = hash.slice(0, 20) + "_" + idxPart;
+    if (registry.size > 240) {
+      const oldestKey = registry.keys().next().value;
+      if (oldestKey) registry.delete(oldestKey);
+    }
+    registry.set(token, {
+      infoHash: hash,
+      fileIdx: Number.isInteger(fileIdx) && fileIdx >= 0 ? fileIdx : null,
+      fileName: String(fileName || "").trim(),
+      trackers: normalizeTrackers(sources),
+      sizeBytes: Number(sizeBytes) || 0,
+      createdAt: Date.now(),
+    });
+    return token;
+  }
+
+  function destroyEngine(hash) {
+    const entry = engines.get(hash);
+    if (!entry) return;
+    engines.delete(hash);
+    try {
+      entry.engine.destroy(() => {
+        try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch {}
+      });
+    } catch {
+      try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch {}
+    }
+  }
+
+  function evictIfNeeded(keepHash) {
+    if (engines.size < maxEngines) return;
+    let victimHash = null;
+    let victimTime = Infinity;
+    for (const [h, ent] of engines.entries()) {
+      if (h === keepHash) continue;
+      if (ent.activeStreams > 0) continue;
+      if (ent.lastAccess < victimTime) {
+        victimTime = ent.lastAccess;
+        victimHash = h;
+      }
+    }
+    if (!victimHash) {
+      for (const [h, ent] of engines.entries()) {
+        if (h === keepHash) continue;
+        if (ent.lastAccess < victimTime) {
+          victimTime = ent.lastAccess;
+          victimHash = h;
+        }
+      }
+    }
+    if (victimHash) destroyEngine(victimHash);
+  }
+
+  function getOrCreateEngine(meta) {
+    const existing = engines.get(meta.infoHash);
+    if (existing) {
+      existing.lastAccess = Date.now();
+      return existing;
+    }
+    const tsFn = getTorrentStream();
+    if (!tsFn) throw new Error("torrent-stream unavailable");
+    evictIfNeeded(meta.infoHash);
+    const tmpDir = path.join(cacheRoot, meta.infoHash.slice(0, 16) + "-" + Date.now().toString(36));
+    try { fs.mkdirSync(tmpDir, { recursive: true }); } catch {}
+    let magnet = "magnet:?xt=urn:btih:" + meta.infoHash;
+    if (meta.fileName) magnet += "&dn=" + encodeURIComponent(meta.fileName.slice(0, 100));
+    for (const tr of meta.trackers) magnet += "&tr=" + encodeURIComponent(tr);
+    const engine = tsFn(magnet, {
+      connections: 60,
+      uploads: 4,
+      tmp: tmpDir,
+      verify: true,
+      dht: true,
+      tracker: true,
+      trackers: meta.trackers,
+    });
+    const entry = {
+      engine,
+      tmpDir,
+      ready: false,
+      files: [],
+      lastAccess: Date.now(),
+      activeStreams: 0,
+      readyPromise: null,
+    };
+    entry.readyPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!entry.ready) reject(new Error("torrent metadata timeout"));
+      }, readyTimeoutMs);
+      engine.once("ready", () => {
+        clearTimeout(timer);
+        entry.ready = true;
+        entry.files = Array.isArray(engine.files) ? engine.files : [];
+        entry.lastAccess = Date.now();
+        resolve(entry);
+      });
+      engine.on("error", (err) => {
+        if (!entry.ready) {
+          clearTimeout(timer);
+          reject(err || new Error("torrent engine error"));
+        }
+      });
+    });
+    engines.set(meta.infoHash, entry);
+    return entry;
+  }
+
+  function pickTargetFile(files, fileIdx) {
+    if (!Array.isArray(files) || !files.length) return null;
+    if (Number.isInteger(fileIdx) && fileIdx >= 0 && fileIdx < files.length) {
+      return files[fileIdx];
+    }
+    const videoFiles = files.filter(f => VIDEO_EXT_RE.test(f.name || ""));
+    const pool = videoFiles.length ? videoFiles : files;
+    return pool.slice().sort((a, b) => (b.length || 0) - (a.length || 0))[0] || null;
+  }
+
+  async function handleRequest(req, res, token) {
+    const meta = registry.get(String(token || "").trim());
+    if (!meta) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("Torrent token not found");
+      return;
+    }
+    if (!isAvailable()) {
+      res.writeHead(503, { "Content-Type": "text/plain" });
+      res.end("Local torrent bridge unavailable");
+      return;
+    }
+    let entry;
+    try {
+      entry = getOrCreateEngine(meta);
+      await entry.readyPromise;
+    } catch (err) {
+      if (entry && !entry.ready) destroyEngine(meta.infoHash);
+      if (!res.headersSent) {
+        res.writeHead(504, { "Content-Type": "text/plain" });
+        res.end(String(err && err.message || "Torrent ready failed"));
+      }
+      return;
+    }
+    entry.lastAccess = Date.now();
+    const file = pickTargetFile(entry.files, meta.fileIdx);
+    if (!file || !file.length) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.end("No playable file in torrent");
+      return;
+    }
+    try { file.select(); } catch {}
+    const total = file.length;
+    const ext = path.extname(file.name || "").toLowerCase();
+    const mime = MIME_BY_EXT[ext] || "application/octet-stream";
+
+    let start = 0;
+    let end = total - 1;
+    let status = 200;
+    const rangeHdr = req.headers && req.headers.range;
+    if (rangeHdr) {
+      const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHdr).trim());
+      if (m) {
+        if (m[1] === "" && m[2] !== "") {
+          const suffix = parseInt(m[2], 10);
+          if (Number.isFinite(suffix) && suffix > 0) {
+            start = Math.max(0, total - suffix);
+            end = total - 1;
+          }
+        } else {
+          if (m[1] !== "") start = parseInt(m[1], 10);
+          if (m[2] !== "") end = parseInt(m[2], 10);
+        }
+        if (!Number.isFinite(start) || start < 0) start = 0;
+        if (!Number.isFinite(end) || end >= total) end = total - 1;
+        if (start > end || start >= total) {
+          res.writeHead(416, { "Content-Range": "bytes */" + total });
+          res.end();
+          return;
+        }
+        status = 206;
+      }
+    }
+
+    const headers = {
+      "Content-Type": mime,
+      "Accept-Ranges": "bytes",
+      "Content-Length": String(end - start + 1),
+      "Cache-Control": "no-store",
+    };
+    if (status === 206) {
+      headers["Content-Range"] = "bytes " + start + "-" + end + "/" + total;
+    }
+    res.writeHead(status, headers);
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
+
+    entry.activeStreams++;
+    let closed = false;
+    const rs = file.createReadStream({ start, end });
+    const done = () => {
+      if (closed) return;
+      closed = true;
+      entry.activeStreams = Math.max(0, entry.activeStreams - 1);
+      entry.lastAccess = Date.now();
+      try { rs.destroy(); } catch {}
+    };
+    rs.on("data", () => { entry.lastAccess = Date.now(); });
+    rs.on("end", done);
+    rs.on("close", done);
+    rs.on("error", () => {
+      done();
+      try { if (!res.writableEnded) res.end(); } catch {}
+    });
+    req.on("close", done);
+    res.on("close", done);
+    rs.pipe(res);
+  }
+
+  const gcTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [h, ent] of engines.entries()) {
+      if (ent.activeStreams <= 0 && now - ent.lastAccess > idleTtlMs) {
+        destroyEngine(h);
+      }
+    }
+  }, 60 * 1000);
+  if (gcTimer.unref) gcTimer.unref();
+
+  function cleanupAll() {
+    for (const h of [...engines.keys()]) destroyEngine(h);
+  }
+
+  return {
+    isAvailable,
+    register,
+    handleRequest,
+    cleanupAll,
+  };
+}
+
+module.exports = { createTorrentHttpBridge };

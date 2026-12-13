@@ -19,10 +19,10 @@ function isAllowedLocalMxUrl(u) {
 function isSafeMxSource(raw) {
   let u; try { u = new URL(String(raw || '').trim()); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (!host) return false;
   if (isAllowedLocalMxUrl(u)) return true;
-  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata.google.internal' || host === 'metadata') return false;
   if (net.isIP(host)) return !isPrivMxIp(host);
   return true;
 }
@@ -44,7 +44,7 @@ async function resolveSafeMxSourceUrl(raw, maxRedirects = 5) {
   if (!(await isSafeMxSourceAsync(cur))) return null;
   let u;
   try { u = new URL(cur); } catch { return null; }
-  if (isAllowedLocalMxUrl(u)) return cur;
+  if (isAllowedLocalMxUrl(u)) return { canonicalUrl: cur, pinnedUrl: cur };
   for (let hop = 0; hop < maxRedirects; hop++) {
     let r;
     try {
@@ -59,14 +59,18 @@ async function resolveSafeMxSourceUrl(raw, maxRedirects = 5) {
     try { await r.cancel(); } catch {}
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
-      if (!loc) return await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
+      if (!loc) {
+        const pinnedUrl = await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
+        return pinnedUrl ? { canonicalUrl: cur, pinnedUrl } : null;
+      }
       let next;
       try { next = new URL(loc, cur).href; } catch { return null; }
       if (!(await isSafeMxSourceAsync(next))) return null;
       cur = next;
       continue;
     }
-    return await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
+    const pinnedUrl = await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
+    return pinnedUrl ? { canonicalUrl: cur, pinnedUrl } : null;
   }
   return null;
 }
@@ -81,8 +85,13 @@ export function makeServeTl(getAgg, log) {
     try {
       let id;
       try { id = decodeURIComponent(encId); } catch { return fail(400, 'invalid id encoding'); }
+      if (!/^(?:tt\d+)(?::\d+:\d+)?$/.test(id)) return fail(400, 'invalid id');
       const idx = idxS === 'a' ? null : Number(idxS);
-      const extra = (url.searchParams.get('tr') || '').split(',').filter(Boolean);
+      const extra = (url.searchParams.get('tr') || '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter((x) => x.length > 0 && x.length <= 512 && /^(?:udp|https?|wss?):\/\//i.test(x))
+        .slice(0, 16);
       const dubsProvider = async () => {
         const a = await getAgg();
         const d = await a.dubsFor(type, id).catch(() => []);
@@ -99,7 +108,7 @@ export function makeServeTl(getAgg, log) {
         if (!safeSrc) return fail(403, 'forbidden source');
         const prov = url.searchParams.get('p') || '';
         const own = async () => (await dubsProvider()).filter((d) => String(d.title).split(' · ')[0] !== prov);
-        s = await TL.sessionUrl({ key: 'mx-' + crypto.createHash('sha1').update(safeSrc).digest('hex'), url: safeSrc, maxDubs: st.torrentlio.maxDubs ?? 8, dubsProvider: own });
+        s = await TL.sessionUrl({ key: 'mx-' + crypto.createHash('sha1').update(safeSrc.canonicalUrl).digest('hex'), url: safeSrc.pinnedUrl, maxDubs: st.torrentlio.maxDubs ?? 8, dubsProvider: own });
       } else s = await TL.session({ hash, idx, extraTrackers: extra, maxDubs: st.torrentlio.maxDubs ?? 8, dubsProvider });
       const sendR = (buf, ct, extra = {}) => {
         if (res.headersSent || res.writableEnded) return;

@@ -200,11 +200,17 @@ public final class NodeProcessManager {
 
         String expectedStamp = computeExpectedStamp();
         File stampFile = new File(appRootDir, ".bundle_stamp");
+        File otaVerFile = new File(appRootDir, ".ota_version");
         File megaEntry = new File(appRootDir, "mega-bridge/index.js");
         File certFile = new File(appRootDir, "cacert.pem");
 
         if (stampFile.isFile() && megaEntry.isFile() && certFile.isFile()) {
             String cur = readSmallText(stampFile).trim();
+            String otaVer = otaVerFile.isFile() ? readSmallText(otaVerFile).trim() : "";
+            if (!otaVer.isEmpty() && ApkUpdater.compareSemver(otaVer, ApkUpdater.getInstalledVersion(appContext)) >= 0) {
+                LogBuffer.add("bundle", "OTA bundle active (v" + otaVer + ")");
+                return;
+            }
             if (expectedStamp.equals(cur)) {
                 LogBuffer.add("bundle", "Bundle up-to-date (" + expectedStamp + ")");
                 return;
@@ -215,13 +221,26 @@ public final class NodeProcessManager {
         notifyState();
         long t0 = System.currentTimeMillis();
         LogBuffer.add("bundle", "Extracting " + BUNDLE_ASSET + "...");
+        int[] counts;
+        try (InputStream raw = appContext.getAssets().open(BUNDLE_ASSET)) {
+            counts = extractZipStream(raw);
+        } finally {
+            extracting = false;
+            notifyState();
+        }
+
+        if (otaVerFile.exists()) otaVerFile.delete();
+        writeSmallText(stampFile, expectedStamp);
+        long dt = System.currentTimeMillis() - t0;
+        LogBuffer.add("bundle", "Extracted " + counts[0] + " files (preserved " + counts[1] + ") in " + dt + "ms");
+    }
+
+    private int[] extractZipStream(InputStream raw) throws IOException {
         int filesCount = 0;
         int preservedCount = 0;
         String canonicalRoot = appRootDir.getCanonicalPath();
         byte[] buf = new byte[32768];
-
-        try (InputStream raw = appContext.getAssets().open(BUNDLE_ASSET);
-             ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, 65536))) {
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, 65536))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
                 String name = entry.getName().replace('\\', '/');
@@ -255,14 +274,56 @@ public final class NodeProcessManager {
                 }
                 zis.closeEntry();
             }
+        }
+        return new int[]{filesCount, preservedCount};
+    }
+
+    public synchronized void applyOtaBundle(File zipFile, String targetVersion) throws IOException {
+        extracting = true;
+        notifyState();
+        long t0 = System.currentTimeMillis();
+        int[] counts;
+        try (InputStream raw = new FileInputStream(zipFile)) {
+            counts = extractZipStream(raw);
         } finally {
             extracting = false;
             notifyState();
         }
-
-        writeSmallText(stampFile, expectedStamp);
+        writeSmallText(new File(appRootDir, ".ota_version"), targetVersion != null ? targetVersion.trim() : "");
+        writeSmallText(new File(appRootDir, ".bundle_stamp"), computeExpectedStamp());
         long dt = System.currentTimeMillis() - t0;
-        LogBuffer.add("bundle", "Extracted " + filesCount + " files (preserved " + preservedCount + ") in " + dt + "ms");
+        LogBuffer.add("bundle", "Applied OTA v" + targetVersion + " (" + counts[0] + " files, preserved " + counts[1] + ") in " + dt + "ms");
+    }
+
+    public synchronized void rollbackToBuiltinBundle() throws IOException {
+        File otaVerFile = new File(appRootDir, ".ota_version");
+        File stampFile = new File(appRootDir, ".bundle_stamp");
+        if (otaVerFile.exists()) otaVerFile.delete();
+        if (stampFile.exists()) stampFile.delete();
+        ensureExtracted(this.stateCallback);
+    }
+
+    public void writeUpdateStatus(boolean running, String stage, int percent, String message, boolean done, String error, String targetVersion) {
+        try {
+            File statusFile = new File(new File(appRootDir, "mega-bridge"), "update-status.json");
+            File parent = statusFile.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            org.json.JSONObject obj = new org.json.JSONObject();
+            obj.put("running", running);
+            obj.put("stage", stage != null ? stage : "idle");
+            obj.put("percent", Math.max(0, Math.min(100, percent)));
+            obj.put("message", message != null ? message : "");
+            obj.put("done", done);
+            if (error != null && !error.isEmpty()) obj.put("error", error); else obj.put("error", org.json.JSONObject.NULL);
+            obj.put("currentVersion", ApkUpdater.getRunningVersion(appContext));
+            if (targetVersion != null && !targetVersion.isEmpty()) obj.put("targetVersion", targetVersion); else obj.put("targetVersion", org.json.JSONObject.NULL);
+            java.text.SimpleDateFormat iso = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US);
+            iso.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            obj.put("updatedAt", iso.format(new java.util.Date()));
+            File tmp = new File(parent, "update-status.json.tmp");
+            writeSmallText(tmp, obj.toString(2));
+            if (!tmp.renameTo(statusFile)) writeSmallText(statusFile, obj.toString(2));
+        } catch (Throwable ignored) {}
     }
 
     public void startAll(Runnable onStateChange) throws IOException {

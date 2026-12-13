@@ -181,8 +181,8 @@ function isPrivIp(ip) {
   return true;
 }
 function isSafeHost(rawHost) {
-  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata.google.internal' || host === 'metadata') return false;
   const ver = net.isIP(host);
   if (ver === 4) return !isPriv4(host);
   if (ver === 6) return !isPriv6(host);
@@ -334,12 +334,22 @@ const server = http.createServer(async (req, res) => {
   delete headers['proxy-connection'];
   delete headers['proxy-authorization'];
   delete headers['x-egress-token'];
+  delete headers['connection'];
+  delete headers['keep-alive'];
+  delete headers['upgrade'];
+  delete headers['proxy-authenticate'];
+  delete headers['te'];
   const isHttpsDirect = !up && target.protocol === 'https:';
   const cleanTargetHost = target.hostname.replace(/^\[|\]$/g, '');
+  if (!up) headers.host = target.host;
   const opts = up
     ? { host: up.host, port: up.port, method: req.method, path: req.url, headers }
     : { host: cleanTargetHost, port: target.port || (isHttpsDirect ? 443 : 80), method: req.method, path: target.pathname + target.search, headers, lookup: makePinnedLookup(pinned), ...(isHttpsDirect && !net.isIP(cleanTargetHost) ? { servername: cleanTargetHost } : {}) };
-  const out = (isHttpsDirect ? https : http).request(opts, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+  const out = (isHttpsDirect ? https : http).request(opts, (r) => {
+    r.on('error', () => { try { res.destroy(); } catch {} });
+    res.writeHead(r.statusCode, r.headers);
+    r.pipe(res);
+  });
   out.setTimeout(30000, () => out.destroy(new Error('timeout')));
   out.on('error', (e) => {
     bad(up);

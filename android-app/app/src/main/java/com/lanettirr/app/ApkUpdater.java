@@ -72,9 +72,13 @@ public final class ApkUpdater {
     private static final int CONNECT_TIMEOUT_MS = 12000;
     private static final int READ_TIMEOUT_MS = 25000;
     private static final int MAX_REDIRECTS = 6;
+    public static final String BUNDLE_ASSET_NAME = "lanettirr-bundle.zip";
+    public static final String BUNDLE_SHA_NAME = "lanettirr-bundle.zip.sha256";
     private static final long MAX_APK_BYTES = 150L * 1024L * 1024L;
+    private static final long MAX_BUNDLE_BYTES = 40L * 1024L * 1024L;
     private static final int MAX_META_BYTES = 512 * 1024;
     private static final Pattern HEX64 = Pattern.compile("\\b([a-fA-F0-9]{64})\\b");
+    private static final Pattern MIN_APK_RE = Pattern.compile("min-apk\\s*:\\s*v?([0-9]+\\.[0-9]+(?:\\.[0-9]+)?)", Pattern.CASE_INSENSITIVE);
 
     private static final Set<String> ALLOWED_HOSTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
         "api.github.com",
@@ -99,9 +103,14 @@ public final class ApkUpdater {
         public final long apkSize;
         public final String releaseUrl;
         public final String error;
+        public final String bundleUrl;
+        public final String bundleShaUrl;
+        public final long bundleSize;
+        public final boolean otaAvailable;
 
         public UpdateInfo(String currentVersion, String latestVersion, boolean updateAvailable,
-                          String apkUrl, String shaUrl, long apkSize, String releaseUrl, String error) {
+                          String apkUrl, String shaUrl, long apkSize, String releaseUrl, String error,
+                          String bundleUrl, String bundleShaUrl, long bundleSize, boolean otaAvailable) {
             this.currentVersion = currentVersion;
             this.latestVersion = latestVersion;
             this.updateAvailable = updateAvailable;
@@ -110,7 +119,15 @@ public final class ApkUpdater {
             this.apkSize = apkSize;
             this.releaseUrl = releaseUrl;
             this.error = error;
+            this.bundleUrl = bundleUrl;
+            this.bundleShaUrl = bundleShaUrl;
+            this.bundleSize = bundleSize;
+            this.otaAvailable = otaAvailable;
         }
+    }
+
+    public interface OtaProgressCallback {
+        void onProgress(int percent, String stage, String statusText);
     }
 
     public interface CheckCallback {
@@ -132,6 +149,32 @@ public final class ApkUpdater {
         } catch (Throwable t) {
             return "0.0.0";
         }
+    }
+
+    public static String getRunningVersion(Context ctx) {
+        String installed = getInstalledVersion(ctx);
+        try {
+            File appDir = new File(ctx.getApplicationContext().getFilesDir(), "app");
+            File[] candidates = new File[]{
+                new File(appDir, ".ota_version"),
+                new File(appDir, "VERSION")
+            };
+            for (File vf : candidates) {
+                if (vf.isFile() && vf.length() > 0 && vf.length() < 64) {
+                    byte[] b = new byte[(int) vf.length()];
+                    try (java.io.FileInputStream fis = new java.io.FileInputStream(vf)) {
+                        int r = fis.read(b);
+                        if (r > 0) {
+                            String v = new String(b, 0, r, StandardCharsets.UTF_8).trim().replaceFirst("^[vV]", "");
+                            if (v.matches("[0-9]+\\.[0-9]+.*") && compareSemver(v, installed) >= 0) {
+                                return v;
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return installed;
     }
 
     public static void cleanupStaleCachedApk(Context ctx) {
@@ -193,17 +236,25 @@ public final class ApkUpdater {
     }
 
     public static UpdateInfo checkForUpdateSync(Context ctx) {
-        String current = getInstalledVersion(ctx);
+        String installedApk = getInstalledVersion(ctx);
+        String runningVer = getRunningVersion(ctx);
         try {
             String body = fetchSmallText(RELEASES_API, "application/vnd.github+json");
             JSONObject obj = new JSONObject(body);
             String tag = obj.optString("tag_name", "").trim();
             String latest = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
             String htmlUrl = obj.optString("html_url", "https://github.com/" + REPO + "/releases/latest");
+            String releaseBody = obj.optString("body", "");
+            String minApkVer = "0.0.0";
+            Matcher minM = MIN_APK_RE.matcher(releaseBody);
+            if (minM.find()) minApkVer = minM.group(1);
 
             String apkUrl = null;
             String shaUrl = null;
             long apkSize = 0L;
+            String bundleUrl = null;
+            String bundleShaUrl = null;
+            long bundleSize = 0L;
             String wantApk = getAssetApkName();
             String wantSha = getAssetShaName();
             JSONArray assets = obj.optJSONArray("assets");
@@ -218,18 +269,96 @@ public final class ApkUpdater {
                         apkSize = a.optLong("size", 0L);
                     } else if (wantSha.equals(name) && isAllowedUrl(dl)) {
                         shaUrl = dl;
+                    } else if (BUNDLE_ASSET_NAME.equals(name) && isAllowedUrl(dl)) {
+                        bundleUrl = dl;
+                        bundleSize = a.optLong("size", 0L);
+                    } else if (BUNDLE_SHA_NAME.equals(name) && isAllowedUrl(dl)) {
+                        bundleShaUrl = dl;
                     }
                 }
             }
 
-            boolean hasNewerApk = apkUrl != null && !latest.isEmpty() && compareSemver(latest, current) > 0;
-            LogBuffer.add("updater", "Check: installed=v" + current + " latest=v" + latest
-                + " hasApk=" + (apkUrl != null) + " update=" + hasNewerApk);
-            return new UpdateInfo(current, latest, hasNewerApk, apkUrl, shaUrl, apkSize, htmlUrl, null);
+            boolean apkMeetsMin = compareSemver(installedApk, minApkVer) >= 0;
+            boolean otaAvailable = bundleUrl != null && bundleShaUrl != null && !latest.isEmpty()
+                && compareSemver(latest, runningVer) > 0 && apkMeetsMin;
+            boolean apkRequired = apkUrl != null && !latest.isEmpty()
+                && compareSemver(latest, installedApk) > 0 && (!apkMeetsMin || bundleUrl == null);
+            LogBuffer.add("updater", "Check: apk=v" + installedApk + " running=v" + runningVer + " latest=v" + latest
+                + " ota=" + otaAvailable + " apkReq=" + apkRequired);
+            return new UpdateInfo(runningVer, latest, apkRequired, apkUrl, shaUrl, apkSize, htmlUrl, null,
+                bundleUrl, bundleShaUrl, bundleSize, otaAvailable);
         } catch (Throwable t) {
             String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
             LogBuffer.add("updater", "Check failed: " + err);
-            return new UpdateInfo(current, "", false, null, null, 0L, null, err);
+            return new UpdateInfo(runningVer, "", false, null, null, 0L, null, err, null, null, 0L, false);
+        }
+    }
+
+    public static File downloadAndVerifyBundleSync(Context ctx, UpdateInfo info, OtaProgressCallback cb) throws IOException {
+        if (info == null || !info.otaAvailable || !isAllowedUrl(info.bundleUrl) || !isAllowedUrl(info.bundleShaUrl)) {
+            throw new IOException("OTA bundle bulunamadı veya adres geçersiz.");
+        }
+        if (cb != null) cb.onProgress(12, "download", "SHA-256 doğrulanıyor...");
+        String shaTxt = fetchSmallText(info.bundleShaUrl, "text/plain");
+        Matcher m = HEX64.matcher(shaTxt);
+        if (!m.find()) throw new IOException("Bundle SHA-256 dosyası geçersiz.");
+        String expectedSha = m.group(1).toLowerCase(Locale.ROOT);
+
+        File outDir = ctx.getFilesDir();
+        File partFile = new File(outDir, "ota-bundle.zip.part");
+        File finalFile = new File(outDir, "ota-bundle.zip");
+        HttpURLConnection conn = null;
+        try {
+            if (cb != null) cb.onProgress(18, "download", "Güncelleme indiriliyor...");
+            conn = openFollowingAllowedRedirects(info.bundleUrl, "application/octet-stream");
+            long total = conn.getContentLengthLong();
+            if (total <= 0) total = info.bundleSize;
+            if (total > MAX_BUNDLE_BYTES) throw new IOException("Bundle boyutu sınırı aşıyor.");
+            MessageDigest md;
+            try { md = MessageDigest.getInstance("SHA-256"); } catch (Exception e) { throw new IOException(e); }
+            long downloaded = 0L;
+            int lastPct = 18;
+            byte[] first4 = new byte[4];
+            int first4Read = 0;
+            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 32768);
+                 BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(partFile), 32768)) {
+                byte[] buf = new byte[32768];
+                int r;
+                while ((r = in.read(buf)) != -1) {
+                    if (first4Read < 4) {
+                        int take = Math.min(4 - first4Read, r);
+                        System.arraycopy(buf, 0, first4, first4Read, take);
+                        first4Read += take;
+                    }
+                    downloaded += r;
+                    if (downloaded > MAX_BUNDLE_BYTES) throw new IOException("Bundle boyutu sınırı aşıyor.");
+                    md.update(buf, 0, r);
+                    out.write(buf, 0, r);
+                    if (total > 0) {
+                        int pct = 18 + (int) Math.min(54L, (downloaded * 54L) / total);
+                        if (pct != lastPct && cb != null) {
+                            lastPct = pct;
+                            cb.onProgress(pct, "download", "İndiriliyor...");
+                        }
+                    }
+                }
+            }
+            if (first4Read < 4 || first4[0] != 0x50 || first4[1] != 0x4B || first4[2] != 0x03 || first4[3] != 0x04) {
+                throw new IOException("İndirilen bundle geçerli ZIP değil.");
+            }
+            String actualSha = toHex(md.digest());
+            if (!expectedSha.equals(actualSha)) {
+                throw new IOException("Bundle SHA-256 doğrulaması başarısız!");
+            }
+            if (finalFile.exists()) finalFile.delete();
+            if (!partFile.renameTo(finalFile)) throw new IOException("Bundle kaydedilemedi.");
+            LogBuffer.add("updater", "OTA bundle verified (" + downloaded + "B, sha256=" + actualSha.substring(0, 12) + "...)");
+            return finalFile;
+        } catch (IOException e) {
+            if (partFile.exists()) partFile.delete();
+            throw e;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 

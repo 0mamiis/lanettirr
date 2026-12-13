@@ -61,10 +61,10 @@ export function isSafeSyncSource(raw) {
   if (!s || s.startsWith('-')) return false;
   let u; try { u = new URL(s); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (!host) return false;
   if (isAllowedLocalSyncUrl(u)) return true;
-  if (host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata.google.internal' || host === 'metadata') return false;
   const v = net.isIP(host);
   if (v === 4) return !isPrivSyncV4(host);
   if (v === 6) return !isPrivSyncV6(host);
@@ -157,21 +157,45 @@ const HOP = 160;                        // 20 ms
 const WIN = 256;
 const BAND_EDGES = [1, 8, 16, 32, 64, 127];
 
-function runFfmpeg(args, timeoutMs) {
+function runFfmpeg(args, timeoutMs, maxBytes = 32 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const p = spawn(ffmpegPath(), ['-hide_banner', '-loglevel', 'error', ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
     const chunks = [];
+    let totalBytes = 0;
     let killTimer = null;
-    const timer = setTimeout(() => {
+    let settled = false;
+    const killProc = () => {
       try { p.kill(); } catch {}
       killTimer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 2000);
       killTimer.unref?.();
-      reject(new Error('ffmpeg timeout'));
+    };
+    const fail = (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      reject(e);
+    };
+    const timer = setTimeout(() => {
+      killProc();
+      fail(new Error('ffmpeg timeout'));
     }, timeoutMs);
-    p.stdout.on('data', d => chunks.push(d));
-    p.on('error', e => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); reject(e); });
+    p.stdout.on('data', (d) => {
+      if (settled) return;
+      totalBytes += d.length;
+      if (maxBytes > 0 && totalBytes > maxBytes) {
+        killProc();
+        fail(new Error('ffmpeg output too large'));
+        return;
+      }
+      chunks.push(d);
+    });
+    p.on('error', (e) => fail(e));
     p.on('close', (code) => {
-      clearTimeout(timer); if (killTimer) clearTimeout(killTimer);
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
       if (code !== 0) return reject(new Error('ffmpeg exited with code ' + code));
       resolve(Buffer.concat(chunks));
     });

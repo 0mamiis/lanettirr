@@ -68,7 +68,9 @@ export function createMediaCache({maxBytes=64*1024*1024,ttl=120000}={}) {
     if(old){entries.delete(key);total-=old.value.body.length;}
     if(pending.has(key))return pending.get(key);
     const promise=Promise.resolve().then(loader).then(value=>{
-      if(value.status===200 && value.body.length && value.body.length<=maxBytes/2){
+      if(value && value.status===200 && value.body && value.body.length && value.body.length<=maxBytes/2){
+        const prev=entries.get(key);
+        if(prev){entries.delete(key);total-=prev.value.body.length;}
         while(total+value.body.length>maxBytes && entries.size){const k=entries.keys().next().value;total-=entries.get(k).value.body.length;entries.delete(k);}
         entries.set(key,{time:Date.now(),value});total+=value.body.length;
       }

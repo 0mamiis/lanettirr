@@ -50,11 +50,14 @@ function main() {
   const apk32Path = path.join(REPO_ROOT, "android-app", "build", "Lanettirr-armeabi-v7a.apk");
   const apk32ShaPath = apk32Path + ".sha256";
   const depsDir = process.env.LANETTIRR_DEPS_DIR || path.resolve(REPO_ROOT, "..", "lanettirr-release");
+  const bundleZipPath = path.join(REPO_ROOT, "android-app", "build", "lanettirr-bundle.zip");
+  const bundleShaPath = bundleZipPath + ".sha256";
   const depsZipPath = path.join(depsDir, "cs-host-deps.zip");
   const depsShaPath = path.join(depsDir, "cs-host-deps.sha256");
 
   verifySidecar(apkPath, apkShaPath);
   verifySidecar(apk32Path, apk32ShaPath);
+  verifySidecar(bundleZipPath, bundleShaPath);
   verifySidecar(depsZipPath, depsShaPath);
 
   // Verify embedded assets/lanettirr-bundle.zip VERSION inside both APKs matches vRoot
@@ -72,7 +75,7 @@ function main() {
     console.log("[OK] " + path.basename(ap) + " embedded bundle VERSION=" + vRoot);
   }
 
-  const assets = [apkPath, apkShaPath, apk32Path, apk32ShaPath, depsZipPath, depsShaPath];
+  const assets = [apkPath, apkShaPath, apk32Path, apk32ShaPath, bundleZipPath, bundleShaPath, depsZipPath, depsShaPath];
   if (!PUBLISH) {
     console.log("\n[DRY-RUN] Ready to publish GitHub Release " + tag + " with " + assets.length + " verified assets.");
     console.log("Run with --publish to create/update the release on GitHub.");
@@ -96,7 +99,7 @@ function main() {
       "--generate-notes"
     ], { cwd: REPO_ROOT, stdio: "inherit" });
   }
-  console.log("[DONE] Published " + tag + " with all 4 verified assets!");
+  console.log("[DONE] Published " + tag + " with all " + assets.length + " verified assets!");
 }
 
 main();

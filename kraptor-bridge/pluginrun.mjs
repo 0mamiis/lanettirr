@@ -72,10 +72,13 @@ const px = (u, h) => buildSignedPxUrl(BRIDGE_ORIGIN, u, h?.Referer || h?.referer
 export async function pluginStreams(type, id, sink, log = () => {}) {
 	const [imdb, se, ep] = String(id || "").split(":");
 	if (!IMDB_RE.test(imdb)) return sink;
+	const sNum = se === undefined || se === "" ? NaN : Number(se);
+	const eNum = ep === undefined || ep === "" ? NaN : Number(ep);
+	if (type === "series" && (!Number.isInteger(sNum) || sNum < 0 || !Number.isInteger(eNum) || eNum < 1)) return sink;
 	await init();
 	const tmdbId = await toTmdb(imdb, type === "series" ? "tv" : "movie");
 	if (!tmdbId) return sink;
-	const args = type === "series" ? { tmdbId: String(tmdbId), mediaType: "tv", season: +se, episode: +ep } : { tmdbId: String(tmdbId), mediaType: "movie" };
+	const args = type === "series" ? { tmdbId: String(tmdbId), mediaType: "tv", season: sNum, episode: eNum } : { tmdbId: String(tmdbId), mediaType: "movie" };
 	const special = type === "series" && args.season === 0;
 	let specialMinutes = 0;
 	if (special) {

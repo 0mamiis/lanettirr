@@ -148,13 +148,13 @@ test('catalog lookup and pagination handle unknown, negative, offset and out-of-
   try {
     assert.deepEqual(await manager.getCatalogMetas('does-not-exist', 'movie'), { metas: [] });
     assert.equal(calls.length, 0);
-    const offset = await manager.getCatalogMetas('lanettirr_cat_yue_movies', 'movie', { skip: '21' });
+    const offset = await manager.getCatalogMetas('lanettirr_cat_yue_trending_movie', 'movie', { skip: '21' });
     assert.equal(calls.some(url => url.searchParams.get('page') === '2'), true);
     assert.equal(offset.metas.length, 3);
-    const negative = await manager.getCatalogMetas('lanettirr_cat_yue_movies', 'movie', { skip: '-5' });
+    const negative = await manager.getCatalogMetas('lanettirr_cat_yue_trending_movie', 'movie', { skip: '-5' });
     assert.equal(negative.metas.length, 4);
     const before = calls.length;
-    assert.deepEqual(await manager.getCatalogMetas('lanettirr_cat_yue_movies', 'movie', { skip: '10000' }), { metas: [] });
+    assert.deepEqual(await manager.getCatalogMetas('lanettirr_cat_yue_trending_movie', 'movie', { skip: '10000' }), { metas: [] });
     assert.equal(calls.length, before);
   } finally {
     globalThis.fetch = originalFetch;

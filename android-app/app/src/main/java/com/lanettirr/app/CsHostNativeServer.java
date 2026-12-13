@@ -429,6 +429,19 @@ public final class CsHostNativeServer {
                 catch (RejectedExecutionException ree) { writeReply(out, 503, "{\"error\":\"busy\"}"); }
                 return;
             }
+            if ("/ota/start".equals(path) && "POST".equals(method)) {
+                if (isBrowserCrossOrigin(hdrs) || !hasValidToken(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
+                String targetVer = "";
+                try {
+                    if (bodyBytes.length > 0) {
+                        JsonNode root = MAPPER.readTree(bodyBytes);
+                        targetVer = root.path("targetVersion").asText("").trim();
+                    }
+                } catch (Throwable ignored) {}
+                LanettirrService.requestOtaUpdate(appContext, targetVer);
+                writeReply(out, 200, "{\"ok\":true,\"started\":true}");
+                return;
+            }
             if ("/dyn-sync".equals(path) && "POST".equals(method)) {
                 if (isBrowserCrossOrigin(hdrs) || !hasValidToken(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
                 JsonNode root = bodyBytes.length > 0 ? MAPPER.readTree(bodyBytes) : MAPPER.createObjectNode();

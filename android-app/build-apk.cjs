@@ -371,6 +371,14 @@ function main() {
   const shaFile = OUT_APK + '.sha256';
   fs.writeFileSync(shaFile, apkSha + '  ' + path.basename(OUT_APK) + '\n', 'utf8');
   console.log('[OK] SHA-256:', apkSha, '->', shaFile);
+  // 9c. Copy OTA bundle + SHA-256 sidecar into build/ for GitHub Releases
+  const srcBundle = path.join(ASSETS_DIR, 'lanettirr-bundle.zip');
+  const outBundle = path.join(BUILD_DIR, 'lanettirr-bundle.zip');
+  fs.copyFileSync(srcBundle, outBundle);
+  const bundleSha = crypto.createHash('sha256').update(fs.readFileSync(outBundle)).digest('hex');
+  const bundleShaFile = outBundle + '.sha256';
+  fs.writeFileSync(bundleShaFile, bundleSha + '  lanettirr-bundle.zip\n', 'utf8');
+  console.log('[OK] OTA Bundle SHA-256:', bundleSha, '->', bundleShaFile);
 
   const badgingOut = run(aapt2, ['dump', 'badging', OUT_APK], { label: 'aapt2 badging', capture: true });
   const badgingLines = badgingOut.split(/\r?\n/).filter(l => /^(package:|sdkVersion:|targetSdkVersion:|application-label:|native-code:|launchable-activity:)/.test(l));

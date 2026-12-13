@@ -552,6 +552,10 @@
       {
         "name": "MrXtron HI CS3",
         "url": "https://raw.githubusercontent.com/MrXtron/CloudStream-Extension/builds/repo.json"
+      },
+      {
+        "name": "FlixVerse HI CS3",
+        "url": "https://raw.githubusercontent.com/senkuboy0-cyber/FlixVerse/builds/repo.json"
       }
     ]
   },
@@ -873,6 +877,10 @@
       {
         "name": "Wizdier BN CS3",
         "url": "https://raw.githubusercontent.com/Wizdier/Wizdier-CloudstreamRepo-Builds/main/repo.json"
+      },
+      {
+        "name": "FlixVerse BN CS3",
+        "url": "https://raw.githubusercontent.com/senkuboy0-cyber/FlixVerse/builds/repo.json"
       }
     ]
   },

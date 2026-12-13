@@ -285,25 +285,44 @@ export async function openTorrent(hash, idx, extra = []) {
 // ---------- ffmpeg ----------
 const pools = { v: { running: 0, max: 3, wait: [] }, a: { running: 0, max: 3, wait: [] } };
 const slot = (kind = 'a') => new Promise((res) => { const p = pools[kind]; const go = () => { p.running++; res(() => { p.running--; const n = p.wait.shift(); if (n) n(); }); }; if (p.running < p.max) go(); else p.wait.push(go); });
-function run(cmd, args, { timeout = 120000, binary = false } = {}) {
+function run(cmd, args, { timeout = 120000, binary = false, maxBytes = 48 * 1024 * 1024 } = {}) {
   return new Promise((resolve, reject) => {
     const p = spawn(cmd, args, { windowsHide: true });
-    const out = []; let err = '';
+    const out = []; let outBytes = 0; let err = '';
     let killTimer = null;
-    let timedOut = false;
+    let settled = false;
     const clearTimers = () => { clearTimeout(t); if (killTimer) { clearTimeout(killTimer); killTimer = null; } };
-    const t = setTimeout(() => {
-      timedOut = true;
+    const fail = (e) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      reject(e);
+    };
+    const killProc = () => {
       try { p.kill(); } catch {}
       killTimer = setTimeout(() => { try { p.kill('SIGKILL'); } catch {} }, 2000);
       killTimer.unref?.();
-      reject(new Error('timeout'));
+    };
+    const t = setTimeout(() => {
+      killProc();
+      fail(new Error('timeout'));
     }, timeout);
-    p.stdout.on('data', (d) => out.push(d)); p.stderr.on('data', (d) => { err += d; if (err.length > 4000) err = err.slice(-2000); });
-    p.on('error', (e) => { clearTimers(); if (!timedOut) reject(e); });
+    p.stdout.on('data', (d) => {
+      if (settled) return;
+      outBytes += d.length;
+      if (maxBytes > 0 && outBytes > maxBytes) {
+        killProc();
+        fail(new Error('ffmpeg output too large'));
+        return;
+      }
+      out.push(d);
+    });
+    p.stderr.on('data', (d) => { err += d; if (err.length > 4000) err = err.slice(-2000); });
+    p.on('error', (e) => fail(e));
     p.on('close', (code) => {
+      if (settled) return;
+      settled = true;
       clearTimers();
-      if (timedOut) return;
       const b = Buffer.concat(out);
       code === 0 && b.length > 0 ? resolve(binary ? b : b.toString('utf8')) : reject(new Error('ffmpeg ' + code + ' ' + err.slice(-300)));
     });

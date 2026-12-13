@@ -74,7 +74,7 @@ export function isPrivIp(raw) {
 }
 
 export function isBlockedHostname(rawHost) {
-  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (!host) return true;
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata.google.internal' || host === 'metadata') return true;
   return false;
@@ -116,7 +116,7 @@ function stripSensitiveHeaders(headers) {
   const out = {};
   for (const [k, v] of Object.entries(headers || {})) {
     const lk = k.toLowerCase();
-    if (lk === 'authorization' || lk === 'cookie' || lk === 'proxy-authorization') continue;
+    if (lk === 'authorization' || lk === 'cookie' || lk === 'proxy-authorization' || lk === 'x-auth-token' || lk === 'x-egress-token' || lk === 'x-cs-host-token') continue;
     out[k] = v;
   }
   return out;
@@ -153,11 +153,12 @@ function singlePinnedRequest(u, pinned, opts) {
     if (opts.signal) reqOpts.signal = opts.signal;
     const req = (isHttps ? https : http).request(reqOpts, (res) => {
       const headers = makeHeadersFacade(res.headers);
-      const webBody = Readable.toWeb(res);
+      let webBody = null;
       const cancel = async () => {
         try { res.destroy(); } catch {}
       };
-      const readAll = async (maxBytes = opts.maxBytes || 0) => {
+      const defaultMaxBytes = opts.maxBytes !== undefined ? Number(opts.maxBytes) : 16 * 1024 * 1024;
+      const readAll = async (maxBytes = defaultMaxBytes) => {
         const chunks = [];
         let total = 0;
         for await (const chunk of res) {
@@ -193,7 +194,10 @@ function singlePinnedRequest(u, pinned, opts) {
         headers,
         rawHeaders: res.headers,
         nodeStream: res,
-        body: Object.assign(webBody, { cancel }),
+        get body() {
+          if (!webBody) webBody = Object.assign(Readable.toWeb(res), { cancel });
+          return webBody;
+        },
         async arrayBuffer() { const b = await readAll(); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); },
         async text() { return (await readAll()).toString('utf8'); },
         async json() { return JSON.parse((await readAll()).toString('utf8')); },
@@ -215,6 +219,8 @@ export async function pinnedFetch(rawUrl, opts = {}) {
   const allowLocal = typeof opts.isAllowedLocal === 'function' ? opts.isAllowedLocal : null;
   let cur = String(rawUrl || '').trim();
   let curHeaders = { ...(opts.headers || {}) };
+  let curMethod = opts.method || 'GET';
+  let curBody = opts.body;
   let prevOrigin = null;
   for (let hop = 0; hop <= maxRedirects; hop++) {
     let u;
@@ -233,7 +239,7 @@ export async function pinnedFetch(rawUrl, opts = {}) {
       pinned = await resolvePublicHost(u.hostname);
     }
     if (!pinned) throw Object.assign(new Error('forbidden target'), { status: 403 });
-    const res = await singlePinnedRequest(u, pinned, { ...opts, headers: curHeaders });
+    const res = await singlePinnedRequest(u, pinned, { ...opts, method: curMethod, body: curBody, headers: curHeaders });
     if (opts.redirect === 'manual') return res;
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
@@ -241,6 +247,14 @@ export async function pinnedFetch(rawUrl, opts = {}) {
         await res.cancel();
         let nxt;
         try { nxt = new URL(loc, cur).href; } catch { throw Object.assign(new Error('forbidden redirect'), { status: 403 }); }
+        if (res.status === 303 || ((res.status === 301 || res.status === 302) && String(curMethod).toUpperCase() === 'POST')) {
+          curMethod = 'GET';
+          curBody = undefined;
+          for (const k of Object.keys(curHeaders)) {
+            const lk = k.toLowerCase();
+            if (lk === 'content-length' || lk === 'content-type' || lk === 'transfer-encoding') delete curHeaders[k];
+          }
+        }
         prevOrigin = u.origin;
         cur = nxt;
         continue;
@@ -295,9 +309,14 @@ async function ensureMediaProxy() {
         const fwdHeaders = {};
         if (req.headers.range) fwdHeaders.range = req.headers.range;
         if (req.headers['user-agent']) fwdHeaders['user-agent'] = req.headers['user-agent'];
+        fwdHeaders['accept-encoding'] = 'identity';
         const ac = new AbortController();
-        res.on('close', () => ac.abort());
-        const up = await pinnedFetch(target, {
+        let up = null;
+        res.on('close', () => {
+          ac.abort();
+          if (up && up.nodeStream) { try { up.nodeStream.destroy(); } catch {} }
+        });
+        up = await pinnedFetch(target, {
           method: req.method === 'HEAD' ? 'HEAD' : 'GET',
           headers: fwdHeaders,
           signal: ac.signal,
@@ -312,6 +331,7 @@ async function ensureMediaProxy() {
           const v = up.headers.get(k);
           if (v) outH[k] = v;
         }
+        if (up.headers.get('content-encoding')) delete outH['content-length'];
         res.writeHead(up.status, outH);
         if (req.method === 'HEAD') { await up.cancel(); return res.end(); }
         up.nodeStream.on('error', () => { try { res.destroy(); } catch {} });

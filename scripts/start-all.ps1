@@ -24,7 +24,7 @@ foreach ($bk in @(
     'PATH', 'WINDIR', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'PSMODULEPATH',
     'NODE_OPTIONS', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS',
     'LD_PRELOAD', 'LD_LIBRARY_PATH', 'OPENSSL_CONF', 'NODE_EXTRA_CA_CERTS',
-    'NODE_TLS_REJECT_UNAUTHORIZED', 'FFMPEG_PATH', 'FFPROBE_PATH', 'CURL_BIN'
+    'NODE_TLS_REJECT_UNAUTHORIZED', 'FFMPEG_PATH', 'FFPROBE_PATH', 'MEGA_FFPROBE', 'CURL_BIN', 'CS_HOST_TOKEN'
 )) { [void]$blockedEnvKeys.Add($bk) }
 if (Test-Path -LiteralPath $envFile) {
     foreach ($rawLine in (Get-Content -LiteralPath $envFile -Encoding UTF8)) {

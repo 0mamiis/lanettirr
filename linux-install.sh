@@ -140,9 +140,12 @@ if [ "$CS3_MODE" = "on" ]; then
     if curl -fsSL "$DEPS_URL" -o "$TMP_ZIP" && curl -fsSL "$SHA_URL" -o "$TMP_SHA"; then
       EXPECTED_SHA="$(awk '{print tolower($1); exit}' "$TMP_SHA" | tr -d '\r\n')"
       ACTUAL_SHA="$(sha256_file "$TMP_ZIP" || true)"
-      if [ -n "$EXPECTED_SHA" ] && [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ]; then
-        mkdir -p "$INSTALL_DIR/cs-host"
-        unzip -qo "$TMP_ZIP" -d "$INSTALL_DIR/cs-host"
+      if printf '%s' "$EXPECTED_SHA" | grep -Eq '^[a-f0-9]{64}$' && [ "$ACTUAL_SHA" = "$EXPECTED_SHA" ]; then
+        if unzip -Z1 "$TMP_ZIP" 2>/dev/null | grep -Eq '(^/|^\.\./|/\.\./|/\.\.$)'; then
+          echo "[WARN] Unsafe zip entry detected in cs-host-deps.zip (Zip-Slip blocked); continuing without CS3 host." >&2
+        else
+          unzip -qo "$TMP_ZIP" -d "$INSTALL_DIR"
+        fi
       else
         echo "[WARN] cs-host-deps.zip SHA-256 verification failed; continuing without CS3 host." >&2
       fi

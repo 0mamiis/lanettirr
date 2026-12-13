@@ -90,9 +90,16 @@ export function cachedText(url, ttlMs = 6 * 3600 * 1000) {
 function parseRepoManifest(repo, raw) {
 	let man;
 	try { man = JSON.parse(raw); } catch { return []; }
+	let baseOrigin = "";
+	try { baseOrigin = new URL(repo.url).origin; } catch { return []; }
 	const out = [];
 	for (const s of man.scrapers || []) {
 		if (s.enabled === false || !s.filename) continue;
+		let resolvedUrl;
+		try {
+			resolvedUrl = new URL(String(s.filename), repo.url);
+		} catch { continue; }
+		if ((resolvedUrl.protocol !== "http:" && resolvedUrl.protocol !== "https:") || resolvedUrl.origin !== baseOrigin) continue;
 		out.push({
 			repo: repo.id,
 			repoUrl: repo.url,
@@ -100,7 +107,7 @@ function parseRepoManifest(repo, raw) {
 			id: s.id,
 			name: s.name,
 			filename: s.filename,
-			codeUrl: new URL(s.filename, repo.url).toString(),
+			codeUrl: resolvedUrl.toString(),
 			types: s.supportedTypes || [],
 			langs: s.contentLanguage || [],
 		});

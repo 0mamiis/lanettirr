@@ -445,9 +445,9 @@ export async function isSafeProbeUrlAsync(rawUrl) {
   let u;
   try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (isAllowedLocalProbeUrl(u)) return true;
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata.google.internal' || host === 'metadata') return false;
   if (net.isIP(host)) return !isPrivIpProbe(host);
   try {
     const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
@@ -477,7 +477,7 @@ async function probeOne(url) {
   const t0 = Date.now(); const sig = AbortSignal.timeout(15000);
   let u = url.split('#')[0];
   if (/\.m3u8/i.test(url)) {
-    const first = await safeProbeFetch(u, { signal: sig });
+    const first = await safeProbeFetch(u, { signal: sig, maxBytes: 2 * 1024 * 1024 });
     if (!first.res.ok) return null;
     u = first.finalUrl;
     let txt = await first.res.text();
@@ -486,7 +486,7 @@ async function probeOne(url) {
       if (!lines.length) return null;
       const next = new URL(lines[0], u).href;
       if (/#EXT-X-STREAM-INF/.test(txt)) {
-        const sub = await safeProbeFetch(next, { signal: sig });
+        const sub = await safeProbeFetch(next, { signal: sig, maxBytes: 2 * 1024 * 1024 });
         if (!sub.res.ok) return null;
         u = sub.finalUrl;
         txt = await sub.res.text();
@@ -634,7 +634,7 @@ export async function torrentlio(type, id, st) {
   if (!VALID_ID_RE.test(String(id || ''))) return [];
   const url = t.base.replace(/\/$/, '') + '/' + torrentioPath(t) + '/stream/' + encodeURIComponent(type) + '/' + encodeURIComponent(id) + '.json';
   try {
-    const { res: r } = await safeProbeFetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000) });
+    const { res: r } = await safeProbeFetch(url, { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(20000), maxBytes: 4 * 1024 * 1024 });
     const j = await r.json();
     let warmed = 0;
     return (j.streams || []).slice(0, t.maxStreams || 24).map((s) => {

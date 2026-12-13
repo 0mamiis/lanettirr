@@ -54,8 +54,10 @@ function sanitizeLogText(input) {
   out = out.replace(/(\bhttps?:\/\/)([^:@\/\s"'<>]+):([^@\/\s"'<>]+)@/gi, '$1<redacted>:<redacted>@');
   // Local proxy base64 tokens
   out = out.replace(/\/p\/[A-Za-z0-9_.+=-]{16,}(\/)?/g, '/p/<redacted>$1');
-  // Secret query params
-  out = out.replace(/(\b(?:key|[A-Za-z0-9_-]*(?:api[_-]?key|[_-]key|token|auth|cookie|pass(?:word)?|secret|session|jwt))=)([^&\s"'<>]+)/gi, '$1<redacted>');
+  // Secret query params (including Debrid keys & torrent override tokens)
+  out = out.replace(/(\b(?:key|[A-Za-z0-9_-]*(?:api[_-]?key|[_-]key|token|auth|cookie|pass(?:word)?|secret|session|jwt)|tordbk|torov|realdebrid|alldebrid|premiumize|torbox|debridlink|easydebrid|offcloud|putio|debrider|highway)(?:=|%3D))([^&|\s"'<>\/]+)/gi, '$1<redacted>');
+  // Encoded config path segments on torrent addon hosts (may embed Debrid keys)
+  out = out.replace(/(https?:\/\/(?:meteorfortheweebs\.midnightignite\.me|torrentsdb\.com|supreme\.aqvenr\.workers\.dev)\/)([A-Za-z0-9_.+%=\-]{12,})(\/)/gi, '$1<redacted>$3');
   // Authorization / Cookie / Set-Cookie headers
   out = out.replace(/(\b(?:Authorization|Cookie|Set-Cookie)\s*:\s*)([^\r\n]+)/gi, '$1<redacted>');
   // Bearer tokens
@@ -134,12 +136,16 @@ function createTelemetryManager(opts = {}) {
       hubErrors: 0,
       hubMsSum: 0,
       hubMsCount: 0,
+      zeroStreamRequests: 0,
       totalStreamsReturned: 0,
       configureViews: 0,
       bySlug: { tr: 0, en: 0, mix: 0, other: 0 },
+      hubMsBySlug: { tr: { s: 0, c: 0 }, en: { s: 0, c: 0 }, mix: { s: 0, c: 0 }, other: { s: 0, c: 0 } },
       byLang: Object.create(null),
       byClient: { nuvio: 0, stremio: 0, cs3: 0 },
       mediaTypes: { movie: 0, series: 0 },
+      featureRequests: Object.create(null),
+      streamProviders: Object.create(null),
       muxEvents: Object.create(null),
       providerErrors: Object.create(null),
     };
@@ -246,9 +252,39 @@ function createTelemetryManager(opts = {}) {
       incrementBoundedMap(b.byLang, s);
       if (mt) b.mediaTypes[mt] += 1;
       if (ok === false) b.hubErrors += 1;
+      if (sc === 0) b.zeroStreamRequests += 1;
       if (Number.isFinite(ms) && ms >= 0) {
         b.hubMsSum += ms;
         b.hubMsCount += 1;
+        const sk = (s === 'tr' || s === 'en' || s === 'mix') ? s : 'other';
+        b.hubMsBySlug[sk].s += ms;
+        b.hubMsBySlug[sk].c += 1;
+      }
+    }
+  }
+
+  function recordFeatureRequest(feature, count = 1) {
+    const n = (Number.isFinite(count) && count > 0) ? Math.round(count) : 1;
+    const key = String(feature || '').trim().slice(0, 32);
+    if (!key) return;
+    for (const b of [metrics, period]) {
+      if (Object.prototype.hasOwnProperty.call(b.featureRequests, key)) {
+        b.featureRequests[key] += n;
+      } else if (Object.keys(b.featureRequests).length < MAX_METRIC_KEYS) {
+        b.featureRequests[key] = n;
+      }
+    }
+  }
+
+  function recordStreamProvider(provider, count = 1) {
+    const n = (Number.isFinite(count) && count > 0) ? Math.round(count) : 1;
+    const key = sanitizeLogText(String(provider || '').trim()).slice(0, 48);
+    if (!key) return;
+    for (const b of [metrics, period]) {
+      if (Object.prototype.hasOwnProperty.call(b.streamProviders, key)) {
+        b.streamProviders[key] += n;
+      } else if (Object.keys(b.streamProviders).length < MAX_METRIC_KEYS) {
+        b.streamProviders[key] = n;
       }
     }
   }
@@ -294,10 +330,17 @@ function createTelemetryManager(opts = {}) {
     const rss = (() => {
       try { return Math.round((process.memoryUsage().rss || 0) / (1024 * 1024)); } catch { return 0; }
     })();
+    const avgHubMsBySlug = {};
+    for (const sk of ['tr', 'en', 'mix', 'other']) {
+      const slot = b.hubMsBySlug && b.hubMsBySlug[sk];
+      if (slot && slot.c > 0) avgHubMsBySlug[sk] = Math.round(slot.s / slot.c);
+    }
     return {
       hubRequests: b.hubRequests,
       hubErrors: b.hubErrors,
+      zeroStreamRequests: b.zeroStreamRequests || 0,
       avgHubMs,
+      avgHubMsBySlug,
       totalStreamsReturned: b.totalStreamsReturned,
       configureViews: b.configureViews,
       bySlug: {
@@ -316,6 +359,8 @@ function createTelemetryManager(opts = {}) {
         movie: b.mediaTypes.movie,
         series: b.mediaTypes.series,
       },
+      featureRequests: Object.assign({}, b.featureRequests),
+      streamProviders: Object.assign({}, b.streamProviders),
       muxEvents,
       providerErrors: Object.assign({}, b.providerErrors),
       memRssMb: rss,
@@ -395,12 +440,19 @@ function createTelemetryManager(opts = {}) {
     target.hubErrors += src.hubErrors || 0;
     target.hubMsSum += src.hubMsSum || 0;
     target.hubMsCount += src.hubMsCount || 0;
+    target.zeroStreamRequests += src.zeroStreamRequests || 0;
     target.totalStreamsReturned += src.totalStreamsReturned || 0;
     target.configureViews += src.configureViews || 0;
-    for (const k of ['tr', 'en', 'mix', 'other']) target.bySlug[k] += src.bySlug[k] || 0;
+    for (const k of ['tr', 'en', 'mix', 'other']) {
+      target.bySlug[k] += src.bySlug[k] || 0;
+      if (src.hubMsBySlug && src.hubMsBySlug[k]) {
+        target.hubMsBySlug[k].s += src.hubMsBySlug[k].s || 0;
+        target.hubMsBySlug[k].c += src.hubMsBySlug[k].c || 0;
+      }
+    }
     for (const k of ['nuvio', 'stremio', 'cs3']) target.byClient[k] += src.byClient[k] || 0;
     for (const k of ['movie', 'series']) target.mediaTypes[k] += src.mediaTypes[k] || 0;
-    for (const mapKey of ['byLang', 'muxEvents', 'providerErrors']) {
+    for (const mapKey of ['byLang', 'featureRequests', 'streamProviders', 'muxEvents', 'providerErrors']) {
       const srcMap = src[mapKey] || {};
       const dstMap = target[mapKey];
       for (const [k, v] of Object.entries(srcMap)) {
@@ -728,6 +780,8 @@ function createTelemetryManager(opts = {}) {
     ensureInstallId,
     recordHubRequest,
     recordClientRequest,
+    recordFeatureRequest,
+    recordStreamProvider,
     recordConfigureView,
     recordProviderError,
     recordMuxEvent,

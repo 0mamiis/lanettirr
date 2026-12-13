@@ -125,6 +125,10 @@ if [ "$SKIP_CS_HOST" -eq 0 ] && command -v java >/dev/null 2>&1; then
         exit 1
       fi
     fi
+    if unzip -Z1 "$ZIP_TMP" 2>/dev/null | grep -Eq '(^/|^\.\./|/\.\./|/\.\.$)'; then
+      echo "[ERROR] Unsafe zip entry detected in cs-host-deps.zip (Zip-Slip blocked)" >&2
+      exit 1
+    fi
     unzip -oq "$ZIP_TMP" -d "$INSTALL_DIR"
   else
     echo "[4/6] cs-host runtime dependencies already present."

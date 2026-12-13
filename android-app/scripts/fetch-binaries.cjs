@@ -422,7 +422,7 @@ async function fetchHusenFfmpeg() {
   const extractDir = path.join(CACHE_DIR, 'husen-ff-out-' + TARGET_ABI);
   fs.rmSync(extractDir, { recursive: true, force: true });
   fs.mkdirSync(extractDir, { recursive: true });
-  const pyUnzip = 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "r").extractall(sys.argv[2])';
+  const pyUnzip = 'import os, sys, zipfile; dst=os.path.realpath(sys.argv[2]); z=zipfile.ZipFile(sys.argv[1], "r"); [(_ for _ in ()).throw(RuntimeError("Zip Slip blocked: " + n)) for n in z.namelist() if os.path.isabs(n) or not (os.path.realpath(os.path.join(dst, n)) == dst or os.path.realpath(os.path.join(dst, n)).startswith(dst + os.sep))]; z.extractall(dst)';
   execFileSync(findPython(), ['-c', pyUnzip, zipPath, extractDir], { stdio: 'inherit', windowsHide: true });
 
   const copyAndPatch = (src, destName) => {

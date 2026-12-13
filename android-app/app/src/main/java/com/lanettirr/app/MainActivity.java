@@ -1033,7 +1033,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         TextView ttl = new TextView(this);
-        ttl.setText("Lanettirr TV  ·  v" + ApkUpdater.getInstalledVersion(this));
+        ttl.setText("Lanettirr TV  ·  v" + ApkUpdater.getRunningVersion(this));
         ttl.setTextColor(FG);
         ttl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         ttl.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));

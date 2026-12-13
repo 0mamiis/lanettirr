@@ -170,6 +170,10 @@ else
   say "[2/5] Son surum indiriliyor..."
   write_status true "download" 35 "Downloading latest package..." false ""
   if [ -n "${LANETTIRR_RELEASE_TAG:-}" ]; then
+    if ! printf '%s' "$LANETTIRR_RELEASE_TAG" | grep -Eq '^[A-Za-z0-9._-]+$' || [ "${LANETTIRR_RELEASE_TAG#-}" != "$LANETTIRR_RELEASE_TAG" ] || printf '%s' "$LANETTIRR_RELEASE_TAG" | grep -Fq '..'; then
+      echo "[ERROR] Invalid LANETTIRR_RELEASE_TAG format: $LANETTIRR_RELEASE_TAG" >&2
+      exit 2
+    fi
     TAR_URL="https://github.com/${REPO}/archive/refs/tags/${LANETTIRR_RELEASE_TAG}.tar.gz"
   else
     TAR_URL="https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"

@@ -238,6 +238,7 @@ export function buildCurlArgs(url, {
 	body,
 	range,
 	maxTime = 30,
+	maxBytes,
 	userAgent = DEFAULT_UA,
 	compressed = true,
 	headOnly = false,
@@ -271,15 +272,21 @@ export function buildCurlArgs(url, {
 		} else {
 			args.push("-I");
 		}
+	} else if (Number.isFinite(Number(maxBytes)) && Number(maxBytes) > 0) {
+		args.push("--max-filesize", String(Math.floor(Number(maxBytes))));
 	}
 	if (method && String(method).toUpperCase() !== "GET") {
-		args.push("-X", cleanHeaderValue(String(method).toUpperCase()));
+		const cleanMethod = cleanHeaderValue(String(method).toUpperCase());
+		if (/^(?:POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(cleanMethod)) {
+			args.push("-X", cleanMethod);
+		}
 	}
 	if (referer) args.push("-e", cleanHeaderValue(referer));
 	if (origin) args.push("-H", "Origin: " + cleanHeaderValue(origin));
 	for (const [k, v] of Object.entries(headers || {})) {
 		const ck = cleanHeaderValue(k);
-		if (!ck) continue;
+		if (!/^[!#$%&'*+\-.^_`|~0-9a-z]+$/i.test(ck)) continue;
+		if (/^(?:host|content-length|connection|transfer-encoding)$/i.test(ck)) continue;
 		args.push("-H", ck + ": " + cleanHeaderValue(v));
 	}
 	if (body != null && !headOnly) {
@@ -360,6 +367,7 @@ export async function safeCurlBuffer(url, opts = {}) {
 			method: curMethod,
 			body: curBody,
 			maxTime,
+			maxBytes,
 			headOnly: false,
 			pinnedIp: resolved.pinnedIp,
 		});
@@ -501,6 +509,7 @@ export function safeCurlTextSync(url, opts = {}) {
 			method: curMethod,
 			body: curBody,
 			maxTime,
+			maxBytes,
 			headOnly: false,
 			pinnedIp: resolved.pinnedIp,
 		});

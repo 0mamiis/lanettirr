@@ -363,7 +363,30 @@ if ((-not $depsReady) -or (-not [string]::IsNullOrWhiteSpace($DepsZip))) {
         }
 
         Write-Host '[ac] cs-host-deps.zip cikartiliyor...' -ForegroundColor Cyan
-        Expand-Archive -LiteralPath $zipSource -DestinationPath $Root -Force
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $rootFull = [System.IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
+        $zipArch = [System.IO.Compression.ZipFile]::OpenRead($zipSource)
+        try {
+            foreach ($ze in $zipArch.Entries) {
+                $rawName = $ze.FullName
+                if ($rawName -match '(^|[\\/])\.\.([\\/]|$)' -or $rawName.StartsWith('/') -or $rawName.StartsWith('\') -or $rawName -match '^[A-Za-z]:') {
+                    throw ('Guvensiz arsiv girisi engellendi: ' + $rawName)
+                }
+                $targetPath = [System.IO.Path]::GetFullPath((Join-Path $Root $rawName))
+                if (-not $targetPath.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    throw ('Zip-Slip engellendi: ' + $rawName)
+                }
+                if ($rawName.EndsWith('/') -or $rawName.EndsWith('\')) {
+                    New-Item -ItemType Directory -Path $targetPath -Force | Out-Null
+                } else {
+                    $parent = Split-Path -Parent $targetPath
+                    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($ze, $targetPath, $true)
+                }
+            }
+        } finally {
+            $zipArch.Dispose()
+        }
         try {
             Get-ChildItem -Path (Join-Path $Root 'cs-host') -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
         } catch {

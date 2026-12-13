@@ -32,6 +32,8 @@ const { Readable, pipeline } = require('stream');
 const { AsyncLocalStorage } = require('async_hooks');
 const cheerio = require('cheerio');
 const { createLiveTvManager } = require('./livetv');
+const { createTorrentManager, TORRENT_SOURCES, sanitizeTorOv } = require('./torrents');
+const { createTorrentHttpBridge } = require('./tor-http');
 const { createTrCatalogManager } = require('./tr-catalog');
 const CHEERIO_WRAP = Object.assign({}, cheerio, { default: cheerio });
 const IS_TERMUX = Boolean(process.env.IS_TERMUX === '1' || process.env.TERMUX_VERSION || (process.env.PREFIX && String(process.env.PREFIX).includes('com.termux')));
@@ -560,7 +562,21 @@ async function readResponseBuf(res, maxBytes) {
       chunks.push(Buffer.from(value));
     }
   }
-  return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+  const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+  if (!raw.length) return raw;
+  const ce = String(res.headers.get('content-encoding') || '').split(',')[0].trim().toLowerCase();
+  if (!ce || ce === 'identity') return raw;
+  const zOpts = maxBytes > 0 ? { maxOutputLength: maxBytes } : undefined;
+  try {
+    if (ce === 'gzip' || ce === 'x-gzip') return zlib.gunzipSync(raw, zOpts);
+    if (ce === 'deflate') return zlib.inflateSync(raw, zOpts);
+    if (ce === 'br') return zlib.brotliDecompressSync(raw, zOpts);
+  } catch (err) {
+    if (err && err.code === 'ERR_BUFFER_TOO_LARGE') {
+      throw Object.assign(new Error('response too large'), { status: 413 });
+    }
+  }
+  return raw;
 }
 const DEFAULT_FFPROBE_CONC = IS_TERMUX ? 1 : IS_LOW_MEM ? 2 : 3;
 const MAX_FFPROBE_CONCURRENCY = Math.max(1, Math.min(8, parseInt(process.env.MEGA_FFPROBE_CONC || String(DEFAULT_FFPROBE_CONC), 10) || DEFAULT_FFPROBE_CONC));
@@ -609,6 +625,8 @@ const MUXER = require('./muxer');
 const { createTelemetryManager } = require('./telemetry');
 const DATA_DIR = process.env.NUVIO_DATA_DIR || __dirname;
 const liveTv = createLiveTvManager({ dataDir: DATA_DIR });
+const torrentMgr = createTorrentManager();
+const torHttp = createTorrentHttpBridge();
 const SAVED_CFG_PATH = path.join(DATA_DIR, "saved-config.json");
 const CUSTOM_REPOS_PATH = path.join(DATA_DIR, "custom-repos.json");
 const TRHUB_SETTINGS_PATH = path.join(__dirname, "..", "trhub", "settings.json");
@@ -1719,8 +1737,21 @@ const telemetry = createTelemetryManager({
       timeoutSec: Number.isInteger(c.timeoutSec) ? c.timeoutSec : DEFAULT_TIMEOUT_SEC,
       autoUpdate: Boolean(loadAutoUpdatePref()),
       lanAccess: Boolean(loadLanAccessPref()),
+      liveTv: c.liveTv !== false,
+      ktOn: c.kickTwitch !== false,
+      trCat: Boolean(c.trCat),
+      trCatLangs: c.trCatLangs === "all" ? "all" : "single",
+      trCatMerge: Boolean(c.trCatMerge),
+      torOn: Boolean(c.torOn),
+      torMode: c.torMode === "inline" ? "inline" : "hub",
+      torDebrid: String(c.torDebrid || "none").slice(0, 24),
+      torMinSeed: Number.isFinite(c.torMinSeed) ? c.torMinSeed : 0,
+      dubOnly: Boolean(c.dubOnly),
       isTermux: IS_TERMUX,
+      isAndroidApk: process.env.IS_ANDROID_APK === "1",
       isLowMem: IS_LOW_MEM,
+      disabledRepoCount: Array.isArray(c.off) ? c.off.length : 0,
+      disabledProvCount: Array.isArray(c.offp) ? c.offp.length : 0,
       providersLoaded: Array.isArray(providers) ? providers.length : 0,
     };
   },
@@ -1759,6 +1790,7 @@ async function fetchTrHubGroups() {
     if (trHubGroupsCache && Date.now() - trHubGroupsCache.t < (trHubGroupsCache.ttl || 300000)) return trHubGroupsCache.v;
     try {
       const cs3Map = new Map(), nuvioMap = new Map();
+      const nuvioRepoMap = new Map();
       let cs3RepoCount = 0, nuvioRepoCount = 0;
       let loadedFromJson = false;
       try {
@@ -1773,7 +1805,27 @@ async function fetchTrHubGroups() {
           for (const item of parsed.nuvio) {
             const name = String(item?.name || "").trim();
             const sl = slugRepo(name);
-            if (sl && !nuvioMap.has(sl)) nuvioMap.set(sl, { id: "tr_nuvio:" + sl, slug: sl, name });
+            if (!sl) continue;
+            const entry = { id: "tr_nuvio:" + sl, slug: sl, name };
+            if (!nuvioMap.has(sl)) nuvioMap.set(sl, entry);
+            const rUrl = String(item?.repoUrl || "").trim();
+            const ghM = rUrl.match(/raw\.githubusercontent\.com\/([^/]+\/[^/]+)/i) || rUrl.match(/github\.com\/([^/]+\/[^/]+)/i);
+            let rKey = ghM ? ghM[1] : "";
+            if (!rKey && rUrl) {
+              try { rKey = new URL(rUrl).hostname.replace(/^www\./i, ""); } catch {}
+            }
+            if (!rKey) rKey = "nuvio-tr";
+            const rid = "tr_nuvio_" + slugRepo(rKey);
+            let rg = nuvioRepoMap.get(rid);
+            if (!rg) {
+              const shortName = rKey.includes("/") ? rKey.split("/")[1] : rKey;
+              rg = { id: rid, key: rKey, name: shortName, items: [], slugSet: new Set() };
+              nuvioRepoMap.set(rid, rg);
+            }
+            if (!rg.slugSet.has(sl)) {
+              rg.slugSet.add(sl);
+              rg.items.push(entry);
+            }
           }
           cs3RepoCount = Number(parsed.cs3RepoCount || 0) || 0;
           nuvioRepoCount = Number(parsed.nuvioRepoCount || 0) || 0;
@@ -1801,11 +1853,76 @@ async function fetchTrHubGroups() {
       }
       const cs3 = [...cs3Map.values()].sort((a, b) => a.name.localeCompare(b.name, "tr"));
       const nuvio = [...nuvioMap.values()].sort((a, b) => a.name.localeCompare(b.name, "tr"));
-      const v = { cs3, nuvio, cs3Set: new Set(cs3Map.keys()), nuvioSet: new Set(nuvioMap.keys()), cs3RepoCount, nuvioRepoCount };
+      const cs3Repos = [];
+      try {
+        const reposTxtPath = path.resolve(__dirname, "..", "cs-host", "repos.txt");
+        if (fs.existsSync(reposTxtPath)) {
+          const rUrls = fs.readFileSync(reposTxtPath, "utf8").split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith("#") && /^https?:\/\//i.test(x));
+          const cs3SlugToEntry = new Map();
+          for (const it of cs3) cs3SlugToEntry.set(it.slug, it);
+          const resolvedCs3 = await Promise.all(rUrls.map(async (rUrl) => {
+            const ghM = rUrl.match(/raw\.githubusercontent\.com\/([^/]+\/[^/]+)/i) || rUrl.match(/github\.com\/([^/]+\/[^/]+)/i);
+            let rKey = ghM ? ghM[1] : "";
+            if (!rKey) { try { rKey = new URL(rUrl).hostname.replace(/^www\./i, ""); } catch {} }
+            if (!rKey) return null;
+            const shortName = rKey.includes("/") ? rKey.split("/")[1] : rKey;
+            const rid = "tr_cs3_" + slugRepo(rKey);
+            const items = [];
+            const slugSet = new Set();
+            try {
+              const rj = JSON.parse(await httpGet(rUrl, {}, 5000, 0));
+              const lists = Array.isArray(rj?.pluginLists) ? rj.pluginLists : (Array.isArray(rj) ? [rUrl] : []);
+              const plArrays = await Promise.all(lists.slice(0, 4).map(async (lu) => {
+                try {
+                  if (lu === rUrl && Array.isArray(rj)) return rj;
+                  const absLu = new URL(lu, rUrl).toString();
+                  const pj = JSON.parse(await httpGet(absLu, {}, 5000, 0));
+                  return Array.isArray(pj) ? pj : [];
+                } catch { return []; }
+              }));
+              for (const arr of plArrays) {
+                for (const p of arr) {
+                  const nm = String(p?.name || p?.internalName || "").trim();
+                  const sl = slugRepo(nm);
+                  if (!sl || slugSet.has(sl)) continue;
+                  const activeEntry = cs3SlugToEntry.get(sl);
+                  if (activeEntry) {
+                    slugSet.add(sl);
+                    items.push(activeEntry);
+                  }
+                }
+              }
+            } catch {}
+            if (!items.length) return null;
+            items.sort((a, b) => a.name.localeCompare(b.name, "tr"));
+            return {
+              id: rid,
+              key: rKey,
+              name: shortName,
+              sub: rKey + " · CS3 · " + items.length + " kaynak",
+              count: items.length,
+              items,
+              slugSet,
+            };
+          }));
+          for (const it of resolvedCs3) if (it) cs3Repos.push(it);
+          cs3Repos.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "tr"));
+        }
+      } catch {}
+      const nuvioRepos = [...nuvioRepoMap.values()].map(rg => ({
+        id: rg.id,
+        key: rg.key,
+        name: rg.name,
+        sub: rg.key + " · Nuvio · " + rg.items.length + " kaynak",
+        count: rg.items.length,
+        items: rg.items.slice().sort((a, b) => a.name.localeCompare(b.name, "tr")),
+        slugSet: rg.slugSet,
+      })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "tr"));
+      const v = { cs3, nuvio, cs3Repos, nuvioRepos, cs3Set: new Set(cs3Map.keys()), nuvioSet: new Set(nuvioMap.keys()), cs3RepoCount, nuvioRepoCount };
       trHubGroupsCache = { t: Date.now(), ttl: 300000, v };
       return v;
     } catch {
-      const empty = { cs3: [], nuvio: [], cs3Set: new Set(), nuvioSet: new Set(), cs3RepoCount: 0, nuvioRepoCount: 0 };
+      const empty = { cs3: [], nuvio: [], cs3Repos: [], nuvioRepos: [], cs3Set: new Set(), nuvioSet: new Set(), cs3RepoCount: 0, nuvioRepoCount: 0 };
       trHubGroupsCache = { t: Date.now(), ttl: 20000, v: empty };
       return empty;
     }
@@ -1863,10 +1980,23 @@ async function buildRepoCatalog() {
   const out = {};
   for (const [code, def] of Object.entries(LANG_CATALOG)) {
     if (code === "tr") {
-      out.tr = [
-        { id: "tr_cs3", name: "CloudStream (CS3)", sub: (trG.cs3.length || 211) + " kaynak · " + (trG.cs3RepoCount || 16) + " CS3 repo", count: trG.cs3.length },
-        { id: "tr_nuvio", name: "Nuvio TR Depoları", sub: (trG.nuvio.length || 245) + " kaynak · " + (trG.nuvioRepoCount || 12) + " Nuvio repo", count: trG.nuvio.length },
-      ];
+      const trCards = [];
+      if (Array.isArray(trG.cs3Repos) && trG.cs3Repos.length) {
+        for (const cr of trG.cs3Repos) {
+          trCards.push({ id: cr.id, name: cr.name, sub: cr.sub, count: cr.count });
+        }
+      } else {
+        trCards.push({ id: "tr_cs3", name: "CloudStream (CS3)", sub: (trG.cs3.length || 211) + " kaynak · " + (trG.cs3RepoCount || 16) + " CS3 repo", count: trG.cs3.length });
+      }
+      if (Array.isArray(trG.nuvioRepos) && trG.nuvioRepos.length) {
+        for (const nr of trG.nuvioRepos) {
+          trCards.push({ id: nr.id, name: nr.name, sub: nr.sub, count: nr.count });
+        }
+      } else {
+        trCards.push({ id: "tr_nuvio", name: "Nuvio TR Depoları", sub: (trG.nuvio.length || 245) + " kaynak · " + (trG.nuvioRepoCount || 12) + " Nuvio repo", count: trG.nuvio.length });
+      }
+      trCards.sort((a, b) => (b.count || 0) - (a.count || 0) || a.name.localeCompare(b.name, "tr"));
+      out.tr = trCards;
     } else if (code === "en") {
       const counts = new Map();
       for (const p of (providers || [])) {
@@ -1947,6 +2077,10 @@ async function getSourcesForRepo(code, repoId) {
     const trG = await fetchTrHubGroups();
     if (rid === "tr_cs3") return trG.cs3.map(x => ({ id: x.id, name: x.name }));
     if (rid === "tr_nuvio") return trG.nuvio.map(x => ({ id: x.id, name: x.name }));
+    const cr = (trG.cs3Repos || []).find(x => x.id === rid);
+    if (cr) return cr.items.map(x => ({ id: x.id, name: x.name }));
+    const nr = (trG.nuvioRepos || []).find(x => x.id === rid);
+    if (nr) return nr.items.map(x => ({ id: x.id, name: x.name }));
     return [];
   }
   const csDef = LANG_CATALOG[c];
@@ -2152,12 +2286,14 @@ async function resolveImdbToTmdb(imdbId, mediaType) {
           const title = hit.name || hit.title || hit.original_name || hit.original_title || null;
           const isAnimation = Array.isArray(hit.genre_ids) ? hit.genre_ids.includes(16) : null;
           const originalLang = hit.original_language ? String(hit.original_language).toLowerCase() : null;
-          const val = { tmdbId: String(hit.id), title, mediaType: resolvedType, isAnimation, originalLang };
+          const releaseDate = String((resolvedType === 'movie' ? hit.release_date : hit.first_air_date) || '').trim() || null;
+          const val = { tmdbId: String(hit.id), title, mediaType: resolvedType, isAnimation, originalLang, releaseDate };
           imdbResolveCache.set(cacheKey, { val, at: Date.now(), ttl: 60 * 60 * 1000 });
           capMap(imdbResolveCache, 500);
           if (title) {
-            titleCache.set(`${resolvedType}:${val.tmdbId}`, { title, isAnimation, originalLang, at: Date.now(), ttl: 60 * 60 * 1000 });
-            titleCache.set(`${resolvedType}:${normImdb}`, { title, isAnimation, originalLang, at: Date.now(), ttl: 60 * 60 * 1000 });
+            const prevTmdb = titleCache.get(`${resolvedType}:${val.tmdbId}`);
+            titleCache.set(`${resolvedType}:${val.tmdbId}`, { title, isAnimation, originalLang, imdbId: normImdb, runtimeMin: prevTmdb?.runtimeMin ?? null, releaseDate: releaseDate || prevTmdb?.releaseDate || null, at: Date.now(), ttl: 60 * 60 * 1000 });
+            titleCache.set(`${resolvedType}:${normImdb}`, { title, isAnimation, originalLang, imdbId: normImdb, runtimeMin: prevTmdb?.runtimeMin ?? null, releaseDate: releaseDate || prevTmdb?.releaseDate || null, at: Date.now(), ttl: 60 * 60 * 1000 });
             capMap(titleCache, IS_LOW_MEM ? 160 : 500);
           }
           return val;
@@ -2192,8 +2328,9 @@ async function getRequestedTitle(tmdbId, mediaType) {
         const originalLang = json.original_language ? String(json.original_language).toLowerCase() : null;
         const imdbId = (json.imdb_id || json.external_ids?.imdb_id || '').trim() || null;
         const runtimeMin = (mediaType === 'movie' && Number(json.runtime) >= 5 && Number(json.runtime) <= 420) ? Number(json.runtime) : null;
+        const releaseDate = String((mediaType === 'movie' ? json.release_date : json.first_air_date) || '').trim() || null;
         if (title) {
-          titleCache.set(cacheKey, { title, isAnimation, originalLang, imdbId, runtimeMin, at: Date.now(), ttl: 60 * 60 * 1000 });
+          titleCache.set(cacheKey, { title, isAnimation, originalLang, imdbId, runtimeMin, releaseDate, at: Date.now(), ttl: 60 * 60 * 1000 });
           capMap(titleCache, IS_LOW_MEM ? 160 : 500);
           return title;
         }
@@ -2215,20 +2352,20 @@ async function getTmdbInfo(tmdbId, mediaType) {
     if (/^tt\d+$/i.test(String(tmdbId || ''))) {
       const resolved = await resolveImdbToTmdb(tmdbId, mediaType);
       const info = resolved
-        ? { tmdbId: resolved.tmdbId, imdbId: String(tmdbId), title: resolved.title, mediaType: resolved.mediaType, isAnimation: resolved.isAnimation, originalLang: resolved.originalLang ?? null, runtimeMin: null }
-        : { tmdbId: String(tmdbId), imdbId: String(tmdbId), title: null, mediaType, isAnimation: null, originalLang: null, runtimeMin: null };
+        ? { tmdbId: resolved.tmdbId, imdbId: String(tmdbId), title: resolved.title, mediaType: resolved.mediaType, isAnimation: resolved.isAnimation, originalLang: resolved.originalLang ?? null, runtimeMin: null, releaseDate: resolved.releaseDate ?? null }
+        : { tmdbId: String(tmdbId), imdbId: String(tmdbId), title: null, mediaType, isAnimation: null, originalLang: null, runtimeMin: null, releaseDate: null };
       infoCache.set(cacheKey, { info, at: Date.now(), ttl: resolved ? (60 * 60 * 1000) : 30000 });
       capMap(infoCache, 500);
       return info;
     }
     const primary = await getRequestedTitle(tmdbId, mediaType);
     const primEntry = titleCache.get(`${mediaType}:${tmdbId}`);
-    let info = { tmdbId: String(tmdbId), imdbId: primEntry?.imdbId ?? null, title: primary, mediaType, isAnimation: primEntry?.isAnimation ?? null, originalLang: primEntry?.originalLang ?? null, runtimeMin: primEntry?.runtimeMin ?? null };
+    let info = { tmdbId: String(tmdbId), imdbId: primEntry?.imdbId ?? null, title: primary, mediaType, isAnimation: primEntry?.isAnimation ?? null, originalLang: primEntry?.originalLang ?? null, runtimeMin: primEntry?.runtimeMin ?? null, releaseDate: primEntry?.releaseDate ?? null };
     if (!primary) {
       const otherType = mediaType === 'tv' ? 'movie' : 'tv';
       const other = await getRequestedTitle(tmdbId, otherType);
       const othEntry = titleCache.get(`${otherType}:${tmdbId}`);
-      info = { tmdbId: String(tmdbId), imdbId: othEntry?.imdbId ?? null, title: other || null, mediaType: other ? otherType : mediaType, isAnimation: othEntry?.isAnimation ?? null, originalLang: othEntry?.originalLang ?? null, runtimeMin: othEntry?.runtimeMin ?? null };
+      info = { tmdbId: String(tmdbId), imdbId: othEntry?.imdbId ?? null, title: other || null, mediaType: other ? otherType : mediaType, isAnimation: othEntry?.isAnimation ?? null, originalLang: othEntry?.originalLang ?? null, runtimeMin: othEntry?.runtimeMin ?? null, releaseDate: othEntry?.releaseDate ?? null };
     }
     infoCache.set(cacheKey, { info, at: Date.now(), ttl: info.title ? (60 * 60 * 1000) : 20000 });
     capMap(infoCache, 500);
@@ -2237,6 +2374,75 @@ async function getTmdbInfo(tmdbId, mediaType) {
 }
 
 const seasonRuntimeCache = new Map();
+function isDateStrictlyFuture(ymd, graceDays = 1) {
+  const m = String(ymd || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const targetUtc = Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10), 0, 0, 0);
+  if (!Number.isFinite(targetUtc)) return false;
+  return targetUtc > (Date.now() + graceDays * 24 * 60 * 60 * 1000);
+}
+async function fetchTmdbSeasonMeta(effectiveId, se) {
+  const cacheKey = `${effectiveId}:${se}`;
+  const cached = seasonRuntimeCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < cached.ttl) return cached;
+  return singleflight(tmdbInflight, `season:${cacheKey}`, async () => {
+    const cached2 = seasonRuntimeCache.get(cacheKey);
+    if (cached2 && Date.now() - cached2.at < cached2.ttl) return cached2;
+    for (const key of TMDB_KEYS) {
+      try {
+        const res = await fetch(`https://api.themoviedb.org/3/tv/${encodeURIComponent(effectiveId)}/season/${se}?api_key=${key}`, { signal: AbortSignal.timeout(4000) });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (Array.isArray(data?.episodes)) {
+          const epMap = Object.create(null);
+          const airMap = Object.create(null);
+          for (const item of data.episodes) {
+            const num = parseInt(item?.episode_number, 10);
+            const rt = Number(item?.runtime) || 0;
+            if (num >= 1 && rt >= 5 && rt <= 420) epMap[num] = rt;
+            if (num >= 1 && item?.air_date) airMap[num] = String(item.air_date).trim();
+          }
+          const entry = { epMap, airMap, at: Date.now(), ttl: 60 * 60 * 1000 };
+          seasonRuntimeCache.set(cacheKey, entry);
+          capMap(seasonRuntimeCache, IS_LOW_MEM ? 160 : 400);
+          return entry;
+        }
+      } catch {}
+    }
+    const empty = { epMap: null, airMap: null, at: Date.now(), ttl: 60 * 1000 };
+    seasonRuntimeCache.set(cacheKey, empty);
+    capMap(seasonRuntimeCache, IS_LOW_MEM ? 160 : 400);
+    return empty;
+  });
+}
+async function isTmdbUnreleased(tmdbId, mediaType, season, episode) {
+  const normType = (mediaType === 'series' || mediaType === 'tv') ? 'tv' : 'movie';
+  const info = await getTmdbInfo(tmdbId, normType).catch(() => null);
+  const effectiveId = String(info?.tmdbId || tmdbId || '').trim();
+  const effectiveType = info?.mediaType || normType;
+  if (!/^\d+$/.test(effectiveId)) return { unreleased: false, date: null };
+  if (effectiveType === 'movie') {
+    let rd = info?.releaseDate || null;
+    if (!rd) {
+      await getRequestedTitle(effectiveId, 'movie').catch(() => null);
+      rd = titleCache.get(`movie:${effectiveId}`)?.releaseDate || null;
+    }
+    return { unreleased: isDateStrictlyFuture(rd, 1), date: rd };
+  }
+  const se = parseInt(season, 10);
+  const ep = parseInt(episode, 10);
+  if (se >= 0 && ep >= 1) {
+    const sEntry = await fetchTmdbSeasonMeta(effectiveId, se).catch(() => null);
+    const air = sEntry?.airMap?.[ep] || null;
+    if (air) return { unreleased: isDateStrictlyFuture(air, 1), date: air };
+  }
+  let firstAir = info?.releaseDate || null;
+  if (!firstAir) {
+    await getRequestedTitle(effectiveId, 'tv').catch(() => null);
+    firstAir = titleCache.get(`tv:${effectiveId}`)?.releaseDate || null;
+  }
+  return { unreleased: isDateStrictlyFuture(firstAir, 1), date: firstAir };
+}
 async function getTmdbExpectedDurationSec(tmdbId, mediaType, season, episode) {
   const info = await getTmdbInfo(tmdbId, mediaType).catch(() => null);
   const effectiveId = String(info?.tmdbId || tmdbId || '').trim();
@@ -2253,39 +2459,9 @@ async function getTmdbExpectedDurationSec(tmdbId, mediaType, season, episode) {
   const se = parseInt(season, 10);
   const ep = parseInt(episode, 10);
   if (!(se >= 0) || !(ep >= 1)) return null;
-  const cacheKey = `${effectiveId}:${se}`;
-  const lookupEp = (epMap) => {
-    const rt = Number(epMap?.[ep]) || 0;
-    return (rt >= 5 && rt <= 420) ? Math.round(rt * 60) : null;
-  };
-  const cached = seasonRuntimeCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < cached.ttl) return lookupEp(cached.epMap);
-  const epMap = await singleflight(tmdbInflight, `season:${cacheKey}`, async () => {
-    const cached2 = seasonRuntimeCache.get(cacheKey);
-    if (cached2 && Date.now() - cached2.at < cached2.ttl) return cached2.epMap;
-    for (const key of TMDB_KEYS) {
-      try {
-        const res = await fetch(`https://api.themoviedb.org/3/tv/${encodeURIComponent(effectiveId)}/season/${se}?api_key=${key}`, { signal: AbortSignal.timeout(4000) });
-        if (!res.ok) continue;
-        const data = await res.json();
-        if (Array.isArray(data?.episodes)) {
-          const map = Object.create(null);
-          for (const item of data.episodes) {
-            const num = parseInt(item?.episode_number, 10);
-            const rt = Number(item?.runtime) || 0;
-            if (num >= 1 && rt >= 5 && rt <= 420) map[num] = rt;
-          }
-          seasonRuntimeCache.set(cacheKey, { epMap: map, at: Date.now(), ttl: 60 * 60 * 1000 });
-          capMap(seasonRuntimeCache, IS_LOW_MEM ? 160 : 400);
-          return map;
-        }
-      } catch {}
-    }
-    seasonRuntimeCache.set(cacheKey, { epMap: null, at: Date.now(), ttl: 60 * 1000 });
-    capMap(seasonRuntimeCache, IS_LOW_MEM ? 160 : 400);
-    return null;
-  });
-  return lookupEp(epMap);
+  const sEntry = await fetchTmdbSeasonMeta(effectiveId, se);
+  const rt = Number(sEntry?.epMap?.[ep]) || 0;
+  return (rt >= 5 && rt <= 420) ? Math.round(rt * 60) : null;
 }
 
 function extractEpisodeTags(rawText) {
@@ -2397,6 +2573,10 @@ function evaluateDurationAnomaly(durSec, expectedSec, medianSec, isTv) {
   const med = Number(medianSec) || 0;
   if (d <= 30) return { mismatch: false, reason: null };
   if (exp > 60) {
+    const severeShort = (exp >= 1200 && d <= 300) || (exp >= 2400 && d < exp * 0.25);
+    if (severeShort) {
+      return { mismatch: true, severeShort: true, reason: 'fake_short_clip' };
+    }
     const diff = d - exp;
     const maxPos = isTv ? Math.max(95, exp * 0.045) : Math.max(300, exp * 0.12);
     const maxNeg = isTv ? Math.max(120, exp * 0.085) : Math.max(300, exp * 0.12);
@@ -2427,6 +2607,7 @@ function annotateDurationMismatches(streams, expectedSec, isTv) {
     if (s._durationSec > 30) {
       const ev = evaluateDurationAnomaly(s._durationSec, expectedSec, medianSec, isTv);
       s._durationMismatch = ev.mismatch;
+      s._isFakeShort = !!ev.severeShort;
       if (ev.mismatch) mismatchCount++;
       else validCount++;
     } else if (!s._wrongEpisode) {
@@ -3340,7 +3521,7 @@ function isQualAllowed(res, cfg) {
   if (res === "576p") return allowed.has("480p") || allowed.has("720p");
   return allowed.has(res);
 }
-const DEFAULT_CFG_STR = "langs=en&quals=2160p,1440p,1080p,720p&qlm=all&qlim=1&hublim=0&ssort=qual:desc,dub:desc,bitrate:desc,speed:asc&hsort=custom&to=20&hseq=1&fb=1&fbto=15&trcat=1";
+const DEFAULT_CFG_STR = "langs=en&quals=2160p,1440p,1080p,720p&qlm=all&qlim=1&hublim=0&ssort=qual:desc,dub:desc,bitrate:desc,speed:asc&hsort=custom&to=20&hseq=1&fb=1&fbto=15&ltv=0&kt=0&torms=40&trcat=0";
 function parseConfig(raw) {
   const defMap = { "2160p": 1, "1440p": 1, "1080p": 1, "720p": 1, "480p": 1 };
   const def = {
@@ -3372,8 +3553,21 @@ function parseConfig(raw) {
     mixLangs: [],
     mixSync: true,
     liveTv: true,
+    kickTwitch: true,
+    ktPlats: [],
+    ltvCats: [],
+    offLtv: [],
+    torOn: false,
+    offTor: [],
+    torMode: "inline",
+    torMinSeed: 40,
+    torDebrid: "",
+    torDebridKey: "",
+    torOv: {},
     trCat: true,
     trCatList: [],
+    trCatLangs: "single",
+    trCatMerge: false,
     dubOnly: false,
     disabledRepos: [],
     disabledProvs: [],
@@ -3441,14 +3635,37 @@ function parseConfig(raw) {
   const mixLangs = [...new Set((p.get("mixl") || "").split(",").map(normLangCode).filter(c => c && LANG_CATALOG[c]))];
   const mixSync = !(p.get("mixsync") === "0" || p.get("mixsync") === "false");
   const liveTvEnabled = !(p.get("ltv") === "0" || p.get("ltv") === "false");
+  const ktRaw = p.get("kt");
+  const kickTwitchEnabled = ktRaw === null ? liveTvEnabled : !(ktRaw === "0" || ktRaw === "false");
+  const ktPlats = (p.get("ktplats") || "").split(",").map(s => s.trim()).filter(Boolean);
+  const ltvCats = (p.get("ltvcats") || "").split(",").map(s => s.trim()).filter(Boolean);
+  const offLtv = [...new Set((p.get("offltv") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
+  const torOn = p.get("tor") === "1" || p.get("tor") === "true";
+  const offTor = [...new Set((p.get("offtor") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
+  const torMode = p.get("torm") === "hub" ? "hub" : "inline";
+  const torMinSeed = clampInt(p.get("torms"), 0, 500, 40);
+  const VALID_DEBRID = new Set(["realdebrid","alldebrid","premiumize","torbox","debridlink","easydebrid","offcloud","putio"]);
+  const torDebridRaw = String(p.get("tordb") || "").trim().toLowerCase();
+  const torDebrid = VALID_DEBRID.has(torDebridRaw) ? torDebridRaw : "";
+  const torDebridKey = torDebrid ? String(p.get("tordbk") || "").trim().slice(0, 256) : "";
+  let torOv = {};
+  const torOvRaw = String(p.get("torov") || "").trim();
+  if (torOvRaw && torOvRaw.length <= 16384) {
+    try {
+      const parsedOv = JSON.parse(Buffer.from(torOvRaw, "base64url").toString("utf8"));
+      torOv = sanitizeTorOv(parsedOv);
+    } catch {}
+  }
   const trCatRaw = p.get("trcat");
   const trCatEnabled = trCatRaw === null ? true : !(trCatRaw === "0" || trCatRaw === "false");
   const trCatList = (p.get("trcatl") || "").split(",").map(s => s.trim()).filter(Boolean);
+  const trCatLangs = p.get("trcatm") === "all" ? "all" : "single";
+  const trCatMerge = p.get("trcatj") === "1" || p.get("trcatj") === "true";
   const dubOnly = p.get("dubonly") === "1" || p.get("dubonly") === "true";
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, trCat: trCatEnabled, trCatList, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, liveTv: liveTvEnabled, kickTwitch: kickTwitchEnabled, ktPlats, ltvCats, offLtv, torOn, offTor, torMode, torMinSeed, torDebrid, torDebridKey, torOv, trCat: trCatEnabled, trCatList, trCatLangs, trCatMerge, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 const langManifestCache = new Map();
@@ -3763,8 +3980,9 @@ function manifestForConfig(cfg, opts = {}) {
   const shortName = ls.length === 1 ? ("Lanettirr \u00b7 " + ls[0]) : ls.length <= 3 ? ("Lanettirr \u00b7 " + ls.join("+")) : ("Lanettirr \u00b7 " + ls.length + " Lang");
   const baseMeta = stremioMeta || { version: getLocalVersion(), resources: ["stream"], types: ["movie", "series"], idPrefixes: ["tt", "tmdb:"], catalogs: [] };
   const wantLive = cfg.liveTv !== false;
-  const liveCatalogs = wantLive ? liveTv.getCatalogDefs(orderHubLangs(cfg), LANG_CATALOG) : [];
-  const trCatalogs = cfg.trCat ? trCatalog.getCatalogDefs(cfg.trCatList, orderHubLangs(cfg)) : [];
+  const wantKt = cfg.kickTwitch !== false;
+  const liveCatalogs = (wantLive || wantKt) ? liveTv.getCatalogDefs(orderHubLangs(cfg), LANG_CATALOG, { includeTv: wantLive, kickTwitch: wantKt, ktPlats: cfg.ktPlats, offLtv: cfg.offLtv, ltvCats: cfg.ltvCats }) : [];
+  const trCatalogs = cfg.trCat ? trCatalog.getCatalogDefs(cfg.trCatList, orderHubLangs(cfg), { langMode: cfg.trCatLangs, mergeTypes: cfg.trCatMerge }) : [];
   const customCatalogs = [];
   const allCatalogs = trCatalogs.concat(liveCatalogs, customCatalogs);
   const hasLive = liveCatalogs.length > 0;
@@ -3774,11 +3992,19 @@ function manifestForConfig(cfg, opts = {}) {
     const catTypes = hasLive
       ? [...new Set([...(trCatalogs.length ? ["movie", "series"] : []), "tv"])]
       : ["movie", "series"];
+    const metaPrefixes = hasLive ? ["tt", "tmdb:", "ltv:"] : ["tt", "tmdb:"];
+    const catResources = [
+      "catalog",
+      { name: "meta", types: catTypes, idPrefixes: metaPrefixes },
+    ];
+    if (hasLive) {
+      catResources.push({ name: "stream", types: ["tv"], idPrefixes: ["ltv:"] });
+    }
     return {
       ...baseMeta,
-      resources: hasLive ? ["catalog", "meta", "stream"] : ["catalog"],
+      resources: catResources,
       types: catTypes,
-      idPrefixes: hasLive ? ["ltv:"] : [],
+      idPrefixes: metaPrefixes,
       catalogs: allCatalogs,
       id: "community.lanettirr." + slug + ".catalogs",
       name: "Lanettirr",
@@ -3786,7 +4012,7 @@ function manifestForConfig(cfg, opts = {}) {
       behaviorHints: { configurable: true, configurationRequired: false },
     };
   }
-  const resources = hasAnyCat ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", ...((hasLive || hasCustomCat) ? ["meta"] : []), "stream"])] : (baseMeta.resources || ["stream"]);
+  const resources = hasAnyCat ? [...new Set([...(baseMeta.resources || ["stream"]), "catalog", "meta", "stream"])] : (baseMeta.resources || ["stream"]);
   const types = hasLive ? [...new Set([...(baseMeta.types || ["movie", "series"]), "tv"])] : (baseMeta.types || ["movie", "series"]);
   const idPrefixes = [...new Set([...(baseMeta.idPrefixes || ["tt", "tmdb:"]), ...(hasLive ? ["ltv:"] : []), ...(hasCustomCat ? ["cscat:"] : [])])];
   return {
@@ -3831,6 +4057,141 @@ function limitForBucket(bucket, cfg) {
     return Number.isInteger(map[bucket]) ? map[bucket] : (cfg.qlimAll ?? 1);
   }
   return Number.isInteger(cfg?.qlimAll) ? cfg.qlimAll : 1;
+}
+function torResTag(resNum, qualStr) {
+  const n = Number(resNum) || 0;
+  if (n >= 4320) return "4320p";
+  if (n >= 2160) return "2160p";
+  if (n >= 1440) return "1440p";
+  if (n >= 1080) return "1080p";
+  if (n >= 720) return "720p";
+  if (n >= 480) return "480p";
+  if (n >= 360) return "360p";
+  const q = String(qualStr || "").toLowerCase();
+  if (q === "4k" || q === "2160p") return "2160p";
+  if (q === "2k" || q === "1440p") return "1440p";
+  if (q === "1080p") return "1080p";
+  if (q === "720p") return "720p";
+  if (q === "480p") return "480p";
+  return "";
+}
+function wrapTorrentCandidate(rawTs, hubLang, expectedDurationSec, isTv) {
+  const meta = rawTs._torMeta || {};
+  const cleanTs = Object.assign({}, rawTs);
+  delete cleanTs._torMeta;
+  const durSec = (Number.isFinite(expectedDurationSec) && expectedDurationSec > 300) ? expectedDurationSec : (isTv ? 2700 : 6600);
+  const resTag = torResTag(meta.res, cleanTs.quality);
+  const sizeBytes = Number(meta.sizeBytes) || 0;
+  const estKbps = sizeBytes > 0 ? Math.min(95000, Math.round((sizeBytes * 8) / (durSec * 1000))) : 0;
+  const langs = Array.isArray(meta.langs) && meta.langs.length ? meta.langs : null;
+  const hubBase = String(hubLang || "").toLowerCase().slice(0, 2);
+  const verifiedNonEnDub = Boolean(hubBase && hubBase !== "en" && langs && langs.some(l => String(l).slice(0, 2) === hubBase));
+  const codeToEn = getCodeToEnMap();
+  const langNames = langs
+    ? [...new Set(langs.map(c => codeToEn[String(c).toLowerCase()] || codeToEn[String(c).toLowerCase().slice(0, 2)]).filter(Boolean))]
+    : (hubBase && codeToEn[hubBase] ? [codeToEn[hubBase]] : []);
+  return {
+    _isTorrent: true,
+    _torStream: cleanTs,
+    _realRes: resTag || undefined,
+    _kbps: estKbps || undefined,
+    _torSizeStr: meta.sizeStr || cleanTs.size || "",
+    _torSeeds: Number(meta.seeds ?? cleanTs.seeds) || 0,
+    _torLangNames: langNames,
+    _mediaMeta: meta.mediaMeta || null,
+    _audioLangs: verifiedNonEnDub ? langs : undefined,
+    _hubLang: hubLang || "",
+    name: cleanTs.name || "",
+    title: cleanTs.title || "",
+    url: cleanTs.url || "",
+  };
+}
+async function fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, expectedDurSec, origLang) {
+  if (!effCfg || !effCfg.torOn) return [];
+  let torImdb = /^tt\d+$/i.test(cleanId) ? cleanId : "";
+  let torTitle = "";
+  let torYear = "";
+  const info = await getTmdbInfo(cleanId, stType === "series" ? "tv" : "movie").catch(() => null);
+  if (!torImdb && info && info.imdbId) torImdb = info.imdbId;
+  if (info && info.title) torTitle = info.title;
+  if (info && info.releaseDate) torYear = String(info.releaseDate).slice(0, 4);
+  if (!torImdb) return [];
+  const torList = await torrentMgr.getTorrentStreams({
+    imdbId: torImdb,
+    mediaType: stType,
+    season: se,
+    episode: ep,
+    titleQuery: torTitle,
+    year: torYear,
+    cfg: effCfg,
+    target: "nuvio",
+    includeMeta: true,
+  }).catch(() => []);
+  const out = [];
+  for (const rawTs of (Array.isArray(torList) ? torList : [])) {
+    if (!rawTs) continue;
+    const meta = rawTs._torMeta || {};
+    const cand = wrapTorrentCandidate(rawTs, "", expectedDurSec, stType === "series");
+    if (origLang && !cand._origLang) cand._origLang = origLang;
+    if (meta.isDebrid && /^https?:\/\//i.test(String(cand.url || ""))) {
+      cand._isTorDebrid = true;
+      out.push(cand);
+    } else if (rawTs.infoHash && torHttp.isAvailable()) {
+      const tok = torHttp.register({
+        infoHash: rawTs.infoHash,
+        fileIdx: rawTs.fileIdx,
+        fileName: rawTs.title || rawTs.name || "",
+        sources: meta.sources || [],
+        sizeBytes: meta.sizeBytes || 0,
+      });
+      if (tok) {
+        cand.url = "http://127.0.0.1:" + PORT + "/tor-stream/" + tok;
+        cand._isTorHttp = true;
+        cand._latencyMs = 250;
+        out.push(cand);
+      }
+    }
+  }
+  return out;
+}
+function mergeAndCapInlineTorrents(pickedList, torList, cfg, hubLang, expectedDurationSec, isTv) {
+  const basePicked = Array.isArray(pickedList) ? pickedList : [];
+  const tors = Array.isArray(torList) ? torList : [];
+  if (!tors.length) return basePicked;
+  const muxCards = [];
+  const pool = [];
+  for (const s of basePicked) {
+    if (s && s._isMergedMux) muxCards.push(s);
+    else if (s) pool.push(s);
+  }
+  for (const rawTs of tors) {
+    if (!rawTs) continue;
+    pool.push(wrapTorrentCandidate(rawTs, hubLang, expectedDurationSec, isTv));
+  }
+  sortStreamsForCfg(pool, cfg, hubLang);
+  const counts = Object.create(null);
+  const outList = [];
+  for (const mx of muxCards) {
+    const r = mx._realRes || detectResolution(mx.name) || detectResolution(mx.title);
+    const b = qualBucket(r);
+    counts[b] = (counts[b] || 0) + 1;
+    outList.push(mx);
+  }
+  for (const s of pool) {
+    if (cfg && cfg.dubOnly && hubLang && s._isTorrent) {
+      if (!hasHubLangDub(s, hubLang)) continue;
+    }
+    const r = s._realRes || detectResolution(s.name) || detectResolution(s.title);
+    if (!isQualAllowed(r, cfg)) continue;
+    const b = qualBucket(r);
+    const lim = limitForBucket(b, cfg);
+    const cur = counts[b] || 0;
+    if (lim > 0 && cur >= lim) continue;
+    counts[b] = cur + 1;
+    outList.push(s);
+    if (cfg && cfg.hubLim > 0 && outList.length >= cfg.hubLim) break;
+  }
+  return outList;
 }
 function extractProviderName(s) {
   const cleaned = cleanProviderNameText(s?.name);
@@ -3961,6 +4322,9 @@ function compareVideoForMix(a, b, cfg) {
   const deadA = a?._isDead ? 1 : 0;
   const deadB = b?._isDead ? 1 : 0;
   if (deadA !== deadB) return deadA - deadB;
+  const p2pA = a?._isTorHttp ? 1 : 0;
+  const p2pB = b?._isTorHttp ? 1 : 0;
+  if (p2pA !== p2pB) return p2pA - p2pB;
   const aliveA = (a?._latencyMs > 0 || a?._mediaMeta?.vcodec || a?._realRes) ? 0 : 1;
   const aliveB = (b?._latencyMs > 0 || b?._mediaMeta?.vcodec || b?._realRes) ? 0 : 1;
   if (aliveA !== aliveB) return aliveA - aliveB;
@@ -4201,11 +4565,21 @@ function pickAudioDonorsForLang(streams, langCode, excludeUrl, cfg = null, video
   return out;
 }
 
-const PROMO_AD_STREAM_RE = /(?:^|\/\/|\.)dripstream\.live(?:\/|$|\?|:)/i;
+const PROMO_AD_STREAM_RE = /(?:^|\/\/|\.)(?:dripstream\.live|flaxfer\.lol)(?:\/|$|\?|:)|(?:^|\/\/|\.)themoviebox\.uk\/banner\/|\/banner\/[^/?#]+\.(?:mp4|m3u8|webm|mkv)(?:$|\?)/i;
+const PROMO_AD_META_RE = /\b(?:flaxfer\.lol|dripstream\.live)\b/i;
+function isPromoAdStream(s) {
+  if (!s) return true;
+  const u = String(s._rawUrl || s.url || "");
+  if (u && PROMO_AD_STREAM_RE.test(u)) return true;
+  if (s.url && s._rawUrl && PROMO_AD_STREAM_RE.test(String(s.url))) return true;
+  const meta = String(s.server || "") + " " + String(s.name || "") + " " + String(s.title || "");
+  if (meta.trim() && PROMO_AD_META_RE.test(meta)) return true;
+  return false;
+}
 function filterLiveStreams(streams) {
   return (Array.isArray(streams) ? streams : []).filter(s => {
     if (!s || s._isDead === true) return false;
-    if (s.url && PROMO_AD_STREAM_RE.test(String(s.url))) return false;
+    if (isPromoAdStream(s)) return false;
     return true;
   });
 }
@@ -5109,6 +5483,7 @@ function formatMediaTagsParts(meta, audioLangs, subLangs) {
   const tech = [];
   const flags = [];
   const m = meta || {};
+  if (m.source) container.push(m.source);
   if (m.container) container.push(m.container);
   if (m.hdr) hdr.push(m.hdr);
   if (m.bitDepth) hdr.push(m.bitDepth);
@@ -5200,6 +5575,9 @@ function buildVerifiedStreamDisplay(s, fallbackLabel) {
     prov = cleanProviderNameText(bodySegs.join(" · "));
   }
   if (!prov) prov = cleanProviderNameText(streamProviderName(s)) || stripUnverifiedTechTags(streamProviderName(s)) || fallbackLabel || "Stream";
+  if (!langDub && Array.isArray(s?._torLangNames) && s._torLangNames.length) {
+    langDub = s._torLangNames.slice(0, 3).join(" · ");
+  }
   const { container, hdr, tech, flags } = formatMediaTagsParts(s?._mediaMeta, s?._audioLangs, s?._subLangs);
   const met = formatMetricsSuffix(s);
   const cleanHead = prov || fallbackLabel || "Stream";
@@ -5328,6 +5706,8 @@ async function probeOneStreamMetric(s, isTv) {
       mediaMeta = parseHlsMediaMeta(txt, baseUrl);
       if (/#EXT-X-MAP:/i.test(txt) && /#EXT-X-BYTERANGE:/i.test(txt)) muxIncompatible = true;
       needsProxy = true;
+      let mediaTxtForSeg = txt;
+      let mediaBaseForSeg = baseUrl;
       const directDur = sumHlsExtinfDuration(txt);
       if (directDur) durationSec = directDur;
       else if (/#EXT-X-STREAM-INF:/i.test(txt)) {
@@ -5336,9 +5716,10 @@ async function probeOneStreamMetric(s, isTv) {
         for (let i = 0; i < plLines.length; i++) {
           if (/^#EXT-X-STREAM-INF:/i.test(plLines[i])) {
             const rm = /RESOLUTION=(\d+)x(\d+)/i.exec(plLines[i]);
-            const bm = /BANDWIDTH=(\d+)/i.exec(plLines[i]);
+            const abm = /AVERAGE-BANDWIDTH=(\d+)/i.exec(plLines[i]);
+            const bm = /(?:^|,)BANDWIDTH=(\d+)/i.exec(plLines[i]);
             const nxt = plLines.slice(i + 1).find(x => x && !x.startsWith("#"));
-            if (nxt) plVars.push({ h: rm ? parseInt(rm[2], 10) : 0, bw: bm ? parseInt(bm[1], 10) : 0, uri: nxt });
+            if (nxt) plVars.push({ h: rm ? parseInt(rm[2], 10) : 0, bw: (abm ? parseInt(abm[1], 10) : (bm ? parseInt(bm[1], 10) : 0)), uri: nxt });
           }
         }
         plVars.sort((a, b) => (b.h - a.h) || (b.bw - a.bw));
@@ -5348,6 +5729,8 @@ async function probeOneStreamMetric(s, isTv) {
             const { res: rVar } = await safeFetch(vUrl, { headers, signal: AbortSignal.timeout(1800) });
             if (rVar.ok) {
               const vTxt = (await readResponseBuf(rVar, 1024 * 1024)).toString("utf8").replace(/^\uFEFF/, "");
+              mediaTxtForSeg = vTxt;
+              mediaBaseForSeg = vUrl;
               const vDur = sumHlsExtinfDuration(vTxt);
               if (vDur) durationSec = vDur;
               if (/#EXT-X-MAP:/i.test(vTxt) && /#EXT-X-BYTERANGE:/i.test(vTxt)) muxIncompatible = true;
@@ -5359,15 +5742,23 @@ async function probeOneStreamMetric(s, isTv) {
       }
       const bw = declaredBitrate(txt);
       if (bw) kbps = Math.round(bw / 1000);
-      else if (!kbps) {
-        const segs = segmentsOf(txt, 1);
+      const suspectCap = res === "2160p" ? 22000 : res === "1440p" ? 14000 : res === "1080p" ? 10000 : res === "720p" ? 5000 : 3000;
+      if (!kbps || kbps > suspectCap) {
+        const segs = segmentsOf(mediaTxtForSeg, 4);
         if (segs.length) {
-          const segUrl = new URL(segs[0].url, baseUrl).href;
+          const pickSeg = segs[Math.min(2, segs.length - 1)];
+          const segUrl = new URL(pickSeg.url, mediaBaseForSeg).href;
           try {
-            const n = await headSize(segUrl, headers, 1500);
-            if (n && segs[0].dur > 0) kbps = Math.round((n * 8 / 1000) / segs[0].dur);
+            const n = await headSize(segUrl, headers, 1600);
+            if (n && pickSeg.dur > 0) {
+              const measured = Math.round((n * 8 / 1000) / pickSeg.dur);
+              if (measured >= 200 && measured <= 95000 && (!kbps || kbps > measured * 1.45)) {
+                kbps = measured;
+              }
+            }
           } catch {}
         }
+        if (kbps && kbps > 45000) kbps = Math.min(kbps, res === "2160p" ? 25000 : 12000);
       }
     };
     try {
@@ -5694,6 +6085,9 @@ async function probeHlsPlayableForMix(s) {
 async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, maxCandidates = 6, budgetMs = 4500) {
   // Rank by resolution/quality BEFORE alive status so unprobed 4K/2160p streams are never starved by fast 1080p/720p streams
   const ranked = filterLiveStreams(candidates).slice().sort((a, b) => {
+    const p2pA = a?._isTorHttp ? 1 : 0;
+    const p2pB = b?._isTorHttp ? 1 : 0;
+    if (p2pA !== p2pB) return p2pA - p2pB;
     const rA = RES_RANK[a?._realRes || detectResolution(a?.name) || detectResolution(a?.title)] ?? 9;
     const rB = RES_RANK[b?._realRes || detectResolution(b?.name) || detectResolution(b?.title)] ?? 9;
     if ((cfg?.mixBy || "qual") === "qual" && rA !== rB) return rA - rB;
@@ -5704,6 +6098,7 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
   const topDirect = [];
   const topHls = [];
   for (const s of ranked.slice(0, maxCandidates)) {
+    if (s?._isTorHttp) continue;
     const u = String(s?.url || "");
     if (!u || seen.has(u)) continue;
     seen.add(u);
@@ -5950,9 +6345,9 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     const counts = Object.create(null);
     const outList = [];
     const dropUnverifiedHigh = hasAliveVerified(src);
-    const dropBadEp = src.some(x => x && !x._isDead && !x._wrongEpisode && !x._durationMismatch);
+    const dropBadEp = src.some(x => x && !x._isDead && !x._isFakeShort && !x._wrongEpisode && !x._durationMismatch);
     for (const s of src) {
-      if (s._isDead) continue;
+      if (s._isDead || s._isFakeShort) continue;
       if (dropBadEp && (s._wrongEpisode || s._durationMismatch)) continue;
       if (dropUnverifiedHigh && s._unverifiedHighFailed) continue;
       if (s._realRes && !ALLOWED_RES.has(s._realRes)) continue;
@@ -6126,6 +6521,8 @@ function formatMetricsSuffix(s) {
   const mbps = kbpsLabel(s?._kbps);
   if (mbps) parts.push(mbps);
   if (Number.isFinite(s?._latencyMs) && s._latencyMs > 0) parts.push(s._latencyMs + " ms");
+  if (s?._torSizeStr) parts.push(s._torSizeStr);
+  if (Number.isFinite(s?._torSeeds) && s._torSeeds > 0) parts.push(s._torSeeds + " seed");
   return parts.join(" · ");
 }
 function applyStreamControls(list, cfg) {
@@ -6226,6 +6623,20 @@ function buildNuvioRepoManifest(cfg) {
       contentLanguage: orderedLangs.slice(),
     };
     scrapers = cfg.mixOnly ? [mixScraper] : [mixScraper, ...langScrapers];
+  }
+  if (cfg && cfg.torOn && cfg.torMode !== "inline") {
+    scrapers = scrapers.concat([{
+      id: "hub_torrent",
+      name: "Torrent Hub",
+      description: "P2P Torrent kaynaklari (Torrentio, Meteor, Peerflix, TorrentsDB, Supreme, Knaben, YTS, EZTV)",
+      version: "2.0.0",
+      author: "Lanettirr",
+      supportedTypes: ["movie", "tv"],
+      filename: "p/torrent.js",
+      enabled: true,
+      hasSettings: true,
+      contentLanguage: orderedLangs.slice(),
+    }]);
   }
   scrapers.forEach((sc, idx) => { sc.name = zwSortPrefix(idx) + sc.name; });
   return {
@@ -6474,7 +6885,9 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   const isNativeTurkish = info.originalLang === 'tr';
   const offSet = new Set((disabledRepos || []).map(s => String(s || "").toLowerCase()));
   const offPSet = new Set((disabledProvs || []).map(s => String(s || "").toLowerCase()));
-  const trGroups = langs.includes("tr") && (offSet.has("tr_cs3") || offSet.has("tr_nuvio") || offPSet.size) ? await fetchTrHubGroups() : null;
+  const offTrNuvioIds = [...offSet].filter(k => k.startsWith("tr_nuvio_"));
+  const offTrCs3Ids = [...offSet].filter(k => k.startsWith("tr_cs3_"));
+  const trGroups = langs.includes("tr") && (offSet.has("tr_cs3") || offSet.has("tr_nuvio") || offTrNuvioIds.length || offTrCs3Ids.length || offPSet.size) ? await fetchTrHubGroups() : null;
   const activeProviders = (await getProvidersForLangs(langs, disabledRepos)).filter(p => {
     if (p.meta?.id === "trhub") {
       if (offSet.has("tr_trhub") || (offSet.has("tr_cs3") && offSet.has("tr_nuvio"))) return false;
@@ -6640,12 +7053,22 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
       if (isNonAnimation && (isAnimeOnlyProvider(provObj.meta?.id) || isAnimeOnlyProvider(providerName) || (s._fromTrHub && isAnimeOnlyProvider(rawName)))) continue;
       const rawTitle = [s.title, s.quality, s.size].filter(Boolean).join(' · ') || '';
       if (isLiveStream(s, rawName, rawTitle)) continue;
-      if (s._fromTrHub && (offPSet.size || offSet.has("tr_cs3") || offSet.has("tr_nuvio"))) {
+      if (s._fromTrHub && (offPSet.size || offSet.has("tr_cs3") || offSet.has("tr_nuvio") || offTrNuvioIds.length || offTrCs3Ids.length)) {
         const pSlug = slugRepo(rawName);
         if (offPSet.has("tr_cs3:" + pSlug) || offPSet.has("tr_nuvio:" + pSlug) || offPSet.has("p:" + pSlug)) continue;
         if (trGroups) {
           if (offSet.has("tr_cs3") && trGroups.cs3Set.has(pSlug) && !trGroups.nuvioSet.has(pSlug)) continue;
           if (offSet.has("tr_nuvio") && trGroups.nuvioSet.has(pSlug) && !trGroups.cs3Set.has(pSlug)) continue;
+          if (offTrNuvioIds.length && !trGroups.cs3Set.has(pSlug)) {
+            const inOffRepo = (trGroups.nuvioRepos || []).some(nr => offSet.has(nr.id) && nr.slugSet.has(pSlug));
+            const inOnRepo = (trGroups.nuvioRepos || []).some(nr => !offSet.has(nr.id) && nr.slugSet.has(pSlug));
+            if (inOffRepo && !inOnRepo) continue;
+          }
+          if (offTrCs3Ids.length && !trGroups.nuvioSet.has(pSlug)) {
+            const inOffCs = (trGroups.cs3Repos || []).some(cr => offSet.has(cr.id) && cr.slugSet.has(pSlug));
+            const inOnCs = (trGroups.cs3Repos || []).some(cr => !offSet.has(cr.id) && cr.slugSet.has(pSlug));
+            if (inOffCs && !inOnCs) continue;
+          }
         }
       }
       const rawText = `${rawName} ${rawTitle} ${s.quality || ''}`;
@@ -6983,6 +7406,217 @@ const enc = (u, h, l, fb) => {
   return payload + '.' + signProxyPayload(payload);
 };
 const proxyUrl = (base, u, h, ext = 's.m3u8', lang = '', fb = null) => base + '/p/' + enc(u, h, lang, fb) + '/' + ext;
+function needsLiveTvHlsProxy(url) {
+  return /(?:^|\.)(?:daioncdn\.net|googlevideo\.com|live-video\.net|ttvnw\.net)\b/i.test(String(url || ""));
+}
+
+const ytLiveSessions = new Map();
+const ytSegBufCache = new Map();
+const ytSegInflight = new Map();
+const YT_SEG_CACHE_MAX = 48;
+const YT_POLL_IDLE_MS = 30000;
+const YT_POLL_INTERVAL_MS = 1600;
+
+function registerYtLiveSession(variantUrl, hdrs, res) {
+  const h = crypto.createHash('sha1').update(String(variantUrl)).digest('base64url').slice(0, 12);
+  const prev = ytLiveSessions.get(h);
+  if (prev) {
+    prev.variantUrl = variantUrl;
+    prev.headers = hdrs || {};
+    prev.res = Number(res) || prev.res || 1080;
+    prev.t = Date.now();
+    return h;
+  }
+  if (ytLiveSessions.size > 60) {
+    const oldest = ytLiveSessions.keys().next().value;
+    const oldSess = ytLiveSessions.get(oldest);
+    if (oldSess && oldSess.pollTimer) clearInterval(oldSess.pollTimer);
+    ytLiveSessions.delete(oldest);
+  }
+  ytLiveSessions.set(h, {
+    id: h,
+    variantUrl,
+    headers: hdrs || {},
+    res: Number(res) || 1080,
+    segs: new Map(),
+    window: [],
+    targetDur: 5,
+    pollTimer: null,
+    pollPromise: null,
+    t: Date.now(),
+  });
+  return h;
+}
+
+function fetchYtSegBuf(key, url, hdrs) {
+  const hit = ytSegBufCache.get(key);
+  if (hit && Date.now() - hit.t < 90000) return Promise.resolve(hit.buf);
+  const inf = ytSegInflight.get(key);
+  if (inf) return inf;
+  const p = (async () => {
+    const effH = ensureBrowserHeaders(hdrs);
+    const { res: up } = await safeFetch(url, { headers: effH, signal: AbortSignal.timeout(20000) });
+    if (!up.ok) throw Object.assign(new Error('yt seg http ' + up.status), { status: up.status });
+    const buf = await readResponseBuf(up, 16 * 1024 * 1024);
+    if (ytSegBufCache.size >= YT_SEG_CACHE_MAX) {
+      const oldest = ytSegBufCache.keys().next().value;
+      ytSegBufCache.delete(oldest);
+    }
+    ytSegBufCache.set(key, { t: Date.now(), buf });
+    return buf;
+  })().finally(() => { ytSegInflight.delete(key); });
+  ytSegInflight.set(key, p);
+  return p;
+}
+
+function refreshYtLiveSession(sess, waitWarm) {
+  if (sess.pollPromise) return sess.pollPromise;
+  const p = (async () => {
+    try {
+      const effH = ensureBrowserHeaders(sess.headers);
+      const { res: up, finalUrl } = await safeFetch(sess.variantUrl, { headers: effH, signal: AbortSignal.timeout(12000) });
+      if (!up.ok) return;
+      const txt = (await readResponseBuf(up, 1024 * 1024)).toString('utf8').replace(/^\uFEFF/, '');
+      const tdM = txt.match(/#EXT-X-TARGETDURATION:(\d+)/i);
+      const msM = txt.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/i);
+      if (tdM) sess.targetDur = Math.max(2, parseInt(tdM[1], 10) || 5);
+      let seq = msM ? parseInt(msM[1], 10) : 0;
+      const lines = txt.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+      let curDur = '5.0';
+      const fresh = [];
+      for (const l of lines) {
+        if (l.startsWith('#EXTINF:')) {
+          curDur = l.slice(8).replace(/,.*$/, '').trim() || '5.0';
+        } else if (!l.startsWith('#')) {
+          const abs = new URL(l, finalUrl || sess.variantUrl).href;
+          fresh.push({ seq, dur: curDur, url: abs });
+          sess.segs.set(seq, abs);
+          seq++;
+        }
+      }
+      if (fresh.length) {
+        const bySeq = new Map(sess.window.map(x => [x.seq, x]));
+        for (const it of fresh) bySeq.set(it.seq, it);
+        const tail = [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(-12);
+        sess.window = tail;
+        for (const k of sess.segs.keys()) {
+          if (k < tail[0].seq - 6) sess.segs.delete(k);
+        }
+        const warmTargets = waitWarm ? tail.slice(-4) : tail.slice(-3);
+        const jobs = warmTargets.map(it => fetchYtSegBuf(sess.id + ':' + it.seq, it.url, sess.headers).catch(() => null));
+        if (waitWarm) await Promise.all(jobs);
+      }
+    } catch {} finally {
+      sess.pollPromise = null;
+    }
+  })();
+  sess.pollPromise = p;
+  return p;
+}
+
+function ensureYtPoller(sess) {
+  sess.t = Date.now();
+  if (sess.pollTimer) return;
+  sess.pollTimer = setInterval(() => {
+    if (Date.now() - sess.t > YT_POLL_IDLE_MS) {
+      clearInterval(sess.pollTimer);
+      sess.pollTimer = null;
+      return;
+    }
+    refreshYtLiveSession(sess, false).catch(() => {});
+  }, YT_POLL_INTERVAL_MS);
+  if (sess.pollTimer.unref) sess.pollTimer.unref();
+}
+
+async function handleYtLiveProxy(req, res, sid, rest) {
+  const sess = ytLiveSessions.get(sid);
+  if (!sess) { json(res, 404, { error: 'yt session expired' }); return; }
+  ensureYtPoller(sess);
+  if (rest === 'master.m3u8') {
+    if (!sess.window.length) refreshYtLiveSession(sess, true).catch(() => {});
+    const h = sess.res >= 1080 ? 1080 : (sess.res >= 720 ? 720 : 480);
+    const w = h === 1080 ? 1920 : (h === 720 ? 1280 : 854);
+    const bw = h === 1080 ? 6000000 : (h === 720 ? 3000000 : 1500000);
+    const master = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=' + bw + ',RESOLUTION=' + w + 'x' + h + '\nlive.m3u8\n';
+    sendBuf(req, res, Buffer.from(master, 'utf8'), 'application/vnd.apple.mpegurl');
+    return;
+  }
+  if (rest === 'live.m3u8') {
+    try {
+      if (!sess.window.length) {
+        await refreshYtLiveSession(sess, true);
+      }
+      // Expose only segments whose tail is already buffered in RAM so Nuvio gets 0ms hits
+      let win = sess.window.slice();
+      while (win.length > 3 && !ytSegBufCache.has(sid + ':' + win[win.length - 1].seq)) {
+        win.pop();
+      }
+      const outLines = [
+        '#EXTM3U',
+        '#EXT-X-VERSION:3',
+        '#EXT-X-TARGETDURATION:' + Math.max(sess.targetDur, 2),
+        '#EXT-X-MEDIA-SEQUENCE:' + (win.length ? win[0].seq : 0),
+      ];
+      for (const it of win) {
+        outLines.push('#EXTINF:' + it.dur + ',');
+        outLines.push('seg/' + it.seq + '.ts');
+      }
+      sendBuf(req, res, Buffer.from(outLines.join('\n') + '\n', 'utf8'), 'application/vnd.apple.mpegurl');
+    } catch (e) {
+      res.writeHead(502, { 'Access-Control-Allow-Origin': '*' });
+      res.end(String(e && e.message || 'yt live error'));
+    }
+    return;
+  }
+  const sm = rest.match(/^seg\/(\d+)\.ts$/);
+  if (sm) {
+    const seqNum = parseInt(sm[1], 10);
+    const segUrl = sess.segs.get(seqNum);
+    if (!segUrl) { res.writeHead(404, { 'Access-Control-Allow-Origin': '*' }); res.end(); return; }
+    try {
+      const buf = await fetchYtSegBuf(sid + ':' + seqNum, segUrl, sess.headers);
+      const nextUrl = sess.segs.get(seqNum + 1);
+      if (nextUrl && !ytSegBufCache.has(sid + ':' + (seqNum + 1))) {
+        fetchYtSegBuf(sid + ':' + (seqNum + 1), nextUrl, sess.headers).catch(() => {});
+      }
+      sendBuf(req, res, buf, 'video/mp2t');
+    } catch (e) {
+      res.writeHead(e && e.status ? e.status : 502, { 'Access-Control-Allow-Origin': '*' });
+      res.end();
+    }
+    return;
+  }
+  res.writeHead(404, { 'Access-Control-Allow-Origin': '*' });
+  res.end();
+}
+
+function proxyLiveTvStreams(out, baseOrigin) {
+  if (!out || !Array.isArray(out.streams)) return out;
+  return Object.assign({}, out, {
+    streams: out.streams.map((s) => {
+      if (!s || !s.url || !needsLiveTvHlsProxy(s.url)) return s;
+      const hdrs = (s.headers && typeof s.headers === "object")
+        ? s.headers
+        : (s.behaviorHints && s.behaviorHints.proxyHeaders && s.behaviorHints.proxyHeaders.request) || {};
+      const cleanBh = s.behaviorHints ? Object.assign({}, s.behaviorHints) : {};
+      delete cleanBh.proxyHeaders;
+      let proxied;
+      if (/(?:^|\.)(?:googlevideo\.com|live-video\.net|ttvnw\.net)\b/i.test(String(s.url))) {
+        const qNum = parseInt(String(s.quality || '1080').replace(/[^0-9]/g, ''), 10) || 1080;
+        const sid = registerYtLiveSession(s.url, hdrs, qNum);
+        proxied = baseOrigin + '/yt/' + sid + '/master.m3u8';
+      } else {
+        proxied = proxyUrl(baseOrigin, s.url, hdrs, "s.m3u8");
+      }
+      const cloned = Object.assign({}, s, {
+        url: proxied,
+        behaviorHints: cleanBh,
+      });
+      delete cloned.headers;
+      return cloned;
+    })
+  });
+}
 function markPlayCandidateFailed(spec, reason, timedOut) {
   const fb = spec && spec.fb;
   if (!fb || !fb.pid) return;
@@ -7100,18 +7734,20 @@ function rewritePlaylist(text, srcUrl, h, base, prefLang = '') {
     if (!raw || /^(data|skd):/i.test(raw)) return raw;
     let resolved;
     try { resolved = new URL(raw, srcUrl).href; } catch { return raw; }
-    return proxyUrl(base, resolved, h, ext);
+    return proxyUrl(base, resolved, h, ext, prefLang);
   };
   let lines = cleanText.split(/\r?\n/).map(rawLine => {
     const l = rawLine.trim();
     if (!l) return l;
     if (l.startsWith('#')) {
+      if (/^#EXT-X-CUEPOINT:/i.test(l) || (/^#EXT-X-DATERANGE:/i.test(l) && /CUEPOINT-AD/i.test(l))) return '';
+      if (/^#EXTINF:\s*[\d.]+\s*$/i.test(l)) return l + ',';
       const ext = /#EXT-X-MAP:/i.test(l) ? 's.mp4' : (/#EXT-X-KEY:/i.test(l) ? 's.key' : 's.m3u8');
       return l.replace(/URI="([^"]+)"/g, (_, u) => 'URI="' + wrap(u, ext) + '"');
     }
     const segExt = /\.vtt(\?|$)/i.test(l) ? 's.vtt' : (/\.(m4s|mp4)(\?|$)/i.test(l) ? 's.mp4' : 's.ts');
     return wrap(l, isMedia ? segExt : 's.m3u8');
-  });
+  }).filter(Boolean);
   if (!isMedia) {
     const seenAudioKeys = new Set();
     const nameCountsByGroup = new Map();
@@ -7295,7 +7931,10 @@ function segmentsOf(text, limit = 2) {
   return out;
 }
 function declaredBitrate(text) {
-  const vals = [...String(text || '').matchAll(/BANDWIDTH=(\d+)/g)].map(m => +m[1]).filter(n => n >= 100000 && n <= 120000000);
+  const s = String(text || '');
+  const avgVals = [...s.matchAll(/AVERAGE-BANDWIDTH=(\d+)/g)].map(m => +m[1]).filter(n => n >= 100000 && n <= 120000000);
+  if (avgVals.length) return Math.max(...avgVals);
+  const vals = [...s.matchAll(/(?:^|[,\s])BANDWIDTH=(\d+)/g)].map(m => +m[1]).filter(n => n >= 100000 && n <= 120000000);
   return vals.length ? Math.max(...vals) : null;
 }
 function sizeFromHeaders(r) {
@@ -7305,15 +7944,16 @@ function sizeFromHeaders(r) {
   if (cl && +cl > 0) return +cl;
   return null;
 }
-async function headSize(url, headers) {
+async function headSize(url, headers, timeoutMs = 7000) {
   const base = ensureBrowserHeaders(headers);
+  const to = Math.max(800, Number(timeoutMs) || 7000);
   try {
-    const { res: r } = await safeFetch(url, { method: 'HEAD', headers: base, signal: AbortSignal.timeout(7000) });
+    const { res: r } = await safeFetch(url, { method: 'HEAD', headers: base, signal: AbortSignal.timeout(to) });
     const n = sizeFromHeaders(r);
     if (n) return n;
   } catch {}
   try {
-    const { res: r } = await safeFetch(url, { headers: { ...base, Range: 'bytes=0-0' }, signal: AbortSignal.timeout(8000) });
+    const { res: r } = await safeFetch(url, { headers: { ...base, Range: 'bytes=0-0' }, signal: AbortSignal.timeout(to) });
     const n = sizeFromHeaders(r);
     try { await r.body?.cancel(); } catch {}
     return n;
@@ -7489,6 +8129,10 @@ function sendBuf(req, res, buf, type) {
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'; sandbox",
   };
+  if (/mpegurl/i.test(String(type || ''))) {
+    base['Cache-Control'] = 'no-store, no-cache, must-revalidate';
+    base['Pragma'] = 'no-cache';
+  }
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (m && (m[1] !== '' || m[2] !== '')) {
     let start = m[1] === '' ? Math.max(0, len - +m[2]) : +m[1];
@@ -7547,7 +8191,8 @@ async function fetchBody(u, h, extSignal) {
     const { res: r, finalUrl } = await safeFetch(u, { headers: effH, signal: AbortSignal.timeout(30000) });
     if (!r.ok) throw Object.assign(new Error('upstream ' + r.status), { status: r.status });
     const v = { t: Date.now(), buf: await readResponseBuf(r, 16 * 1024 * 1024), ct: r.headers.get('content-type'), finalUrl: finalUrl || u };
-    if (v.buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, v);
+    const isLiveM3u = v.buf.length < 512 * 1024 && v.buf.subarray(0, 32).toString('utf8').replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U') && !v.buf.includes(Buffer.from('#EXT-X-ENDLIST'));
+    if (!isLiveM3u && v.buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, v);
     return v;
   });
   if (!extSignal) return sharedPromise;
@@ -7562,6 +8207,23 @@ async function fetchBody(u, h, extSignal) {
   });
 }
 
+async function pipeProxyBody(up, res) {
+  if (res.destroyed || res.writableEnded || !up.body) { if (!res.writableEnded && !res.destroyed) res.end(); return; }
+  const src = Readable.fromWeb(up.body);
+  const ce = String(up.headers.get('content-encoding') || '').split(',')[0].trim().toLowerCase();
+  let decomp = null;
+  if (ce === 'gzip' || ce === 'x-gzip') decomp = zlib.createGunzip();
+  else if (ce === 'deflate') decomp = zlib.createInflate();
+  else if (ce === 'br') decomp = zlib.createBrotliDecompress();
+  const onClose = () => { if (!res.writableEnded) { try { src.destroy(); } catch {} if (decomp) { try { decomp.destroy(); } catch {} } } };
+  res.once('close', onClose);
+  await new Promise((resolve) => {
+    const done = () => { res.removeListener('close', onClose); resolve(); };
+    if (decomp) pipeline(src, decomp, res, done);
+    else pipeline(src, res, done);
+  });
+}
+
 async function handleProxy(req, res, token) {
   const spec = verifyProxyToken(token);
   if (!spec) {
@@ -7570,14 +8232,16 @@ async function handleProxy(req, res, token) {
     res.end(msg);
     return;
   }
+  const ac = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
   if (!(await resolveAllowedProxyUrl(spec.u))) {
+    if (ac.signal.aborted || res.destroyed || res.writableEnded) return;
     const msg = Buffer.from('Forbidden proxy target');
     res.writeHead(403, { 'Content-Length': msg.length, 'Access-Control-Allow-Origin': '*' });
     res.end(msg);
     return;
   }
-  const ac = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+  if (ac.signal.aborted || res.destroyed || res.writableEnded) return;
   const base = safeOrigin(req);
   try {
     const effH = ensureBrowserHeaders(spec.h);
@@ -7600,7 +8264,9 @@ async function handleProxy(req, res, token) {
       }
       if (!up.ok && up.status !== 206 && up.status !== 416) {
         markPlayCandidateFailed(spec, 'proxy_http_' + up.status, false);
+        telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: up.status, msg: 'upstream ' + up.status });
       }
+      if (ac.signal.aborted || res.destroyed || res.writableEnded) { try { await up.cancel?.(); } catch {} return; }
       const outH = {
         'Access-Control-Allow-Origin': '*',
         'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes',
@@ -7616,10 +8282,7 @@ async function handleProxy(req, res, token) {
       if (!outH['content-type']) outH['content-type'] = 'application/octet-stream';
       res.writeHead(up.status, outH);
       if (req.method === 'HEAD' || !up.body) { res.end(); return; }
-      const src = Readable.fromWeb(up.body);
-      const onClose = () => { if (!res.writableEnded) { try { src.destroy(); } catch {} } };
-      res.once('close', onClose);
-      await new Promise((resolve) => pipeline(src, res, () => { res.removeListener('close', onClose); resolve(); }));
+      await pipeProxyBody(up, res);
       return;
     }
     let r;
@@ -7650,12 +8313,13 @@ async function handleProxy(req, res, token) {
           if (hv) outH[hk] = hk === 'content-type' ? sanitizeProxyContentType(hv) : hv;
         }
         if (!outH['content-type']) outH['content-type'] = 'application/octet-stream';
+        if (/\.ts(\?|$)/i.test(reqUrlStr) && (!outH['content-type'] || outH['content-type'] === 'application/octet-stream')) {
+          outH['content-type'] = 'video/mp2t';
+        }
+        if (ac.signal.aborted || res.destroyed || res.writableEnded) { try { await up.cancel?.(); } catch {} return; }
         res.writeHead(up.status, outH);
         if (req.method === 'HEAD' || !up.body) { res.end(); return; }
-        const src = Readable.fromWeb(up.body);
-        const onClose = () => { if (!res.writableEnded) { try { src.destroy(); } catch {} } };
-        res.once('close', onClose);
-        await new Promise((resolve) => pipeline(src, res, () => { res.removeListener('close', onClose); resolve(); }));
+        await pipeProxyBody(up, res);
         return;
       }
       const buf = await readResponseBuf(up, BODY_CACHE_MAX_ITEM_BYTES);
@@ -7689,7 +8353,7 @@ async function handleProxy(req, res, token) {
     }
     sendBuf(req, res, body, body[0] === 0x47 ? 'video/mp2t' : (r.ct || 'application/octet-stream'));
   } catch (e) {
-    if (ac.signal.aborted || res.writableEnded) return;
+    if (ac.signal.aborted || res.destroyed || res.writableEnded) return;
     const isTo = e?.name === 'TimeoutError' || e?.name === 'AbortError' || /timeout|abort/i.test(String(e?.message || ''));
     markPlayCandidateFailed(spec, e?.status ? ('proxy_http_' + e.status) : (isTo ? 'proxy_timeout' : 'proxy_error'), isTo);
     const msg = Buffer.from(String(e?.message || e || 'proxy error'));
@@ -7861,6 +8525,8 @@ function compareSemver(a, b) {
   return 0;
 }
 
+function isAndroidApkEnv() { return process.env.IS_ANDROID_APK === "1"; }
+function canSelfUpdateNow() { return Boolean(resolveUpdaterScript()) || isAndroidApkEnv(); }
 function resolveUpdaterScript() {
   const custom = (process.env.LANETTIRR_UPDATER || "").trim();
   if (custom && fs.existsSync(custom)) {
@@ -7949,7 +8615,7 @@ function readUpdateStatus() {
 
 async function checkRemoteUpdate(force = false) {
   const currentVersion = getLocalVersion();
-  const canSelfUpdate = Boolean(resolveUpdaterScript());
+  const canSelfUpdate = canSelfUpdateNow();
   const repoUrl = "https://github.com/" + UPDATE_REPO;
   if (!force && updateCheckCache && (Date.now() - updateCheckCache.at < UPDATE_CHECK_TTL)) {
     const cached = Object.assign({}, updateCheckCache.data, {
@@ -8001,7 +8667,8 @@ function startSelfUpdate(targetVersion) {
   const cur = readUpdateStatus();
   if (cur.running) return { ok: false, status: 409, error: "already_running", update: cur };
   const upd = resolveUpdaterScript();
-  if (!upd) return { ok: false, status: 400, error: "updater_not_found" };
+  const androidOta = !upd && isAndroidApkEnv();
+  if (!upd && !androidOta) return { ok: false, status: 400, error: "updater_not_found" };
   const statusFile = getUpdateStatusFile();
   const curVer = getLocalVersion();
   const cleanTarget = String(targetVersion || "").trim().replace(/^v/i, "");
@@ -8023,6 +8690,32 @@ function startSelfUpdate(targetVersion) {
   };
   writeUpdateStatusFile(initStatus);
   updateCheckCache = null;
+  if (androidOta) {
+    telemetry.recordFeatureRequest("ota_update");
+    const bbPort = parseInt(process.env.BB_PORT || "7200", 10) || 7200;
+    const token = String(process.env.CS_HOST_TOKEN || "").trim();
+    const payload = JSON.stringify({ targetVersion: cleanTarget || "" });
+    const req = http.request({ hostname: "127.0.0.1", port: bbPort, path: "/ota/start", method: "POST", headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload), "X-CS-Host-Token": token } }, (resp) => {
+      let body = "";
+      resp.on("data", (d) => { body += String(d); });
+      resp.on("end", () => {
+        if (resp.statusCode && resp.statusCode >= 400) {
+          let errMsg = "OTA trigger HTTP " + resp.statusCode;
+          try { const j = JSON.parse(body); if (j && j.error) errMsg = String(j.error); } catch {}
+          telemetry.recordDiagEvent({ kind: "ota_err", status: resp.statusCode, msg: errMsg });
+          try { writeUpdateStatusFile(Object.assign({}, initStatus, { running: false, stage: "error", error: errMsg, updatedAt: new Date().toISOString() })); } catch {}
+        }
+      });
+    });
+    req.setTimeout(10000, () => { req.destroy(new Error("OTA trigger timeout")); });
+    req.on("error", (err) => {
+      telemetry.recordDiagEvent({ kind: "ota_err", msg: String(err && err.message ? err.message : err) });
+      try { writeUpdateStatusFile(Object.assign({}, initStatus, { running: false, stage: "error", error: String(err && err.message ? err.message : err), updatedAt: new Date().toISOString() })); } catch {}
+    });
+    req.end(payload);
+    return { ok: true, status: 200, started: true, update: initStatus };
+  }
+  telemetry.recordFeatureRequest("self_update");
   const { spawn } = require("child_process");
   let cmd, args;
   if (upd.type === "ps1") {
@@ -8142,7 +8835,7 @@ const AUTO_UPDATE_INTERVAL_MS = Math.max(5 * 60 * 1000, (parseInt(process.env.AU
 async function runAutoUpdateCheck(reason) {
   if (autoUpdateInFlight) return { skipped: "in_flight" };
   if (!loadAutoUpdatePref()) return { skipped: "disabled" };
-  if (!resolveUpdaterScript()) return { skipped: "no_updater" };
+  if (!canSelfUpdateNow()) return { skipped: "no_updater" };
   if (readUpdateStatus().running) return { skipped: "already_running" };
   autoUpdateInFlight = true;
   try {
@@ -8628,6 +9321,20 @@ async function handleHttpRequest(req, res) {
     adminJson(res, 200, { ok: true, items: liveTv.getCustomM3uSummaries() });
     return;
   }
+  if (adminApiPath === "/api/kick-twitch-channels" && req.method === "GET") {
+    try {
+      const u = new URL(req.url, origin);
+      const rawLangs = String(u.searchParams.get("langs") || "").trim();
+      const reqLangs = rawLangs
+        ? rawLangs.split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
+        : (parseConfig(loadSavedConfigStr()).langs || ["tr", "en"]);
+      const byLang = await liveTv.getKickTwitchUiIndex(reqLangs);
+      adminJson(res, 200, { ok: true, byLang });
+    } catch (e) {
+      adminJson(res, 200, { ok: true, byLang: {} });
+    }
+    return;
+  }
   if (adminApiPath === "/api/custom-m3u/add" && req.method === "POST") {
     try {
       const p = await readJsonBody(req, 2.2 * 1024 * 1024);
@@ -8741,11 +9448,14 @@ async function handleHttpRequest(req, res) {
       force = (f === "1" || f === "true");
     } catch {}
     const info = await checkRemoteUpdate(force);
-    adminJson(res, 200, Object.assign({}, info, { autoUpdate: loadAutoUpdatePref(), isAndroidApk: process.env.IS_ANDROID_APK === "1" }));
+    if (force && info && info.ok && info.updateAvailable && loadAutoUpdatePref() && canSelfUpdateNow() && !readUpdateStatus().running) {
+      setTimeout(() => { runAutoUpdateCheck("manual-check").catch(() => {}); }, 250);
+    }
+    adminJson(res, 200, Object.assign({}, info, { autoUpdate: loadAutoUpdatePref(), isAndroidApk: isAndroidApkEnv() }));
     return;
   }
   if (adminApiPath === "/api/update/status" && req.method === "GET") {
-    adminJson(res, 200, Object.assign({ ok: true, canSelfUpdate: Boolean(resolveUpdaterScript()), autoUpdate: loadAutoUpdatePref(), isAndroidApk: process.env.IS_ANDROID_APK === "1" }, readUpdateStatus()));
+    adminJson(res, 200, Object.assign({ ok: true, canSelfUpdate: canSelfUpdateNow(), autoUpdate: loadAutoUpdatePref(), isAndroidApk: isAndroidApkEnv() }, readUpdateStatus()));
     return;
   }
   if (adminApiPath === "/api/update/auto" && req.method === "POST") {
@@ -8896,7 +9606,9 @@ async function handleHttpRequest(req, res) {
           return { cand, isHls: chk.isHls };
         }
         console.log("[FAILOVER] Blacklisted " + plan.mediaKey + " | " + cand.provider + " (" + chk.reason + ") -> next candidate");
+        telemetry.recordFeatureRequest('failover');
         telemetry.recordDiagEvent({ kind: 'failover', slug: plan.lang || '', provider: cand.provider || '', media: plan.mediaKey || '', msg: String(chk.reason || 'failed') });
+        if (cand.provider) telemetry.recordProviderError(cand.provider);
         addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: cand.provider, url: cand.url, reason: chk.timedOut ? "auto_timeout" : "auto_error" });
       }
       return null;
@@ -8912,12 +9624,43 @@ async function handleHttpRequest(req, res) {
       const needsHeaderProxy = !isHls && cand.headers && Object.keys(cand.headers).length > 0;
       const targetUrl = isHls
         ? proxyUrl(origin, cand.url, effHdrs, "s.m3u8", plan.lang || "", fbMeta)
-        : (needsHeaderProxy ? proxyUrl(origin, cand.url, effHdrs, "s.mp4", "", fbMeta) : cand.url);
+        : (needsHeaderProxy ? proxyUrl(origin, cand.url, effHdrs, "s.mp4", plan.lang || "", fbMeta) : cand.url);
       res.writeHead(302, { Location: targetUrl, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
       res.end();
       return;
     }
     json(res, 503, { error: "no working candidate" });
+    return;
+  }
+  const ltvThumbM = url.match(/^\/api\/livetv\/thumb\/([a-z0-9_]+)\/([a-z0-9_-]+)\.jpg$/i);
+  if (ltvThumbM) {
+    try {
+      const thumb = await liveTv.getChannelThumb(decodeURIComponent(ltvThumbM[1]), decodeURIComponent(ltvThumbM[2]));
+      if (thumb && thumb.buf) {
+        res.writeHead(200, { "Content-Type": thumb.contentType || "image/jpeg", "Cache-Control": "public, max-age=120", "Content-Length": String(thumb.buf.length), "Access-Control-Allow-Origin": "*" });
+        res.end(thumb.buf);
+        return;
+      }
+      if (thumb && thumb.redirect) {
+        if (thumb.redirect.startsWith("data:image/svg+xml,")) {
+          const svg = decodeURIComponent(thumb.redirect.slice("data:image/svg+xml,".length));
+          res.writeHead(200, { "Content-Type": "image/svg+xml; charset=utf-8", "Content-Security-Policy": "sandbox; default-src 'none'", "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=120", "Access-Control-Allow-Origin": "*" });
+          res.end(svg);
+          return;
+        }
+        if (/^https?:\/\//i.test(thumb.redirect) && (await resolvePublicScraperUrl(thumb.redirect))) {
+          res.writeHead(302, { Location: thumb.redirect, "Cache-Control": "public, max-age=120" });
+          res.end();
+          return;
+        }
+      }
+    } catch {}
+    res.writeHead(404); res.end();
+    return;
+  }
+  const torStreamM = url.match(/^\/tor-stream\/([a-f0-9]+_(?:\d+|auto))$/i);
+  if (torStreamM) {
+    await torHttp.handleRequest(req, res, torStreamM[1]);
     return;
   }
   const muxM = url.match(/^\/mux\/(mx_[a-z0-9]+)\/([a-z0-9_.-]+)$/i);
@@ -8964,6 +9707,8 @@ async function handleHttpRequest(req, res) {
       telemetryState: telemetry.getUiState(),
       networkState: getNetworkUiState(),
       adminToken: ADMIN_CSRF_TOKEN,
+        liveTvIndex: liveTv.getUiChannelIndex(),
+      torrentSources: TORRENT_SOURCES,
     });
     const etag = 'W/"' + crypto.createHash("sha1").update(html).digest("hex") + '"';
     const baseHdrs = {
@@ -8972,7 +9717,8 @@ async function handleHttpRequest(req, res) {
       "ETag": etag,
       "Vary": "Accept-Encoding, Accept-Language",
       "X-Content-Type-Options": "nosniff",
-      "X-Frame-Options": "SAMEORIGIN",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy": "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
       "Referrer-Policy": "no-referrer",
     };
     if (req.headers["if-none-match"] === etag) {
@@ -9010,7 +9756,6 @@ async function handleHttpRequest(req, res) {
   if (routeUrl === "/manifest.json") {
     if (!catalogOnly) {
       await ensureProviders({ needEn: langsNeedEnRepos(cfg.langs || ["en", "tr"]) });
-      if (!stremioMeta) { json(res, 503, { error:"Loading providers, retry in 30s" }); return; }
     }
     const effManifestCfg = cfgRaw ? cfg : parseConfig(loadSavedConfigStr());
     json(res, 200, manifestForConfig(effManifestCfg, { catalogOnly }));
@@ -9106,7 +9851,7 @@ async function handleHttpRequest(req, res) {
       const page = Math.max(1, Math.min(20, parseInt(q.get("page") || "1", 10) || 1));
       const skip = (page - 1) * 20;
       const orderedLangs = orderHubLangs(effCfg);
-      const defs = trCatalog.getCatalogDefs(effCfg.trCatList, orderedLangs).slice(0, 14);
+      const defs = trCatalog.getCatalogDefs(effCfg.trCatList, orderedLangs, { langMode: effCfg.trCatLangs, mergeTypes: effCfg.trCatMerge }).slice(0, 14);
       const rows = await Promise.all(defs.map(async (d) => {
         try {
           const out = await trCatalog.getCatalogMetas(d.id, d.type, { skip, langs: orderedLangs });
@@ -9141,15 +9886,15 @@ async function handleHttpRequest(req, res) {
 
   if (routeUrl === "/cs3/livetv/home" && req.method === "GET") {
     const effCfg = routePrefix ? cfg : parseConfig(loadSavedConfigStr());
-    if (!effCfg.liveTv) {
+    if (!effCfg.liveTv && !effCfg.kickTwitch) {
       json(res, 200, { enabled: false, hasNext: false, lists: [] });
       return;
     }
     try {
-      const defs = liveTv.getCatalogDefs(orderHubLangs(effCfg), LANG_CATALOG);
+      const defs = liveTv.getCatalogDefs(orderHubLangs(effCfg), LANG_CATALOG, { includeTv: effCfg.liveTv !== false, kickTwitch: effCfg.kickTwitch !== false, ktPlats: effCfg.ktPlats, offLtv: effCfg.offLtv, ltvCats: effCfg.ltvCats });
       const rows = await Promise.all(defs.map(async (d) => {
         try {
-          const out = await liveTv.getCatalogMetas(d.id, { skip: 0 });
+          const out = await liveTv.getCatalogMetas(d.id, { skip: 0, offLtv: effCfg.offLtv, ltvCats: effCfg.ltvCats, ktPlats: effCfg.ktPlats, origin });
           const items = (out && Array.isArray(out.metas) ? out.metas : []).map((m) => ({
             id: m.id,
             name: m.name || "",
@@ -9171,15 +9916,15 @@ async function handleHttpRequest(req, res) {
 
   if (routeUrl === "/cs3/livetv/search" && req.method === "GET") {
     const effCfg = routePrefix ? cfg : parseConfig(loadSavedConfigStr());
-    if (!effCfg.liveTv) { json(res, 200, { items: [] }); return; }
+    if (!effCfg.liveTv && !effCfg.kickTwitch) { json(res, 200, { items: [] }); return; }
     try {
       const q = new URL(req.url, origin).searchParams;
       const query = (q.get("q") || "").trim();
       if (!query) { json(res, 200, { items: [] }); return; }
-      const defs = liveTv.getCatalogDefs(orderHubLangs(effCfg), LANG_CATALOG);
+      const defs = liveTv.getCatalogDefs(orderHubLangs(effCfg), LANG_CATALOG, { includeTv: effCfg.liveTv !== false, kickTwitch: effCfg.kickTwitch !== false, ktPlats: effCfg.ktPlats, offLtv: effCfg.offLtv, ltvCats: effCfg.ltvCats });
       const seen = new Set();
       const items = [];
-      const results = await Promise.all(defs.map((d) => liveTv.getCatalogMetas(d.id, { search: query }).catch(() => ({ metas: [] }))));
+      const results = await Promise.all(defs.map((d) => liveTv.getCatalogMetas(d.id, { search: query, offLtv: effCfg.offLtv, ltvCats: effCfg.ltvCats, ktPlats: effCfg.ktPlats, origin }).catch(() => ({ metas: [] }))));
       for (const out of results) {
         for (const m of (out && Array.isArray(out.metas) ? out.metas : [])) {
           if (!m || !m.id || seen.has(m.id)) continue;
@@ -9215,10 +9960,18 @@ async function handleHttpRequest(req, res) {
 
   if (routeUrl === "/cs3/livetv/streams" && req.method === "GET") {
     try {
+      const effCfg = routePrefix ? cfg : parseConfig(loadSavedConfigStr());
       const q = new URL(req.url, origin).searchParams;
       const id = (q.get("id") || "").trim();
       if (!id) { json(res, 200, { streams: [] }); return; }
-      const out = await liveTv.getChannelStreams(id);
+      const out = proxyLiveTvStreams(await liveTv.getChannelStreams(id, {
+        quals: effCfg.quals,
+        qlimMode: effCfg.qlimMode,
+        qlimAll: effCfg.qlimAll,
+        qlimMap: effCfg.qlimMap,
+        hubLim: effCfg.hubLim,
+        sortRules: effCfg.sortRules,
+      }), origin);
       const streams = (out && Array.isArray(out.streams) ? out.streams : []).map((s) => {
         const hdrs = (s.headers && typeof s.headers === "object")
           ? s.headers
@@ -9389,6 +10142,9 @@ async function handleHttpRequest(req, res) {
           genre: q.get("genre") || "",
           search: q.get("search") || "",
           skip: q.get("skip") || "0",
+          offLtv: cfg.offLtv,
+          ltvCats: cfg.ltvCats,
+          ktPlats: cfg.ktPlats,
         });
         json(res, 200, out);
       } else if (kind === "meta") {
@@ -9440,7 +10196,47 @@ async function handleHttpRequest(req, res) {
         json(res, 200, []);
         return;
       }
+      if (slug === "torrent") {
+        if (!effCfg.torOn) { json(res, 200, []); return; }
+        let imdbId = /^tt\d+$/i.test(cleanId) ? cleanId : "";
+        let titleQuery = "";
+        let torYear = "";
+        const info = await getTmdbInfo(cleanId, stType === "series" ? "tv" : "movie").catch(() => null);
+        if (!imdbId && info && info.imdbId) imdbId = info.imdbId;
+        if (info && info.title) titleQuery = info.title;
+        if (info && info.releaseDate) torYear = String(info.releaseDate).slice(0, 4);
+        if (!imdbId) { json(res, 200, []); return; }
+        const torStreams = await torrentMgr.getTorrentStreams({
+          imdbId,
+          mediaType: stType,
+          season: se,
+          episode: ep,
+          titleQuery,
+          year: torYear,
+          cfg: effCfg,
+          target: "nuvio",
+          includeMeta: true,
+        }).catch(() => []);
+        const expDurSec = (info && Number(info.runtimeMin) > 5) ? (Number(info.runtimeMin) * 60) : null;
+        const formattedTor = (Array.isArray(torStreams) ? torStreams : []).map((rawTs, idx) => {
+          const cand = wrapTorrentCandidate(rawTs, "", expDurSec, stType === "series");
+          const disp = buildVerifiedStreamDisplay(cand, "Torrent Hub");
+          return Object.assign({}, cand._torStream, {
+            name: zwSortPrefix(idx) + disp.name,
+            title: disp.title,
+            quality: disp.quality,
+          });
+        });
+        json(res, 200, formattedTor);
+        return;
+      }
       if (slug !== "mix" && ((mixHubEnabled && effCfg.mixOnly) || !LANG_CATALOG[slug] || !orderedLangs.includes(slug))) {
+        json(res, 200, []);
+        return;
+      }
+      const unrel = await isTmdbUnreleased(cleanId, stType, se, ep).catch(() => ({ unreleased: false, date: null }));
+      if (unrel && unrel.unreleased) {
+        console.log(`[UNRELEASED] ${slug} ${stType}|${sid} release=${unrel.date} -> 0 streams`);
         json(res, 200, []);
         return;
       }
@@ -9467,6 +10263,7 @@ async function handleHttpRequest(req, res) {
       mediaKey = stType + "|" + sid;
       let picked = [];
       let allVerPool = [];
+      let inlineExpDurSec = null;
 
       if (slug === "mix") {
         const targetLangs = resolveMixTargetLanguages(effCfg, orderedLangs);
@@ -9514,6 +10311,7 @@ async function handleHttpRequest(req, res) {
         const prioritizedLangs = [...primaryQueue, ...variantQueue];
         const rawMixConc = manyLangs ? 6 : Math.max(1, orderedLangs.length);
         const mixConcurrency = IS_TERMUX ? Math.min(2, rawMixConc) : IS_LOW_MEM ? Math.min(4, rawMixConc) : rawMixConc;
+        const torMixProm = effCfg.torOn ? fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, null, null).catch(() => []) : Promise.resolve([]);
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
           if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
           try {
@@ -9537,12 +10335,20 @@ async function handleHttpRequest(req, res) {
         let mixOrigLang = null;
         for (const [lc, entry] of hubEntries) {
           if (!mixExpectedDurSec && entry?.expectedDurationSec > 60) mixExpectedDurSec = entry.expectedDurationSec;
+          if (!inlineExpDurSec && entry?.expectedDurationSec > 60) inlineExpDurSec = entry.expectedDurationSec;
           if (!mixOrigLang && entry?.origLang) mixOrigLang = entry.origLang;
           for (const s of filterLiveStreams(entry.allVerified)) {
             if (!s || !s.url || isTorrentStream(s)) continue;
             if (!s._hubLang) s._hubLang = lc;
             if (!s._origLang && entry?.origLang) s._origLang = entry.origLang;
             allCands.push(s);
+          }
+        }
+        if (effCfg.torOn) {
+          const torMixCands = await torMixProm;
+          for (const tc of torMixCands) {
+            if (mixOrigLang && !tc._origLang) tc._origLang = mixOrigLang;
+            allCands.push(tc);
           }
         }
         if (mixOrigLang) for (const s of allCands) if (!s._origLang) s._origLang = mixOrigLang;
@@ -9552,6 +10358,7 @@ async function handleHttpRequest(req, res) {
         const compatCands = allCands.filter(v => !v._muxIncompatible);
         if (compatCands.length) allCands = compatCands;
         annotateDurationMismatches(allCands, mixExpectedDurSec, stType === "series");
+        allCands = allCands.filter(v => !v._isFakeShort);
         const validDurCands = allCands.filter(v => !v._wrongEpisode && !v._durationMismatch);
         if (validDurCands.length) allCands = validDurCands;
         const maxMixCards = Math.min(3, Math.max(1, Number.isInteger(effCfg.mixLim) ? effCfg.mixLim : 1));
@@ -9599,6 +10406,7 @@ async function handleHttpRequest(req, res) {
         const curHub = await getEnrichedHubStreams(stType, sid, slug, hubEffCfg, { enrichDeadlineAt: hardReqDeadlineAt - 4500 });
         picked = filterLiveStreams(curHub.picked);
         allVerPool = filterLiveStreams(curHub.allVerified);
+        if (curHub?.expectedDurationSec > 60) inlineExpDurSec = curHub.expectedDurationSec;
 
         const shouldInjectHubMix = effCfg.mixOn && effCfg.mixMode === "hub" && orderedLangs.length >= 2
           && (effCfg.mixScope === "all" || effCfg.mixLangs.includes(slug));
@@ -9622,11 +10430,16 @@ async function handleHttpRequest(req, res) {
               allCands.push(s);
             }
           }
+          if (effCfg.torOn) {
+            const torMixCands = await fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, hubExpectedDurSec, hubOrigLang).catch(() => []);
+            for (const tc of torMixCands) allCands.push(tc);
+          }
           if (hubOrigLang) for (const s of allCands) if (!s._origLang) s._origLang = hubOrigLang;
           allCands = filterLiveStreams(allCands);
           const hubMixProbeMs = Math.max(1200, Math.min(3500, (hardReqDeadlineAt - 1200) - Date.now()));
           allCands = await probeTopMixCandidates(allCands, stType === "series", hubEffCfg, mediaKey, 8, hubMixProbeMs);
           annotateDurationMismatches(allCands, hubExpectedDurSec, stType === "series");
+          allCands = allCands.filter(v => !v._isFakeShort);
           const validHubVids = allCands.filter(v => !v._wrongEpisode && !v._durationMismatch);
           if (validHubVids.length) allCands = validHubVids;
           const bestVideo = allCands[0] || null;
@@ -9655,14 +10468,40 @@ async function handleHttpRequest(req, res) {
 
       picked = filterLiveStreams(picked);
       allVerPool = filterLiveStreams(allVerPool);
+      const shouldInjectInlineTor = Boolean(effCfg.torOn && effCfg.torMode === "inline") &&
+        !(mixHubEnabled && effCfg.mixOnly) &&
+        slug === orderedLangs[0];
+      if (shouldInjectInlineTor) {
+        let torImdb = /^tt\d+$/i.test(cleanId) ? cleanId : "";
+        let torTitle = "";
+        let torYear = "";
+        const info = await getTmdbInfo(cleanId, stType === "series" ? "tv" : "movie").catch(() => null);
+        if (!torImdb && info && info.imdbId) torImdb = info.imdbId;
+        if (info && info.title) torTitle = info.title;
+        if (info && info.releaseDate) torYear = String(info.releaseDate).slice(0, 4);
+        if (torImdb) {
+          const torList = await torrentMgr.getTorrentStreams({
+            imdbId: torImdb,
+            mediaType: stType,
+            season: se,
+            episode: ep,
+            titleQuery: torTitle,
+            year: torYear,
+            cfg: effCfg,
+            target: "nuvio",
+            includeMeta: true,
+          }).catch(() => []);
+          picked = mergeAndCapInlineTorrents(picked, torList, effCfg, slug === "mix" ? "" : slug, inlineExpDurSec, stType === "series");
+        }
+      }
       let planId = null;
-      const hasDirectPlayables = picked.some(x => x && !x._isMergedMux);
+      const hasDirectPlayables = picked.some(x => x && !x._isMergedMux && !x._isTorrent);
       if (effCfg.failover && hasDirectPlayables) {
         planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
-        const allVer = allVerPool.filter(x => x && !x._isMergedMux);
+        const allVer = allVerPool.filter(x => x && !x._isMergedMux && !x._isTorrent);
         const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
         const slots = picked.map(prim => {
-          if (prim._isMergedMux) return [];
+          if (prim._isMergedMux || prim._isTorrent) return [];
           const pRes = prim._realRes || detectResolution(prim.name) || "720p";
           const pRank = RES_RANK[pRes] ?? 3;
           const rest = allVer.filter(x => x.url !== prim.url).slice().sort((a, b) => {
@@ -9681,6 +10520,13 @@ async function handleHttpRequest(req, res) {
       }
       const out = picked.map((s, idx) => {
           const disp = buildVerifiedStreamDisplay(s, slug === "mix" ? "Mix Hub" : (slug.toUpperCase() + " Hub"));
+          if (s._isTorrent && s._torStream) {
+            return Object.assign({}, s._torStream, {
+              name: zwSortPrefix(idx) + disp.name,
+              title: disp.title,
+              quality: disp.quality,
+            });
+          }
           if (s._isMergedMux) {
             return {
               name: zwSortPrefix(idx) + disp.name,
@@ -9704,6 +10550,11 @@ async function handleHttpRequest(req, res) {
       await sendOrdered(out);
       const hubDurMs = Date.now() - hubStartMs;
       telemetry.recordHubRequest({ slug, ms: hubDurMs, streamCount: out.length, ok: true, mediaType: stType });
+      if (slug === 'torrent') telemetry.recordFeatureRequest('torrent');
+      for (const sItem of out.slice(0, 12)) {
+        const pName = String(sItem?.provider || sItem?.name || '').split(/[\n·|]/)[0].trim();
+        if (pName) telemetry.recordStreamProvider(pName, 1);
+      }
       if (hubDurMs >= 8000 || out.length === 0) {
         telemetry.recordDiagEvent({ kind: out.length === 0 ? 'hub_empty' : 'hub_slow', slug, media: mediaKey, ms: hubDurMs, msg: 'streams=' + out.length });
       }
@@ -9749,6 +10600,7 @@ async function handleHttpRequest(req, res) {
         }
       }
       extra.langs = orderHubLangs(cfg);
+      telemetry.recordFeatureRequest('catalog');
       json(res, 200, await trCatalog.getCatalogMetas(catId, extra.type || tp, extra));
     } catch { json(res, 200, { metas: [] }); }
     return;
@@ -9765,6 +10617,11 @@ async function handleHttpRequest(req, res) {
           if (eq > 0) extra[seg.slice(0, eq)] = seg.slice(eq + 1);
         }
       }
+      extra.offLtv = cfg.offLtv;
+      extra.ltvCats = cfg.ltvCats;
+      extra.ktPlats = cfg.ktPlats;
+      extra.origin = origin;
+      telemetry.recordFeatureRequest(String(catId).includes('_kt_') ? 'kickTwitch' : 'liveTv');
       json(res, 200, await liveTv.getCatalogMetas(catId, extra));
     } catch { json(res, 200, { metas: [] }); }
     return;
@@ -9781,7 +10638,15 @@ async function handleHttpRequest(req, res) {
   if (streamLtvM) {
     try {
       telemetry.recordClientRequest("stremio", "tv");
-      json(res, 200, await liveTv.getChannelStreams(decodeURIComponent(streamLtvM[1])));
+      telemetry.recordFeatureRequest(String(streamLtvM[1] || '').includes('kt') ? 'kickTwitch' : 'liveTv');
+      json(res, 200, proxyLiveTvStreams(await liveTv.getChannelStreams(decodeURIComponent(streamLtvM[1]), {
+        quals: cfg.quals,
+        qlimMode: cfg.qlimMode,
+        qlimAll: cfg.qlimAll,
+        qlimMap: cfg.qlimMap,
+        hubLim: cfg.hubLim,
+        sortRules: cfg.sortRules,
+      }), origin));
     } catch { json(res, 200, { streams: [] }); }
     return;
   }
@@ -9800,30 +10665,80 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
+  const metaVodM = routeUrl.match(/^\/meta\/(movie|series)\/([^/]+)\.json$/i);
+  if (metaVodM) {
+    try {
+      const mType = metaVodM[1].toLowerCase();
+      const mId = decodeURIComponent(metaVodM[2]);
+      const effMetaCfg = routePrefix ? cfg : parseConfig(loadSavedConfigStr());
+      json(res, 200, await trCatalog.getTitleMeta(mType, mId, orderHubLangs(effMetaCfg)));
+    } catch {
+      json(res, 200, { meta: null });
+    }
+    return;
+  }
+
   const m = routeUrl.match(/^\/stream\/(movie|series)\/(.+)\.json$/);
   if (m) {
       if (catalogOnly) { json(res, 200, { streams: [] }); return; }
       const stremioStartMs = Date.now();
       telemetry.recordClientRequest('stremio', m[1]);
+      const sid = decodeURIComponent(m[2]);
+      const sidParts = sid.split(':');
+      const baseTmdbOrImdb = sidParts[0] === 'tmdb' ? sidParts[1] : sidParts[0];
+      const sNum = sidParts[0] === 'tmdb' ? sidParts[2] : sidParts[1];
+      const eNum = sidParts[0] === 'tmdb' ? sidParts[3] : sidParts[2];
+      const unrel = await isTmdbUnreleased(baseTmdbOrImdb, m[1], sNum, eNum).catch(() => ({ unreleased: false, date: null }));
+      if (unrel && unrel.unreleased) {
+        console.log(`[UNRELEASED] stremio ${m[1]}|${sid} release=${unrel.date} -> 0 streams`);
+        json(res, 200, { streams: [] });
+        return;
+      }
       await ensureProviders({ needEn: langsNeedEnRepos(cfg.langs || ["en", "tr"]) });
     if (!providers?.length) { json(res, 200, { streams:[] }); return; }
     try {
-      const sid = decodeURIComponent(m[2]);
       const stremioScrapeSec = Math.max(10, Math.min(cfg.timeoutSec || DEFAULT_TIMEOUT_SEC, NUVIO_MAX_SCRAPE_SEC));
+      const torPromise = cfg.torOn ? (async () => {
+        let imdbId = /^tt\d+$/i.test(baseTmdbOrImdb) ? baseTmdbOrImdb : "";
+        let titleQuery = "";
+        let torYear = "";
+        const info = await getTmdbInfo(baseTmdbOrImdb, m[1] === "series" ? "tv" : "movie").catch(() => null);
+        if (!imdbId && info && info.imdbId) imdbId = info.imdbId;
+        if (info && info.title) titleQuery = info.title;
+        if (info && info.releaseDate) torYear = String(info.releaseDate).slice(0, 4);
+        if (!imdbId) return [];
+        return await torrentMgr.getTorrentStreams({
+          imdbId,
+          mediaType: m[1],
+          season: parseInt(sNum || "1", 10) || 1,
+          episode: parseInt(eNum || "1", 10) || 1,
+          titleQuery,
+          year: torYear,
+          cfg,
+          target: "stremio",
+          includeMeta: cfg.torMode === "inline",
+        });
+      })().catch(() => []) : Promise.resolve([]);
       const list = await getStreamsCached(m[1], sid, cfg.langs, stremioScrapeSec, cfg.disabledRepos, cfg.disabledProvs);
       if (cfg.mode !== "mega") {
         const mediaKey = m[1] + "|" + sid;
         const orderedLangs = orderHubLangs(cfg);
         const enriched = await enrichAndApplyStreamControls(list, cfg, m[1] === "series", { slug: orderedLangs.length === 1 ? orderedLangs[0] : "", mediaKey, deadlineAt: stremioStartMs + NUVIO_HARD_CEILING_MS - 1500 });
-        const picked = filterLiveStreams(enriched);
+        let picked = filterLiveStreams(enriched);
         sortStreamsForCfg(picked, cfg);
         const liveVerified = filterLiveStreams(enriched._allVerified || enriched);
+        const torStreamsRaw = await torPromise;
+        if (cfg.torOn && cfg.torMode === "inline" && Array.isArray(torStreamsRaw) && torStreamsRaw.length) {
+          picked = mergeAndCapInlineTorrents(picked, torStreamsRaw, cfg, orderedLangs.length === 1 ? orderedLangs[0] : "", null, m[1] === "series");
+        }
         let planId = null;
-        if (cfg.failover && picked.length) {
+        const hasDirectStremio = picked.some(x => x && !x._isTorrent);
+        if (cfg.failover && hasDirectStremio) {
           planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
-          const allVer = liveVerified;
+          const allVer = liveVerified.filter(x => x && !x._isTorrent);
           const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
           const slots = picked.map(prim => {
+            if (prim._isTorrent) return [];
             const pRes = prim._realRes || detectResolution(prim.name) || "720p";
             const pRank = RES_RANK[pRes] ?? 3;
             const rest = allVer.filter(x => x.url !== prim.url).slice().sort((a, b) => {
@@ -9838,6 +10753,12 @@ async function handleHttpRequest(req, res) {
         }
         const outStreams = picked.map((s, idx) => {
           const disp = buildVerifiedStreamDisplay(s, "Lanettirr");
+          if (s._isTorrent && s._torStream) {
+            return Object.assign({}, s._torStream, {
+              name: [disp.res, disp.name].filter(Boolean).join(" · "),
+              title: disp.title,
+            });
+          }
           const reqHdrs = s.behaviorHints?.proxyHeaders?.request || {};
           const isHlsPlay = !!s._needsProxy || isLikelyHlsUrl(s.url);
           const finalUrl = planId ? (origin + "/play/" + planId + "/" + idx + (isHlsPlay ? "/s.m3u8" : "/s.mp4")) : (s._needsProxy ? proxyUrl(origin, s.url, reqHdrs, "s.m3u8", s._hubLang || orderedLangs[0] || "") : s.url);
@@ -9849,7 +10770,8 @@ async function handleHttpRequest(req, res) {
             ...(bh ? { behaviorHints: bh } : {}),
           };
         });
-        json(res, 200, { streams: outStreams });
+        const extraTor = (cfg.torOn && cfg.torMode !== "inline") ? (torStreamsRaw || []) : [];
+        json(res, 200, { streams: outStreams.concat(extraTor) });
         return;
       }
       const probed = await probeAll(m[1], sid, cfg.langs, cfg.timeoutSec, cfg.disabledRepos, cfg.disabledProvs);
@@ -9899,6 +10821,9 @@ async function handleHttpRequest(req, res) {
   const pm = routeUrl.match(/^\/p\/([^/]+)\//);
   if (pm) { await handleProxy(req, res, pm[1]); return; }
 
+  const ytm = routeUrl.match(/^\/yt\/([A-Za-z0-9_-]+)\/(.+)$/);
+  if (ytm) { await handleYtLiveProxy(req, res, ytm[1], ytm[2]); return; }
+
   const mm = routeUrl.match(/^\/m\/(movie|series)\/(.+?)(?:~([a-z_]+))?(?:~(\d+p))?\.m3u8$/);
   if (mm) {
     await ensureProviders({ needEn: langsNeedEnRepos(cfg.langs || ["tr", "en"]) });
@@ -9926,6 +10851,8 @@ let rebindLock = Promise.resolve();
 function createBoundServer(bindHost) {
   return new Promise((resolve, reject) => {
     const srv = http.createServer(handleHttpRequest);
+    srv.keepAliveTimeout = 65000;
+    srv.headersTimeout = 66000;
     const onErr = (e) => { srv.off('listening', onOk); reject(e); };
     const onOk = () => {
       srv.off('error', onErr);

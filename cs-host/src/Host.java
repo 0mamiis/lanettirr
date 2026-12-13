@@ -629,25 +629,45 @@ public class Host {
       }
       @Override public Socket createSocket(String host, int port) throws IOException {
         Socket raw = new Socket();
-        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-        return base.createSocket(raw, host, port, true);
+        try {
+          raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+          return base.createSocket(raw, host, port, true);
+        } catch (IOException | RuntimeException ex) {
+          try { raw.close(); } catch (Throwable ignored) {}
+          throw ex;
+        }
       }
       @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
         Socket raw = new Socket();
-        raw.bind(new InetSocketAddress(localHost, localPort));
-        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-        return base.createSocket(raw, host, port, true);
+        try {
+          raw.bind(new InetSocketAddress(localHost, localPort));
+          raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+          return base.createSocket(raw, host, port, true);
+        } catch (IOException | RuntimeException ex) {
+          try { raw.close(); } catch (Throwable ignored) {}
+          throw ex;
+        }
       }
       @Override public Socket createSocket(InetAddress host, int port) throws IOException {
         Socket raw = new Socket();
-        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-        return base.createSocket(raw, host.getHostName(), port, true);
+        try {
+          raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+          return base.createSocket(raw, host.getHostName(), port, true);
+        } catch (IOException | RuntimeException ex) {
+          try { raw.close(); } catch (Throwable ignored) {}
+          throw ex;
+        }
       }
       @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
         Socket raw = new Socket();
-        raw.bind(new InetSocketAddress(localAddress, localPort));
-        raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-        return base.createSocket(raw, address.getHostName(), port, true);
+        try {
+          raw.bind(new InetSocketAddress(localAddress, localPort));
+          raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+          return base.createSocket(raw, address.getHostName(), port, true);
+        } catch (IOException | RuntimeException ex) {
+          try { raw.close(); } catch (Throwable ignored) {}
+          throw ex;
+        }
       }
     };
   }
@@ -920,7 +940,7 @@ public class Host {
       if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B && ((b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11) == 0 || (b4 == 0x00 && b5 == 0x01))) return false;
       if (b0 == 0x01 && b1 == 0x00 && (b2 | b3 | b4 | b5 | b6 | b7) == 0) return false;
       if (b0 == 0x20 && b1 == 0x02) return false;
-      if (b0 == 0x20 && b1 == 0x01 && ((b2 == 0x00 && b3 == 0x00) || (b2 == 0x0D && b3 == 0xB8))) return false;
+      if (b0 == 0x20 && b1 == 0x01 && ((b2 == 0x00 && b3 == 0x00) || (b2 == 0x0D && b3 == 0xB8) || (b2 == 0x00 && b3 == 0x02 && b4 == 0 && b5 == 0))) return false;
       return true;
     }
     return false;

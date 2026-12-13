@@ -372,6 +372,7 @@ public class LanettirrProvider extends TmdbProvider {
                     if (loc == null || loc.trim().isEmpty()) return null;
                     URL next = new URL(u, loc.trim());
                     if (!isHttpScheme(next)) return null;
+                    if ("https".equalsIgnoreCase(u.getProtocol()) && !"https".equalsIgnoreCase(next.getProtocol())) return null;
                     prevUrl = u;
                     current = next.toString();
                     continue;

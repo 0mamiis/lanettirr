@@ -205,12 +205,57 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const mixLangsInit = Array.isArray(cfg.mixLangs) ? cfg.mixLangs.slice() : [];
   const mixSyncOn = cfg.mixSync !== false ? 'checked' : '';
   const liveTvOn = cfg.liveTv !== false ? 'checked' : '';
+  const ktOn = cfg.kickTwitch !== false ? 'checked' : '';
+  const ktPlatsInit = Array.isArray(cfg.ktPlats) ? cfg.ktPlats.slice() : [];
+  const ktPlatDefs = [
+    { key: 'Kick', label: 'Kick' },
+    { key: 'Twitch', label: 'Twitch' }
+  ];
+  const ktPlatActiveSet = new Set(ktPlatsInit.length ? ktPlatsInit : ktPlatDefs.map(x => x.key));
+  const ktPlatChipsHtml = ktPlatDefs.map(it =>
+    '<label class="trcat-chip' + (ktPlatActiveSet.has(it.key) ? ' is-on' : '') + '">' +
+      '<input class="sr" type="checkbox" data-ktplat="' + esc(it.key) + '"' + (ktPlatActiveSet.has(it.key) ? ' checked' : '') + ' />' +
+      '<span>' + esc(it.label) + '</span>' +
+    '</label>'
+  ).join('');
+  const torOn = cfg.torOn ? 'checked' : '';
+  const torModeInit = cfg.torMode === 'hub' ? 'hub' : 'inline';
+  const torMinSeed = Number.isInteger(cfg.torMinSeed) ? Math.max(0, Math.min(500, cfg.torMinSeed)) : 40;
+  const torDebridInit = typeof cfg.torDebrid === 'string' ? cfg.torDebrid : '';
+  const torDebridKeyInit = typeof cfg.torDebridKey === 'string' ? cfg.torDebridKey : '';
+  const torOvInit = (cfg.torOv && typeof cfg.torOv === 'object') ? cfg.torOv : {};
+  const offTorInit = Array.isArray(cfg.offTor) ? cfg.offTor.slice() : [];
+  const torSources = (opts && Array.isArray(opts.torrentSources) && opts.torrentSources.length) ? opts.torrentSources : [];
+  const liveTvIndex = (opts && opts.liveTvIndex) || { byLang: {}, playlistCounts: {} };
+  const ltvCatsInit = Array.isArray(cfg.ltvCats) ? cfg.ltvCats.slice() : [];
+  const offLtvInit = Array.isArray(cfg.offLtv) ? cfg.offLtv.slice() : [];
+  const ltvCatDefs = [
+    { key: 'National', label: tr('ltvCatNational'), i18n: 'ltvCatNational' },
+    { key: 'News', label: tr('ltvCatNews'), i18n: 'ltvCatNews' },
+    { key: 'Sports', label: tr('ltvCatSports'), i18n: 'ltvCatSports' },
+    { key: 'Documentary', label: tr('ltvCatDoc'), i18n: 'ltvCatDoc' },
+    { key: 'Kids', label: tr('ltvCatKids'), i18n: 'ltvCatKids' },
+    { key: 'Music', label: tr('ltvCatMusic'), i18n: 'ltvCatMusic' },
+    { key: 'Cinema', label: tr('ltvCatCinema'), i18n: 'ltvCatCinema' },
+    { key: 'Entertainment', label: tr('ltvCatEnt'), i18n: 'ltvCatEnt' },
+    { key: 'General', label: tr('ltvCatGeneral'), i18n: 'ltvCatGeneral' }
+  ];
+  const ltvCatActiveSet = new Set(ltvCatsInit.length ? ltvCatsInit : ltvCatDefs.map(x => x.key));
+  const ltvCatChipsHtml = ltvCatDefs.map(it =>
+    '<label class="trcat-chip' + (ltvCatActiveSet.has(it.key) ? ' is-on' : '') + '">' +
+      '<input class="sr" type="checkbox" data-ltvcat="' + esc(it.key) + '"' + (ltvCatActiveSet.has(it.key) ? ' checked' : '') + ' />' +
+      '<span data-i18n="' + it.i18n + '">' + esc(it.label) + '</span>' +
+    '</label>'
+  ).join('');
   const trCatOn = cfg.trCat !== false ? 'checked' : '';
   const dubOnlyOn = cfg.dubOnly ? 'checked' : '';
   const trCatListInit = Array.isArray(cfg.trCatList) ? cfg.trCatList.slice() : [];
+  const trCatLangModeInit = cfg.trCatLangs === 'all' ? 'all' : 'single';
+  const trCatMergeInit = Boolean(cfg.trCatMerge);
   const trCatDefs = [
-    { key: 'tr_movies', label: tr('catChipMovies'), i18n: 'catChipMovies' },
-    { key: 'tr_series', label: tr('catChipSeries'), i18n: 'catChipSeries' },
+    { key: 'tr_trending', label: tr('catChipTrending'), i18n: 'catChipTrending' },
+    { key: 'tr_new', label: tr('catChipNew'), i18n: 'catChipNew' },
+    { key: 'tr_top', label: tr('catChipTop'), i18n: 'catChipTop' },
     { key: 'tr_netflix', label: 'Netflix' },
     { key: 'tr_disney', label: 'Disney+' },
     { key: 'tr_prime', label: 'Prime Video' },
@@ -218,7 +263,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     { key: 'tr_apple', label: 'Apple TV+' },
     { key: 'tr_local', label: tr('catChipLocal'), i18n: 'catChipLocal' }
   ];
-  const trCatActiveSet = new Set(trCatListInit.length ? trCatListInit : trCatDefs.map(x => x.key));
+  const trCatDefaultKeys = ["tr_trending", "tr_new", "tr_top"];
+  const validTrCatKeys = new Set(trCatDefs.map(x => x.key));
+  const filteredTrCatInit = trCatListInit.filter(k => validTrCatKeys.has(k));
+  const trCatActiveSet = new Set(filteredTrCatInit.length ? filteredTrCatInit : trCatDefaultKeys);
   const trCatChipsHtml = trCatDefs.map(it =>
     '<label class="trcat-chip' + (trCatActiveSet.has(it.key) ? ' is-on' : '') + '">' +
       '<input class="sr" type="checkbox" data-trcat="' + esc(it.key) + '"' + (trCatActiveSet.has(it.key) ? ' checked' : '') + ' />' +
@@ -391,7 +439,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.search-inp:focus{border-color:var(--primary);background:var(--surface);box-shadow:0 0 0 3px var(--primary-ring)}' +
     '.search-clr{position:absolute;inset-inline-end:6px;width:24px;height:24px;border:0;border-radius:var(--r-pill);background:transparent;color:var(--fg-muted);font-size:15px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}' +
     '.search-clr:hover{background:var(--surface-hover);color:var(--fg)}' +
-    '.lang-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));gap:8px;align-content:start;max-height:362px;overflow-y:auto;overflow-x:hidden;padding-inline-end:6px;-webkit-overflow-scrolling:touch}' +
+    '.lang-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(172px,1fr));gap:8px;align-content:start;max-height:228px;overflow-y:auto;overflow-x:hidden;padding-inline-end:6px;-webkit-overflow-scrolling:touch}' +
     '.lang-empty{grid-column:1/-1;padding:18px 12px;text-align:center;font-size:12.5px;color:var(--fg-muted);background:var(--surface-2);border:1px dashed var(--border-strong);border-radius:var(--r-md)}' +
     '.qual-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}' +
     '.qual-item{position:relative;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:56px;padding:10px 12px;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--r-md);cursor:pointer;transition:background .12s,border-color .12s,transform .08s;user-select:none}' +
@@ -454,7 +502,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.s-on{width:19px;height:19px;border-radius:5px;border:1.5px solid var(--primary);background:var(--primary);color:var(--primary-fg);font-size:11px;font-weight:700;cursor:pointer;padding:0;display:inline-flex;align-items:center;justify-content:center;font-family:inherit;transition:background .12s,border-color .12s}' +
     '.s-chip.is-off .s-on{background:transparent;border-color:var(--border-strong);color:transparent}' +
     '.s-chip.is-off .s-on:hover{border-color:var(--fg-muted)}' +
-    '.repo-groups{display:flex;flex-direction:column;gap:8px;max-height:540px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}' +
+    '.repo-groups{display:flex;flex-direction:column;gap:10px}' +
     '.repo-group{border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface-2);flex-shrink:0;overflow:hidden}' +
     '.repo-ghead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 13px;background:var(--surface);cursor:pointer;user-select:none;transition:background .12s}' +
     '.repo-ghead:hover{background:var(--surface-2)}' +
@@ -465,29 +513,30 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'html[dir="rtl"] .repo-chev{transform:rotate(180deg)}' +
     '.repo-group.is-open .repo-chev{transform:rotate(90deg);color:var(--primary);background:var(--primary-soft)}' +
     '.repo-gact{display:inline-flex;align-items:center;gap:8px;flex-shrink:0}' +
-    '.repo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:8px;padding:10px;align-content:start;max-height:256px;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}' +
-    '.repo-wrap{display:flex;flex-direction:column;border:1px solid var(--primary);border-radius:5px;background:var(--primary-soft);overflow:hidden;transition:background .12s,border-color .12s,opacity .12s}' +
-    '.repo-wrap.is-off{background:var(--surface);border-color:var(--border);opacity:.66}' +
-    '.repo-wrap.is-off:hover{opacity:.9;border-color:var(--border-strong)}' +
-    '.repo-card{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;border:0;background:transparent;width:100%;cursor:pointer;text-align:start;font-family:inherit}' +
-    '.repo-meta{display:flex;flex-direction:column;min-width:0;flex:1;gap:1px}' +
-    '.repo-name{font-size:12.5px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.repo-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;padding:12px;align-content:start}' +
+    '.repo-wrap{display:flex;flex-direction:column;border:1px solid var(--border-strong);border-radius:12px;background:var(--surface);overflow:hidden;transition:background .14s,border-color .14s,opacity .14s}' +
+    '.repo-wrap:hover{background:var(--surface-hover);border-color:var(--fg-muted)}' +
+    '.repo-wrap.is-expanded{border-color:var(--border-sel);background:var(--surface-hover)}' +
+    '.repo-wrap.is-off{background:transparent;border-color:var(--border);opacity:.42}' +
+    '.repo-wrap.is-off:hover{opacity:.75;border-color:var(--border-strong)}' +
+    '.repo-card{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:11px 13px 6px;border:0;background:transparent;width:100%;cursor:pointer;text-align:start;font-family:inherit}' +
+    '.repo-meta{display:flex;flex-direction:column;min-width:0;flex:1;gap:2px}' +
+    '.repo-name{font-size:13px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
     '.repo-card.is-off .repo-name{text-decoration:line-through;color:var(--fg-muted)}' +
-    '.repo-sub{font-size:10.5px;color:var(--fg-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
-    '.rtog{position:relative;width:34px;height:20px;border-radius:var(--r-pill);background:var(--primary);flex-shrink:0;transition:background .15s}' +
-    '.rtog::after{content:"";position:absolute;top:3px;left:17px;width:14px;height:14px;border-radius:var(--r-pill);background:var(--primary-fg);box-shadow:0 1px 2px rgba(0,0,0,.22);transition:left .15s,background .15s}' +
-    '.repo-card.is-off .rtog{background:var(--surface-3)}' +
-    '.repo-card.is-off .rtog::after{left:3px;background:var(--fg-muted)}' +
-    '.repo-foot{display:flex;align-items:center;justify-content:space-between;padding:5px 11px;border-top:1px solid var(--border);background:var(--surface)}' +
-    '.repo-exp{background:none;border:0;padding:0;font-size:11px;font-weight:600;color:var(--primary);cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:4px}' +
-    '.repo-exp:hover{text-decoration:underline}' +
+    '.repo-sub{font-size:11px;color:var(--fg-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.repo-foot{display:flex;align-items:center;justify-content:flex-start;padding:4px 13px 10px;background:transparent}' +
+    '.repo-exp{background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:3px 10px;font-size:11px;font-weight:500;color:var(--fg-2);cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;gap:4px;transition:background .12s,border-color .12s,color .12s}' +
+    '.repo-exp:hover{background:var(--surface-3);border-color:var(--border-strong);color:var(--fg)}' +
     '.src-drawer{border-top:1px solid var(--border);background:var(--surface);padding:12px 13px}' +
-    '.src-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}' +
-    '.src-search{height:32px;padding:0 10px;font-size:12px;font-family:inherit;color:var(--fg);background:var(--surface-2);border:1px solid var(--border-strong);border-radius:4px;outline:none;min-width:170px;flex:1;max-width:280px}' +
+    '.src-bar{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}' +
+    '.src-bar-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}' +
+    '.src-search{height:34px;padding:0 12px;font-size:12.5px;font-family:inherit;color:var(--fg);background:var(--surface-2);border:1px solid var(--border-strong);border-radius:4px;outline:none;width:100%;max-width:none}' +
     '.src-search:focus{border-color:var(--primary);box-shadow:0 0 0 3px var(--primary-ring)}' +
-    '.src-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:220px;overflow-y:auto;padding-inline-end:6px}' +
-    '.src-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:var(--r-md);font-size:12px;font-weight:500;font-family:inherit;background:var(--primary-soft);border:1px solid var(--primary);color:var(--fg);cursor:pointer;transition:background .12s,border-color .12s,opacity .12s}' +
-    '.src-chip.is-off{background:var(--surface-2);border-color:var(--border);color:var(--fg-muted);text-decoration:line-through;opacity:.68}' +
+    '.src-chips{display:flex;flex-wrap:wrap;gap:6px;max-height:260px;overflow-y:auto;padding:2px 4px 6px 0}' +
+    '.src-chip{display:inline-flex;align-items:center;gap:6px;padding:5px 12px;border-radius:999px;font-size:12px;font-weight:500;font-family:inherit;background:var(--surface-2);border:1px solid var(--border-strong);color:var(--fg);cursor:pointer;transition:background .12s,border-color .12s,opacity .12s,color .12s}' +
+    '.src-chip-sub{font-size:10.5px;color:var(--fg-muted);font-weight:400}' +
+    '.src-chip.is-off{background:transparent;border:1px solid var(--border);color:var(--fg-muted);text-decoration:line-through;opacity:.42}' +
+    '.src-chip.is-off .src-chip-sub{text-decoration:none;opacity:.8}' +
     '*{scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent}' +
     '::-webkit-scrollbar{width:6px;height:6px}' +
     '::-webkit-scrollbar-track{background:transparent}' +
@@ -685,14 +734,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
       '.link-btn{min-height:30px;padding:4px 10px;font-size:12px}' +
       '.panel-body{padding:13px 14px}' +
       '.search-inp{height:40px;font-size:16px}' +
-      '.lang-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;max-height:324px;padding-inline-end:4px}' +
+      '.lang-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;max-height:212px;padding-inline-end:4px}' +
       '.lang-item{padding:9px 8px;gap:7px}' +
       '.lang-name{font-size:12.5px}' +
       '.lang-sub{font-size:10px}' +
       '.qual-grid,.qlim-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}' +
       '.qual-item{padding:10px}' +
-      '.repo-groups{max-height:500px;gap:7px}' +
-      '.repo-grid{grid-template-columns:1fr;padding:8px;max-height:236px}' +
+      '.repo-groups{gap:8px}' +
+      '.repo-grid{grid-template-columns:1fr;padding:8px}' +
       '.repo-ghead{flex-wrap:wrap;padding:10px 11px;min-height:44px}' +
       '.repo-card{padding:9px 10px}' +
       '.repo-foot{padding:6px 10px}' +
@@ -872,11 +921,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.lang-item.is-selected .chk,.qual-item.is-selected .chk{background:var(--primary);border-color:var(--primary);color:var(--primary-fg)}' +
     '.repo-group{border-radius:16px;border-color:var(--border)}' +
     '.repo-ghead{background:var(--surface-2)}' +
-    '.repo-wrap{border-radius:12px;border-color:var(--border-sel);background:var(--sel-bg)}' +
-    '.repo-wrap.is-off{background:var(--surface);border-color:var(--border)}' +
+    '.repo-wrap{border-radius:12px;border-color:var(--border-strong);background:var(--surface)}' +
+    '.repo-wrap.is-off{background:transparent;border-color:var(--border);opacity:.42}' +
     '.repo-chev{border-radius:8px}' +
-    '.src-chip{border-radius:999px;border-color:var(--border-sel);background:var(--sel-bg);color:var(--fg)}' +
-    '.src-chip.is-off{background:var(--surface-2);border-color:var(--border)}' +
+    '.src-chip{border-radius:999px;border-color:var(--border-strong);background:var(--surface-2);color:var(--fg)}' +
+    '.src-chip:hover{background:var(--surface-3);border-color:var(--fg-muted)}' +
+    '.src-chip.is-off{background:transparent;border-color:var(--border);color:var(--fg-muted);opacity:.42}' +
+    '.src-chip.is-off:hover{opacity:.82;border-color:var(--border-strong);background:var(--surface-2)}' +
     '.stepper{border-radius:12px;border-color:var(--border)}' +
     '.qchip{border-radius:999px;background:var(--surface);border-color:var(--border);padding:0 14px}' +
     '.qchip.is-active{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg)}' +
@@ -964,6 +1015,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.cr-opt-card:hover{border-color:var(--border-strong);background:var(--surface-hover)}' +
     '.cr-opt-card.hidden{display:none}' +
     '.cr-opt-card .switch-wrap{gap:0}' +
+    '.opt-stack > .cr-opt-card{margin:0;border-radius:16px;padding:12px 16px}' +
     '.cr-actions{display:flex;align-items:center;gap:6px;flex-shrink:0}' +
     '.cr-cat-btn{height:30px;padding:0 10px;font-size:11px;border-radius:999px}' +
     '.cr-cat-btn.is-on{background:var(--ok-soft);border-color:var(--ok);color:var(--ok)}' +
@@ -981,11 +1033,70 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.bk-paste{margin-top:10px;display:flex;flex-direction:column;gap:8px}' +
     '.bk-paste.hidden{display:none}' +
     '.bk-ta{width:100%;min-height:96px;padding:10px 12px;border-radius:12px;border:1px solid var(--border-strong);background:var(--code-bg);color:var(--fg);font-family:ui-monospace,Consolas,monospace;font-size:11.5px;resize:vertical;outline:none}' +
-    '.trcat-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}' +
+    '.trcat-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}' +
     '.trcat-chips.hidden{display:none}' +
     '.trcat-chip{display:inline-flex;align-items:center;height:30px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:500;cursor:pointer;user-select:none;background:var(--surface);border:1px solid var(--border);color:var(--fg-muted);transition:background .15s,border-color .15s,color .15s}' +
     '.trcat-chip:hover{border-color:var(--border-strong);color:var(--fg)}' +
     '.trcat-chip.is-on{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg);font-weight:600}' +
+    '.tor-card{flex:0 0 auto;border:1px solid var(--border);border-radius:14px;background:var(--surface-2);overflow:hidden;transition:border-color .15s,background .15s}' +
+    '.tor-card:hover,.tor-card.is-open{border-color:var(--border-strong)}' +
+    '.tor-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 12px;cursor:pointer;user-select:none}' +
+    '.tor-head-main{display:flex;align-items:center;gap:10px;min-width:0;flex:1;transition:opacity .15s}' +
+    '.tor-card.is-off .tor-head-main{opacity:.5}' +
+    '.tor-sw{gap:0;flex-shrink:0}' +
+    '.tor-sw .switch-track{width:32px;height:18px}' +
+    '.tor-sw .switch-thumb{width:12px;height:12px;top:3px;left:3px}' +
+    '.tor-sw input:checked + .switch-track .switch-thumb{transform:translateX(14px)}' +
+    'html[dir="rtl"] .tor-sw .switch-thumb{left:auto;right:3px}' +
+    'html[dir="rtl"] .tor-sw input:checked + .switch-track .switch-thumb{transform:translateX(-14px)}' +
+    '.tor-name{font-size:13.5px;font-weight:600;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.tor-kind{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--surface-3);color:var(--fg-muted);border:1px solid var(--border);flex-shrink:0;line-height:1.3}' +
+    '.tor-ov-pill{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgba(249,115,22,.14);color:#fb923c;border:1px solid rgba(249,115,22,.32);flex-shrink:0;white-space:nowrap;line-height:1.3}' +
+    '.tor-auto-pill{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:rgba(66,165,245,.13);color:var(--info);border:1px solid rgba(66,165,245,.3);flex-shrink:0;white-space:nowrap;line-height:1.3}' +
+    '.tor-def-pill{font-size:10.5px;font-weight:500;padding:2px 8px;border-radius:999px;background:var(--surface-3);color:var(--fg-muted);border:1px solid var(--border);flex-shrink:0;white-space:nowrap;line-height:1.3}' +
+    '.tor-ov-btn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 11px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--fg-muted);font:inherit;font-size:12px;font-weight:600;cursor:pointer;flex-shrink:0;transition:background .15s,border-color .15s,color .15s}' +
+    '.tor-ov-btn:hover{border-color:var(--border-strong);color:var(--fg);background:var(--surface-3)}' +
+    '.tor-ov-btn.is-open,.tor-ov-btn.has-ov{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg)}' +
+    '.tor-ov-btn svg{width:12px;height:12px;transition:transform .16s ease;flex-shrink:0}' +
+    '.tor-ov-btn.is-open svg{transform:rotate(180deg)}' +
+    '.tor-drawer{padding:10px 12px 12px;border-top:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;gap:9px}' +
+    '.tor-drawer-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}' +
+    '.tor-desc{font-size:12px;color:var(--fg-muted);line-height:1.45}' +
+    '.tor-reset-btn{height:26px;padding:0 10px;border-radius:999px;border:1px solid rgba(249,115,22,.35);background:rgba(249,115,22,.1);color:#fb923c;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;flex-shrink:0;transition:background .15s}' +
+    '.tor-reset-btn:hover{background:rgba(249,115,22,.2)}' +
+    '.tor-fields{display:flex;flex-wrap:wrap;align-items:flex-end;gap:12px}' +
+    '.tor-field{display:flex;flex-direction:column;gap:5px;min-width:0}' +
+    '.tor-field-lbl{font-size:11.5px;font-weight:600;color:var(--fg-muted);white-space:nowrap}' +
+    '.tor-num-inp{width:96px;height:34px;padding:0 10px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);font:inherit;font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;outline:none;transition:border-color .15s,background .15s;-moz-appearance:textfield}' +
+    '.tor-num-inp::placeholder{color:var(--fg-muted);font-weight:500;opacity:.75}' +
+    '.tor-num-inp:focus{background:var(--surface);border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
+    '.tor-num-inp::-webkit-outer-spin-button,.tor-num-inp::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}' +
+    '.tor-sel{width:auto;min-width:116px;height:34px;padding:0 10px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer;outline:none;transition:border-color .15s,background .15s}' +
+    '.tor-sel:focus{background:var(--surface);border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
+    '#torGroups{max-height:240px;overflow-y:auto;overflow-x:hidden;padding-inline-end:6px;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent;-webkit-overflow-scrolling:touch;transition:max-height .18s ease}' +
+    '#torGroups.has-open{max-height:480px}' +
+    '.tor-txt-inp{width:140px;height:34px;padding:0 10px;border-radius:10px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);font:inherit;font-size:12.5px;outline:none;transition:border-color .15s,background .15s}' +
+    '.tor-txt-inp.is-wide{width:220px;max-width:100%}' +
+    '.tor-txt-inp::placeholder{color:var(--fg-muted);opacity:.72}' +
+    '.tor-txt-inp:focus{background:var(--surface);border-color:var(--border-sel);box-shadow:0 0 0 3px var(--primary-ring)}' +
+    '.tor-sub{border:1px solid var(--border);border-radius:12px;background:var(--surface-2);overflow:hidden}' +
+    '.tor-sub-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;cursor:pointer;user-select:none;font-size:12px;font-weight:600;color:var(--fg);list-style:none}' +
+    '.tor-sub-head::-webkit-details-marker{display:none}' +
+    '.tor-sub-meta{font-size:11px;font-weight:600;color:var(--fg-muted)}' +
+    '.tor-sub-body{padding:0 11px 11px;display:flex;flex-direction:column;gap:9px;border-top:1px solid var(--border);padding-top:9px}' +
+    '.tor-sub-acts{display:flex;align-items:center;gap:6px}' +
+    '#torGroups::-webkit-scrollbar{width:6px}' +
+    '#torGroups::-webkit-scrollbar-track{background:rgba(128,128,128,.08);border-radius:999px}' +
+    '#torGroups::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:999px}' +
+    '#torGroups::-webkit-scrollbar-thumb:hover{background:var(--fg-muted)}' +
+    '.tor-field .hui-select--compact .hui-select__trigger{min-width:124px;width:auto;height:34px;min-height:34px;padding:0 30px 0 12px;font-size:12.5px;border-radius:10px;background:var(--surface-2);border-color:var(--border-strong)}' +
+    '.tor-field .hui-select--compact .hui-select__trigger:hover{background:var(--surface-3);border-color:var(--border-sel)}' +
+    '.tor-quals-row{display:flex;flex-direction:column;gap:6px}' +
+    '.tor-qchips{display:flex;flex-wrap:wrap;gap:6px}' +
+    '.tor-qchip{display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 12px;border-radius:999px;border:1px solid var(--border);background:var(--surface-2);color:var(--fg-muted);font:inherit;font-size:12px;font-weight:500;cursor:pointer;user-select:none;transition:background .15s,border-color .15s,color .15s}' +
+    '.tor-qchip:hover{border-color:var(--border-strong);color:var(--fg);background:var(--surface-3)}' +
+    '.tor-qchip.is-on{background:var(--sel-chip);border-color:var(--border-sel);color:var(--fg);font-weight:600}' +
+    '.tor-qchip.is-excl{background:var(--danger-soft);border-color:var(--danger);color:var(--danger);font-weight:600}' +
     'button:focus,a:focus,input:focus,select:focus,textarea:focus,[tabindex]:focus,.lang-item:focus-within,.qual-item:focus-within,.switch-wrap:focus-within,.trcat-chip:focus-within{outline:2.5px solid var(--fg);outline-offset:2px;box-shadow:0 0 0 5px rgba(255,255,255,.16)}' +
     'button:focus:not(:focus-visible),a:focus:not(:focus-visible),input:focus:not(:focus-visible),select:focus:not(:focus-visible),textarea:focus:not(:focus-visible),[tabindex]:focus:not(:focus-visible){outline:none;box-shadow:none}' +
     '.tv-remote-bar{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;border-radius:14px;background:rgba(124,92,255,.14);border:1px solid rgba(124,92,255,.45);color:var(--fg);font-size:12.5px;line-height:1.45}' +
@@ -1026,6 +1137,14 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.don-desc{color:var(--fg-muted)}' +
     '.don-status{background:var(--sel-chip);border-color:var(--border);color:var(--fg);border-radius:999px}' +
     '.don-card .don-row{border-radius:16px}' +
+    '.don-bmc{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px;border-radius:16px;text-decoration:none;background:linear-gradient(135deg,#ffdd00 0%,#facc15 100%);border:1px solid rgba(254,240,138,.55);color:#18181b;transition:transform .12s,filter .15s}' +
+    '.don-bmc:hover{transform:translateY(-1px);filter:brightness(1.04)}' +
+    '.don-bmc-left{display:flex;align-items:center;gap:11px;min-width:0}' +
+    '.don-bmc-ico{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:#18181b}' +
+    '.don-bmc-txt{display:flex;flex-direction:column;gap:1px;min-width:0}' +
+    '.don-bmc-name{font-size:13.5px;font-weight:700;color:#18181b;line-height:1.2}' +
+    '.don-bmc-sub{font-size:11px;color:rgba(24,24,27,.72);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.don-bmc-arr{flex-shrink:0;opacity:.75;color:#18181b}' +
     '.don-card .don-row.is-xlayer{background:#3f3f46;border:1px solid #52525b;color:#fafafa}' +
     '.don-card .don-row.is-arbitrum{background:#1b4d89;border:1px solid #28a0f0;color:#ffffff}' +
     '.don-card .don-row.is-xlayer .don-net-lbl,.don-card .don-row.is-xlayer .don-net-ico,.don-card .don-row.is-arbitrum .don-net-lbl,.don-card .don-row.is-arbitrum .don-net-ico{color:#ffffff}' +
@@ -1211,6 +1330,100 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
           '</div>' +
           '<div class="panel-body"><div class="qual-grid" id="quals">' + qualCards + '</div></div>' +
         '</section>' +
+        '<section class="panel" id="sec-livetv-cat">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="2" y="4" width="20" height="14" rx="3" fill="url(#fcLtvCatG1)"/><path d="M8.5 20.5h7M12 18v2.5" stroke="#64748b" stroke-width="2" stroke-linecap="round"/><path d="M10 8.5l5 2.5-5 2.5z" fill="#fff"/><defs><linearGradient id="fcLtvCatG1" x1="3" x2="21" y1="4" y2="18" gradientUnits="userSpaceOnUse"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs></svg>' +
+              '<span class="panel-title" data-i18n="secLiveTvCat">' + esc(tr('secLiveTvCat')) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body opt-stack">' +
+            '<div class="mix-group">' +
+              '<div class="mix-row-col">' +
+                '<label class="mix-row-top" for="mixOnQuick" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="secMix">' + esc(tr('secMix')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="mixEnableHint">' + esc(tr('mixEnableHint')) + '</span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="mixOnQuick" ' + mixOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
+              '</div>' +
+              '<div class="mix-row-col" style="border-top:0">' +
+                '<label class="mix-row-top" for="liveTvOn" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="liveTvTitle">' + esc(tr('liveTvTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="liveTvHint">' + esc(tr('liveTvHint')) + '</span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="liveTvOn" ' + liveTvOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
+                '<div class="trcat-chips' + (liveTvOn ? '' : ' hidden') + '" id="ltvCatChips">' + ltvCatChipsHtml + '</div>' +
+              '</div>' +
+              '<div class="mix-row-col">' +
+                '<label class="mix-row-top" for="ktOn" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="ktTitle">' + esc(tr('ktTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="ktHint">' + esc(tr('ktHint')) + '</span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="ktOn" ' + ktOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
+                '<div class="trcat-chips' + (ktOn ? '' : ' hidden') + '" id="ktPlatChips">' + ktPlatChipsHtml + '</div>' +
+              '</div>' +
+              '<div class="mix-row-col">' +
+                '<label class="mix-row-top" for="trCatOn" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="catTitle">' + esc(tr('catTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="catHint">' + esc(tr('catHint')) + '</span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="trCatOn" ' + trCatOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
+                '<div class="opt-stack' + (trCatOn ? '' : ' hidden') + '" id="trCatChips" style="margin-top:8px;gap:10px">' +
+                  '<div class="trcat-chips" style="margin-top:0">' + trCatChipsHtml + '</div>' +
+                  '<div class="mix-row" style="padding:8px 0 0;border-top:1px solid var(--border)">' +
+                    '<div class="mix-info">' +
+                      '<span class="lim-title" data-i18n="catLangModeTitle">' + esc(tr('catLangModeTitle')) + '</span>' +
+                      '<span class="lim-hint" id="catLangModeHint" data-i18n="' + (trCatLangModeInit === 'all' ? 'catLangAllHint' : 'catLangSingleHint') + '">' + esc(tr(trCatLangModeInit === 'all' ? 'catLangAllHint' : 'catLangSingleHint')) + '</span>' +
+                    '</div>' +
+                    '<div class="seg" role="group">' +
+                      '<button type="button" data-trcatlang="single" class="' + (trCatLangModeInit === 'single' ? 'is-active' : '') + '" data-i18n="catLangSingle">' + esc(tr('catLangSingle')) + '</button>' +
+                      '<button type="button" data-trcatlang="all" class="' + (trCatLangModeInit === 'all' ? 'is-active' : '') + '" data-i18n="catLangAll">' + esc(tr('catLangAll')) + '</button>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="mix-row" style="padding:8px 0 0;border-top:1px solid var(--border)">' +
+                    '<div class="mix-info">' +
+                      '<span class="lim-title" data-i18n="catMergeTitle">' + esc(tr('catMergeTitle')) + '</span>' +
+                      '<span class="lim-hint" id="catMergeHint" data-i18n="' + (trCatMergeInit ? 'catMergeJoinHint' : 'catMergeSepHint') + '">' + esc(tr(trCatMergeInit ? 'catMergeJoinHint' : 'catMergeSepHint')) + '</span>' +
+                    '</div>' +
+                    '<div class="seg" role="group">' +
+                      '<button type="button" data-trcatmerge="0" class="' + (!trCatMergeInit ? 'is-active' : '') + '" data-i18n="catMergeSep">' + esc(tr('catMergeSep')) + '</button>' +
+                      '<button type="button" data-trcatmerge="1" class="' + (trCatMergeInit ? 'is-active' : '') + '" data-i18n="catMergeJoin">' + esc(tr('catMergeJoin')) + '</button>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="mix-row-col">' +
+                '<label class="mix-row-top" for="torOn" style="cursor:pointer">' +
+                  '<div class="mix-info">' +
+                    '<span class="lim-title" data-i18n="torTitle">' + esc(tr('torTitle')) + '</span>' +
+                    '<span class="lim-hint" data-i18n="torHint">' + esc(tr('torHint')) + '</span>' +
+                  '</div>' +
+                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="torOn" ' + torOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                '</label>' +
+                '<div class="opt-stack' + (torOn ? '' : ' hidden') + '" id="torSettingsBox" style="margin-top:8px;gap:10px">' +
+                  '<div class="mix-row" style="padding:0;border:0">' +
+                    '<div class="mix-info">' +
+                      '<span class="lim-title" data-i18n="torModeTitle">' + esc(tr('torModeTitle')) + '</span>' +
+                      '<span class="lim-hint" id="torModeHint" data-i18n="' + (torModeInit === 'inline' ? 'torModeInlineHint' : 'torModeHubHint') + '">' + esc(tr(torModeInit === 'inline' ? 'torModeInlineHint' : 'torModeHubHint')) + '</span>' +
+                    '</div>' +
+                    '<div class="seg" role="group">' +
+                      '<button type="button" data-tormode="hub" class="' + (torModeInit === 'hub' ? 'is-active' : '') + '" data-i18n="torModeHub">' + esc(tr('torModeHub')) + '</button>' +
+                      '<button type="button" data-tormode="inline" class="' + (torModeInit === 'inline' ? 'is-active' : '') + '" data-i18n="torModeInline">' + esc(tr('torModeInline')) + '</button>' +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</section>' +
         '</div>' +
         '<div class="pane" id="pane-kaynaklar" data-pane="kaynaklar">' +
         '<section class="panel" id="reposPanel">' +
@@ -1226,6 +1439,66 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</div>' +
           '</div>' +
           '<div class="panel-body"><div class="repo-groups" id="repoGroups"></div></div>' +
+        '</section>' +
+        '<section class="panel" id="sec-tor-sources">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="url(#fcTorSrcG1)"/><path d="M8.5 7.5v5.5a3.5 3.5 0 0 0 7 0V7.5M8.5 10h2.5m2 0h2.5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><defs><linearGradient id="fcTorSrcG1" x1="2.5" x2="21.5" y1="3.5" y2="20.5" gradientUnits="userSpaceOnUse"><stop stop-color="#f97316"/><stop offset="1" stop-color="#dc2626"/></linearGradient></defs></svg>' +
+              '<span class="panel-title" data-i18n="secTorSources">' + esc(tr('secTorSources')) + '</span>' +
+            '</div>' +
+            '<div class="panel-actions">' +
+              '<span class="count" id="torSrcCount"></span>' +
+              '<button class="link-btn" id="torAllOn" type="button" data-i18n="allOn">' + esc(tr('allOn')) + '</button>' +
+              '<button class="link-btn" id="torAllOff" type="button" data-i18n="allOff">' + esc(tr('allOff')) + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="repo-groups" id="torGroups"></div>' +
+          '</div>' +
+        '</section>' +
+        '<section class="panel" id="sec-livetv-sources">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="2" y="4" width="20" height="14" rx="3" fill="url(#fcLtvSrcG1)"/><path d="M8.5 20.5h7M12 18v2.5" stroke="#64748b" stroke-width="2" stroke-linecap="round"/><path d="M10 8.5l5 2.5-5 2.5z" fill="#fff"/><defs><linearGradient id="fcLtvSrcG1" x1="3" x2="21" y1="4" y2="18" gradientUnits="userSpaceOnUse"><stop stop-color="#34d399"/><stop offset="1" stop-color="#0ea5e9"/></linearGradient></defs></svg>' +
+              '<span class="panel-title" data-i18n="secLiveTvSources">' + esc(tr('secLiveTvSources')) + '</span>' +
+            '</div>' +
+            '<div class="panel-actions">' +
+              '<span class="count" id="ltvSrcCount"></span>' +
+              '<button class="link-btn" id="ltvAllOn" type="button" data-i18n="allOn">' + esc(tr('allOn')) + '</button>' +
+              '<button class="link-btn" id="ltvAllOff" type="button" data-i18n="allOff">' + esc(tr('allOff')) + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="lang-toolbar" style="margin-bottom:8px">' +
+              '<div class="search-wrap">' +
+                '<span class="search-ico" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14"/></svg></span>' +
+                '<input type="text" class="search-inp" id="ltvSearch" data-i18n-ph="ltvSearchPh" placeholder="' + esc(tr('ltvSearchPh')) + '" />' +
+              '</div>' +
+            '</div>' +
+            '<div class="repo-groups" id="ltvGroups"></div>' +
+          '</div>' +
+        '</section>' +
+        '<section class="panel" id="sec-kt-sources">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="url(#fcKtSrcG1)"/><circle cx="8.5" cy="12" r="2.2" fill="#53fc18"/><path d="M13.2 8.8h5v4.6l-1.5 1.5h-1.8l-1.2 1.2v-1.2h-.5V8.8z" fill="#fff"/><defs><linearGradient id="fcKtSrcG1" x1="2.5" x2="21.5" y1="3.5" y2="20.5" gradientUnits="userSpaceOnUse"><stop stop-color="#1e293b"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs></svg>' +
+              '<span class="panel-title" data-i18n="secKtSources">' + esc(tr('secKtSources')) + '</span>' +
+            '</div>' +
+            '<div class="panel-actions">' +
+              '<span class="count" id="ktSrcCount"></span>' +
+              '<button class="link-btn" id="ktAllOn" type="button" data-i18n="allOn">' + esc(tr('allOn')) + '</button>' +
+              '<button class="link-btn" id="ktAllOff" type="button" data-i18n="allOff">' + esc(tr('allOff')) + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="lang-toolbar" style="margin-bottom:8px">' +
+              '<div class="search-wrap">' +
+                '<span class="search-ico" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="7" cy="7" r="4.8"/><path d="M10.8 10.8L14 14"/></svg></span>' +
+                '<input type="text" class="search-inp" id="ktSearch" data-i18n-ph="ktSearchPh" placeholder="' + esc(tr('ktSearchPh')) + '" />' +
+              '</div>' +
+            '</div>' +
+            '<div class="repo-groups" id="ktGroups"></div>' +
+          '</div>' +
         '</section>' +
         '<section class="panel" id="sec-custom-repos">' +
           '<div class="panel-head">' +
@@ -1330,35 +1603,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                 '</div>' +
               '</div>' +
             '</div>' +
-            '<div class="mix-group">' +
-              '<label class="mix-row" for="liveTvOn" style="cursor:pointer">' +
-                '<div class="mix-info">' +
-                  '<span class="lim-title" data-i18n="liveTvTitle">' + esc(tr('liveTvTitle')) + '</span>' +
-                  '<span class="lim-hint" data-i18n="liveTvHint">' + esc(tr('liveTvHint')) + '</span>' +
-                '</div>' +
-                '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="liveTvOn" ' + liveTvOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
-              '</label>' +
-              '<div class="mix-row-col">' +
-                '<label class="mix-row-top" for="trCatOn" style="cursor:pointer">' +
-                  '<div class="mix-info">' +
-                    '<span class="lim-title" data-i18n="catTitle">' + esc(tr('catTitle')) + '</span>' +
-                    '<span class="lim-hint" data-i18n="catHint">' + esc(tr('catHint')) + '</span>' +
-                  '</div>' +
-                  '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="trCatOn" ' + trCatOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
-                '</label>' +
-                '<div class="trcat-chips' + (trCatOn ? '' : ' hidden') + '" id="trCatChips">' + trCatChipsHtml + '</div>' +
-              '</div>' +
-            '</div>' +
-            '<div class="cr-opt-card cr-addon' + ((cfg.liveTv === false && !cfg.trCat) ? ' hidden' : '') + '" id="catAddonBox">' +
-              '<div class="mix-info">' +
-                '<span class="lim-title" data-i18n="catAddonTitle">' + esc(tr('catAddonTitle')) + '</span>' +
-                '<span class="lim-hint" data-i18n="catAddonHint">' + esc(tr('catAddonHint')) + '</span>' +
-              '</div>' +
-              '<div class="cr-addon-ctrl">' +
-                '<input type="text" class="cr-inp" id="catAddonUrl" readonly />' +
-                '<button type="button" class="btn btn-flat cr-btn" id="catAddonCopy" data-i18n="crAddonCopy">' + esc(tr('crAddonCopy')) + '</button>' +
-              '</div>' +
-            '</div>' +
           '</div>' +
         '</section>' +
         '<section class="panel" id="sec-sort">' +
@@ -1437,6 +1681,57 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '</div>' +
                   '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="hubSeqOn" ' + hubSeqOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
                 '</label>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</section>' +
+        '<section class="panel" id="sec-tor-settings">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none"><rect x="2.5" y="3.5" width="19" height="17" rx="4" fill="url(#fcTorSetG1)"/><path d="M8.5 7.5v5.5a3.5 3.5 0 0 0 7 0V7.5M8.5 10h2.5m2 0h2.5" stroke="#fff" stroke-width="2" stroke-linecap="round"/><defs><linearGradient id="fcTorSetG1" x1="2.5" x2="21.5" y1="3.5" y2="20.5" gradientUnits="userSpaceOnUse"><stop stop-color="#f97316"/><stop offset="1" stop-color="#dc2626"/></linearGradient></defs></svg>' +
+              '<span class="panel-title" data-i18n="secTorSettings">' + esc(tr('secTorSettings')) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body opt-stack">' +
+            '<div class="mix-group">' +
+              '<div class="mix-row">' +
+                '<div class="mix-info"><span class="lim-title" data-i18n="torMinSeedTitle">' + esc(tr('torMinSeedTitle')) + '</span><span class="lim-hint" data-i18n="torMinSeedHint">' + esc(tr('torMinSeedHint')) + '</span></div>' +
+                '<div class="lim-ctrls">' +
+                  '<div class="quick-chips" data-qgroup="torMinSeed">' +
+                    '<button type="button" class="qchip" data-val="0" data-i18n="torMinSeedOff">' + esc(tr('torMinSeedOff')) + '</button>' +
+                    '<button type="button" class="qchip" data-val="10">10</button>' +
+                    '<button type="button" class="qchip" data-val="20">20</button>' +
+                    '<button type="button" class="qchip" data-val="40">40</button>' +
+                    '<button type="button" class="qchip" data-val="80">80</button>' +
+                  '</div>' +
+                  '<div class="stepper">' +
+                    '<button type="button" class="step-btn" data-step="-1" data-target="torMinSeedInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
+                    '<input type="number" min="0" max="500" class="num-inp" id="torMinSeedInp" value="' + esc(torMinSeed) + '" />' +
+                    '<button type="button" class="step-btn" data-step="1" data-target="torMinSeedInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="mix-row mix-row-sep">' +
+                '<div class="mix-info"><span class="lim-title" data-i18n="torDebridTitle">' + esc(tr('torDebridTitle')) + '</span><span class="lim-hint" data-i18n="torDebridHint">' + esc(tr('torDebridHint')) + '</span></div>' +
+                '<div class="mix-ctrl" style="min-width:190px">' +
+                  '<select class="sel" id="torDebridSel">' +
+                    '<option value=""' + (!torDebridInit ? ' selected' : '') + ' data-i18n="torDebridNone">' + esc(tr('torDebridNone')) + '</option>' +
+                    '<option value="realdebrid"' + (torDebridInit === 'realdebrid' ? ' selected' : '') + '>Real-Debrid</option>' +
+                    '<option value="torbox"' + (torDebridInit === 'torbox' ? ' selected' : '') + '>TorBox</option>' +
+                    '<option value="alldebrid"' + (torDebridInit === 'alldebrid' ? ' selected' : '') + '>AllDebrid</option>' +
+                    '<option value="premiumize"' + (torDebridInit === 'premiumize' ? ' selected' : '') + '>Premiumize</option>' +
+                    '<option value="debridlink"' + (torDebridInit === 'debridlink' ? ' selected' : '') + '>DebridLink</option>' +
+                    '<option value="easydebrid"' + (torDebridInit === 'easydebrid' ? ' selected' : '') + '>EasyDebrid</option>' +
+                    '<option value="offcloud"' + (torDebridInit === 'offcloud' ? ' selected' : '') + '>Offcloud</option>' +
+                    '<option value="putio"' + (torDebridInit === 'putio' ? ' selected' : '') + '>Put.io</option>' +
+                  '</select>' +
+                '</div>' +
+              '</div>' +
+              '<div class="mix-row mix-row-sep' + (torDebridInit ? '' : ' hidden') + '" id="torDebridKeyWrap">' +
+                '<div class="mix-info"><span class="lim-title" data-i18n="torDebridKeyTitle">' + esc(tr('torDebridKeyTitle')) + '</span><span class="lim-hint" data-i18n="torDebridKeyHint">' + esc(tr('torDebridKeyHint')) + '</span></div>' +
+                '<div class="mix-ctrl" style="min-width:220px">' +
+                  '<input type="password" class="bl-inp" id="torDebridKeyInp" autocomplete="off" style="width:240px" data-i18n-ph="torDebridKeyPh" placeholder="' + esc(tr('torDebridKeyPh')) + '" value="' + esc(torDebridKeyInit) + '" />' +
+                '</div>' +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -1763,6 +2058,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '<span class="don-status" id="donStatus"></span>' +
             '<p class="don-desc" data-i18n="donateDesc">' + esc(tr('donateDesc')) + '</p>' +
           '</header>' +
+          '<a class="don-bmc" href="https://buymeacoffee.com/lanettirr" target="_blank" rel="noopener noreferrer">' +
+            '<span class="don-bmc-left">' +
+              '<span class="don-bmc-ico"><svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M20.216 6.415l-.132-.666c-.119-.598-.388-1.163-1.001-1.379-.197-.069-.42-.098-.57-.241-.152-.143-.196-.366-.231-.572-.065-.378-.125-.756-.192-1.133-.057-.325-.102-.69-.25-.987-.195-.4-.597-.634-.996-.788a5.723 5.723 0 00-.626-.194c-1-.263-2.05-.36-3.077-.416a25.834 25.834 0 00-3.7.062c-.915.083-1.88.184-2.75.5-.318.116-.646.256-.888.501-.297.302-.393.77-.177 1.146.154.267.415.456.692.58.36.162.737.284 1.123.366 1.075.238 2.189.331 3.287.37 1.218.05 2.437.01 3.65-.118.299-.033.598-.073.896-.119.352-.054.578-.513.474-.834-.124-.383-.457-.531-.834-.473-.466.074-.96.108-1.382.146-1.177.08-2.358.082-3.536.006a22.228 22.228 0 01-1.157-.107c-.086-.01-.18-.025-.258-.036-.243-.036-.484-.08-.724-.13-.111-.027-.111-.185 0-.212h.005c.277-.06.557-.108.838-.147h.002c.131-.009.263-.032.394-.048a25.076 25.076 0 013.426-.12c.674.019 1.347.067 2.017.144l.228.031c.267.04.533.088.798.145.392.085.895.113 1.07.542.055.137.08.288.111.431l.319 1.484a.237.237 0 01-.199.284h-.003c-.037.006-.075.01-.112.015a36.704 36.704 0 01-4.743.295 37.059 37.059 0 01-4.699-.304c-.14-.017-.293-.042-.417-.06-.326-.048-.649-.108-.973-.161-.393-.065-.768-.032-1.123.161-.29.16-.527.404-.675.701-.154.316-.199.66-.267 1-.069.34-.176.707-.135 1.056.087.753.613 1.365 1.37 1.502a39.69 39.69 0 0011.343.376.483.483 0 01.535.53l-.071.697-1.018 9.907c-.041.41-.047.832-.125 1.237-.122.637-.553 1.028-1.182 1.171-.577.131-1.165.2-1.756.205-.656.004-1.31-.025-1.966-.022-.699.004-1.556-.06-2.095-.58-.475-.458-.54-1.174-.605-1.793l-.731-7.013-.322-3.094c-.037-.351-.286-.695-.678-.678-.336.015-.718.3-.678.679l.228 2.185.949 9.112c.147 1.344 1.174 2.068 2.446 2.272.742.12 1.503.144 2.257.156.966.016 1.942.053 2.892-.122 1.408-.258 2.465-1.198 2.616-2.657.34-3.332.683-6.663 1.024-9.995l.215-2.087a.484.484 0 01.39-.426c.402-.078.787-.212 1.074-.518.455-.488.546-1.124.385-1.766zm-1.478.772c-.145.137-.363.201-.578.233-2.416.359-4.866.54-7.308.46-1.748-.06-3.477-.254-5.207-.498-.17-.024-.353-.055-.47-.18-.22-.236-.111-.71-.054-.995.052-.26.152-.609.463-.646.484-.057 1.046.148 1.526.22.577.088 1.156.159 1.737.212 2.48.226 5.002.19 7.472-.14.45-.06.899-.13 1.345-.21.399-.072.84-.206 1.08.206.166.281.188.657.162.974a.544.544 0 01-.169.364zm-6.159 3.9c-.862.37-1.84.788-3.109.788a5.884 5.884 0 01-1.569-.217l.877 9.004c.065.78.717 1.38 1.5 1.38 0 0 1.243.065 1.658.065.447 0 1.786-.065 1.786-.065.783 0 1.434-.6 1.499-1.38l.94-9.95a3.996 3.996 0 00-1.322-.238c-.826 0-1.491.284-2.26.613z"/></svg></span>' +
+              '<span class="don-bmc-txt"><span class="don-bmc-name">Buy Me a Coffee</span><span class="don-bmc-sub">buymeacoffee.com/lanettirr</span></span>' +
+            '</span>' +
+            '<svg class="don-bmc-arr" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5"/><path d="M6 5h5v5"/></svg>' +
+          '</a>' +
           '<article class="don-row is-xlayer">' +
             '<span class="don-net-lbl">' +
               '<svg class="don-net-ico" aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/><rect x="3" y="15" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/></svg>' +
@@ -1958,6 +2260,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const CATALOG_ORDER = ' + safeScriptJson(catalogOrder) + ';' +
     'const CATALOG_NAMES = ' + safeScriptJson(catalogNames) + ';' +
     'const REPOS_BY_LANG = ' + safeScriptJson(reposByLang) + ';' +
+    'const LIVETV_INDEX = ' + safeScriptJson(liveTvIndex) + ';' +
     'const FLAG_SVGS = ' + safeScriptJson(FLAG_SVGS) + ';' +
     'let langOrder = ' + safeScriptJson(selectedArr) + ';' +
     'let mixMode = ' + safeScriptJson(mixMode) + ';' +
@@ -1966,11 +2269,24 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'let mixLangsSet = new Set(' + safeScriptJson(mixLangsInit) + ');' +
     'let disabledRepos = new Set(' + safeScriptJson(disabledReposInit) + ');' +
     'let disabledProvs = new Set(' + safeScriptJson(disabledProvsInit) + ');' +
+    'let offLtvSet = new Set(' + safeScriptJson(offLtvInit) + ');' +
+    'const TOR_SOURCES = ' + safeScriptJson(torSources) + ';' +
+    'const OFF_TOR_INIT = ' + safeScriptJson(offTorInit) + ';' +
+    'let torMode = ' + safeScriptJson(torModeInit) + ';' +
+    'let trCatLangMode = ' + safeScriptJson(trCatLangModeInit) + ';' +
+    'let trCatMerge = ' + safeScriptJson(trCatMergeInit) + ';' +
+    'let torOvState = ' + safeScriptJson(torOvInit) + ';' +
+    'const openTorOv = {};' +
     'const srcCache = {};' +
     'const srcPending = {};' +
     'const provLangMap = {};' +
     'const openDrawers = {};' +
     'const openRepoGroups = {};' +
+    'const openLtvGroups = {};' +
+    'const openKtGroups = {};' +
+    'let ktByLang = {};' +
+    'let ktLoadedKey = "";' +
+    'let ktLoading = false;' +
     'let installMode = "nuvio";' +
     'let linkMode = "saved";' +
     'let lanState = Object.assign({ enabled: false, envLocked: false, bindHost: "127.0.0.1", port: 17410, ips: [], primaryIp: "", platform: "", isTermux: false }, INIT_NETWORK || {});' +
@@ -2092,6 +2408,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const qlimPerBox = document.getElementById("qlimPerBox");' +
     'const qlimAllInp = document.getElementById("qlimAllInp");' +
     'const hubLimInp = document.getElementById("hubLimInp");' +
+    'const torMinSeedInp = document.getElementById("torMinSeedInp");' +
+    'const torDebridSel = document.getElementById("torDebridSel");' +
+    'const torDebridKeyWrap = document.getElementById("torDebridKeyWrap");' +
+    'const torDebridKeyInp = document.getElementById("torDebridKeyInp");' +
     'const sortOrderList = document.getElementById("sortOrderList");' +
     'const hubSortSel = document.getElementById("hubSort");' +
     'const hubSeqOnEl = document.getElementById("hubSeqOn");' +
@@ -2100,14 +2420,42 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const failoverInp = document.getElementById("failoverInp");' +
     'const timeoutInp = document.getElementById("timeoutInp");' +
     'const liveTvOnEl = document.getElementById("liveTvOn");' +
+    'const ktOnEl = document.getElementById("ktOn");' +
+    'const ktPlatChipsEl = document.getElementById("ktPlatChips");' +
+    'const ktPlatInputs = [...document.querySelectorAll("input[data-ktplat]")];' +
+    'const ktGroupsEl = document.getElementById("ktGroups");' +
+    'const ktSearchEl = document.getElementById("ktSearch");' +
+    'const ktSrcCountEl = document.getElementById("ktSrcCount");' +
+    'const ktAllOnBtn = document.getElementById("ktAllOn");' +
+    'const ktAllOffBtn = document.getElementById("ktAllOff");' +
+    'const torOnEl = document.getElementById("torOn");' +
+    'const torSettingsBox = document.getElementById("torSettingsBox");' +
+    'const torModeHint = document.getElementById("torModeHint");' +
+    'const catLangModeHint = document.getElementById("catLangModeHint");' +
+    'const catMergeHint = document.getElementById("catMergeHint");' +
+    'function syncTrCatHints(){ if (catLangModeHint) { const k = trCatLangMode === "all" ? "catLangAllHint" : "catLangSingleHint"; catLangModeHint.dataset.i18n = k; catLangModeHint.textContent = t(k); } if (catMergeHint) { const k = trCatMerge ? "catMergeJoinHint" : "catMergeSepHint"; catMergeHint.dataset.i18n = k; catMergeHint.textContent = t(k); } }' +
+    'const torGroupsEl = document.getElementById("torGroups");' +
+    'const torSrcCountEl = document.getElementById("torSrcCount");' +
+    'const torAllOnBtn = document.getElementById("torAllOn");' +
+    'const torAllOffBtn = document.getElementById("torAllOff");' +
+    'let offTorSet = new Set(OFF_TOR_INIT);' +
+    'const ltvCatChipsEl = document.getElementById("ltvCatChips");' +
+    'const ltvCatInputs = [...document.querySelectorAll("input[data-ltvcat]")];' +
+    'const ltvGroupsEl = document.getElementById("ltvGroups");' +
+    'const ltvSearchEl = document.getElementById("ltvSearch");' +
+    'const ltvSrcCountEl = document.getElementById("ltvSrcCount");' +
+    'const ltvAllOnBtn = document.getElementById("ltvAllOn");' +
+    'const ltvAllOffBtn = document.getElementById("ltvAllOff");' +
     'const dubOnlyOnEl = document.getElementById("dubOnlyOn");' +
     'const trCatOnEl = document.getElementById("trCatOn");' +
     'const trCatChipsEl = document.getElementById("trCatChips");' +
     'const trCatInputs = [...document.querySelectorAll("input[data-trcat]")];' +
     'const catAddonBoxEl = document.getElementById("catAddonBox");' +
+    'const catAddonTitleEl = document.getElementById("catAddonTitleEl");' +
     'const catAddonUrlEl = document.getElementById("catAddonUrl");' +
     'const catAddonCopyEl = document.getElementById("catAddonCopy");' +
     'const mixOnEl = document.getElementById("mixOn");' +
+    'const mixOnQuickEl = document.getElementById("mixOnQuick");' +
     'const mixSettingsBox = document.getElementById("mixSettingsBox");' +
     'const mixOnlyWrap = document.getElementById("mixOnlyWrap");' +
     'const mixOnlyOnEl = document.getElementById("mixOnlyOn");' +
@@ -2205,10 +2553,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  syncQuickChips("qlimAll", clamp(qlimAllInp.value, 0, 50));' +
     '  syncQuickChips("hubLim", clamp(hubLimInp.value, 0, 200));' +
     '  syncQuickChips("timeoutSec", clamp(timeoutInp.value, 10, 90));' +
+    '  if (torMinSeedInp) syncQuickChips("torMinSeed", clamp(torMinSeedInp.value, 0, 500));' +
+    '  if (torDebridKeyWrap && torDebridSel) torDebridKeyWrap.classList.toggle("hidden", !torDebridSel.value);' +
     '  failoverBox.classList.toggle("hidden", !failoverOnEl.checked);' +
     '  syncQuickChips("failoverSec", clamp(failoverInp.value, 5, 45));' +
     '  if (mixOnEl && mixSettingsBox) {' +
     '    const mOn = mixOnEl.checked;' +
+    '    if (mixOnQuickEl && mixOnQuickEl.checked !== mOn) mixOnQuickEl.checked = mOn;' +
     '    const secMixEl = document.getElementById("sec-mix");' +
     '    if (secMixEl) secMixEl.classList.toggle("is-mix-off", !mOn);' +
     '    mixSettingsBox.classList.toggle("hidden", !mOn);' +
@@ -2280,6 +2631,407 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    sortOrderList.appendChild(ch);' +
     '  });' +
     '}' +
+    'function renderLiveTvGroups() {' +
+    '  if (!ltvGroupsEl) return;' +
+    '  ltvGroupsEl.innerHTML = "";' +
+    '  const ltvOn = !liveTvOnEl || liveTvOnEl.checked;' +
+    '  if (!ltvOn) {' +
+    '    if (ltvSrcCountEl) ltvSrcCountEl.textContent = "0";' +
+    '    const note = document.createElement("div"); note.className = "lim-hint"; note.style.padding = "4px 2px"; note.textContent = t("ltvSourcesHintOff");' +
+    '    ltvGroupsEl.appendChild(note);' +
+    '    return;' +
+    '  }' +
+    '  const ls = langOrder.length ? langOrder.slice() : ["en", "tr"];' +
+    '  const dispLangs = orderedLangs(ls, hubSortSel.value);' +
+    '  const byLang = (LIVETV_INDEX && LIVETV_INDEX.byLang) || {};' +
+    '  const plCounts = (LIVETV_INDEX && LIVETV_INDEX.playlistCounts) || {};' +
+    '  const LTV_CAT_KEYS = { National: "ltvCatNational", News: "ltvCatNews", Sports: "ltvCatSports", Documentary: "ltvCatDoc", Kids: "ltvCatKids", Music: "ltvCatMusic", Cinema: "ltvCatCinema", Entertainment: "ltvCatEnt", General: "ltvCatGeneral", Business: "ltvCatBusiness", Education: "ltvCatEducation" };' +
+    '  const locLtvCat = (cat) => { const k = LTV_CAT_KEYS[cat]; return k ? t(k) : String(cat || ""); };' +
+    '  const q = ltvSearchEl ? String(ltvSearchEl.value || "").trim().toLowerCase() : "";' +
+    '  let totalCh = 0, activeCh = 0;' +
+    '  dispLangs.forEach(code => {' +
+    '    const allChs = Array.isArray(byLang[code]) ? byLang[code] : [];' +
+    '    const chs = q ? allChs.filter(c => String(c.name || "").toLowerCase().includes(q) || String(c.category || "").toLowerCase().includes(q) || locLtvCat(c.category).toLowerCase().includes(q) || code.includes(q)) : allChs;' +
+    '    const hasPl = Boolean(plCounts[code]);' +
+    '    if (q ? !chs.length : (!allChs.length && !hasPl)) return;' +
+    '    const langDisabled = offLtvSet.has(code);' +
+    '    const gOn = langDisabled ? 0 : chs.filter(c => !offLtvSet.has(c.key)).length;' +
+    '    totalCh += chs.length; activeCh += gOn;' +
+    '    const grpOpen = Boolean(q || openLtvGroups[code]);' +
+    '    const grp = document.createElement("div"); grp.className = "repo-group" + (grpOpen ? " is-open" : "");' +
+    '    const gh = document.createElement("div"); gh.className = "repo-ghead";' +
+    '    const gt = document.createElement("button"); gt.type = "button"; gt.className = "repo-gtog"; gt.setAttribute("aria-expanded", String(grpOpen));' +
+    '    const chev = document.createElement("span"); chev.className = "repo-chev"; chev.setAttribute("aria-hidden", "true"); chev.innerHTML = "<svg viewBox=\\"0 0 12 12\\" width=\\"11\\" height=\\"11\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\" stroke-linecap=\\"square\\"><polyline points=\\"4,2 8,6 4,10\\"/></svg>";' +
+    '    const flagSp = document.createElement("span"); flagSp.className = "flag";' +
+    '    if (Object.prototype.hasOwnProperty.call(FLAG_SVGS, code)) flagSp.innerHTML = FLAG_SVGS[code];' +
+    '    const titleTxt = document.createElement("span"); titleTxt.className = "repo-gtog-txt"; titleTxt.textContent = code.toUpperCase() + " " + t("liveTvTitle") + " · " + locLangName(code);' +
+    '    gt.append(chev, flagSp, titleTxt);' +
+    '    const ga = document.createElement("span"); ga.className = "repo-gact";' +
+    '    const gc = document.createElement("span"); gc.className = "count";' +
+    '    gc.textContent = (chs.length ? tf("ltvCuratedCount", { on: gOn, total: chs.length }) : "") + (hasPl ? (chs.length ? " " : "") + t("ltvPlaylistTag") : "");' +
+    '    const gBtn = document.createElement("button"); gBtn.type = "button"; gBtn.className = "link-btn"; gBtn.textContent = langDisabled ? t("allOn") : t("allOff");' +
+    '    gBtn.addEventListener("click", (e) => { e.stopPropagation(); if (langDisabled) { offLtvSet.delete(code); allChs.forEach(c => offLtvSet.delete(c.key)); } else { offLtvSet.add(code); } renderLiveTvGroups(); syncOutputUrl(true); });' +
+    '    gh.addEventListener("click", (e) => { if (e.target && e.target.closest && e.target.closest(".repo-gact button")) return; if (openLtvGroups[code]) delete openLtvGroups[code]; else openLtvGroups[code] = true; renderLiveTvGroups(); });' +
+    '    ga.append(gc, gBtn); gh.append(gt, ga); grp.appendChild(gh);' +
+    '    if (grpOpen) {' +
+    '      const dw = document.createElement("div"); dw.className = "src-drawer"; dw.style.borderTop = "0";' +
+    '      const chips = document.createElement("div"); chips.className = "src-chips";' +
+    '      chs.forEach(c => {' +
+    '        const isOff = langDisabled || offLtvSet.has(c.key);' +
+    '        const btn = document.createElement("button"); btn.type = "button"; btn.className = "src-chip" + (isOff ? " is-off" : ""); btn.setAttribute("aria-pressed", String(!isOff));' +
+    '        const nm = document.createElement("span"); nm.textContent = c.name;' +
+    '        const sub = document.createElement("span"); sub.className = "src-chip-sub"; sub.textContent = locLtvCat(c.category);' +
+    '        btn.append(nm, sub);' +
+    '        btn.addEventListener("click", () => { if (langDisabled) { offLtvSet.delete(code); allChs.forEach(x => { if (x.key !== c.key) offLtvSet.add(x.key); }); } else if (offLtvSet.has(c.key)) { offLtvSet.delete(c.key); } else { offLtvSet.add(c.key); } renderLiveTvGroups(); syncOutputUrl(true); });' +
+    '        chips.appendChild(btn);' +
+    '      });' +
+    '      dw.appendChild(chips); grp.appendChild(dw);' +
+    '    }' +
+    '    ltvGroupsEl.appendChild(grp);' +
+    '  });' +
+    '  if (ltvSrcCountEl) ltvSrcCountEl.textContent = tf("grpActive", { on: activeCh, total: totalCh });' +
+    '}' +
+    'function setKtPlatChecked(plat, val) {' +
+    '  const inp = ktPlatInputs.find(i => i.dataset.ktplat === plat);' +
+    '  if (inp) { inp.checked = Boolean(val); const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); }' +
+    '}' +
+    'function isKtPlatChecked(plat) {' +
+    '  const inp = ktPlatInputs.find(i => i.dataset.ktplat === plat);' +
+    '  return !inp || inp.checked;' +
+    '}' +
+    'function fmtKtViewers(n) { const v = Number(n) || 0; return v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "K" : String(v); }' +
+    'async function loadKtChannels(force) {' +
+    '  const ls = langOrder.length ? langOrder.slice() : ["en", "tr"];' +
+    '  const reqKey = ls.join(",");' +
+    '  if (!force && (ktLoading || (ktLoadedKey === reqKey && Object.keys(ktByLang).length))) return;' +
+    '  ktLoading = true;' +
+    '  ktLoadedKey = reqKey;' +
+    '  renderKtGroups();' +
+    '  try {' +
+    '    const r = await apiFetch("/api/kick-twitch-channels?langs=" + encodeURIComponent(reqKey));' +
+    '    const j = await r.json();' +
+    '    if (r.ok && j && j.ok && j.byLang) ktByLang = Object.assign({}, ktByLang, j.byLang);' +
+    '  } catch (_e) {}' +
+    '  ktLoading = false;' +
+    '  renderKtGroups();' +
+    '}' +
+    'function renderKtGroups() {' +
+    '  if (!ktGroupsEl) return;' +
+    '  ktGroupsEl.innerHTML = "";' +
+    '  const ktOnVal = !ktOnEl || ktOnEl.checked;' +
+    '  if (!ktOnVal) {' +
+    '    if (ktSrcCountEl) ktSrcCountEl.textContent = "0";' +
+    '    const note = document.createElement("div"); note.className = "lim-hint"; note.style.padding = "4px 2px"; note.textContent = t("ktSourcesHintOff");' +
+    '    ktGroupsEl.appendChild(note);' +
+    '    return;' +
+    '  }' +
+    '  const ls = langOrder.length ? langOrder.slice() : ["en", "tr"];' +
+    '  const dispLangs = orderedLangs(ls, hubSortSel.value);' +
+    '  const hasAnyLoaded = dispLangs.some(c => Array.isArray(ktByLang[c]));' +
+    '  if (!hasAnyLoaded && ktLoading) {' +
+    '    if (ktSrcCountEl) ktSrcCountEl.textContent = "...";' +
+    '    const note = document.createElement("div"); note.className = "lim-hint"; note.style.padding = "4px 2px"; note.textContent = t("ktLoading");' +
+    '    ktGroupsEl.appendChild(note);' +
+    '    return;' +
+    '  }' +
+    '  const q = ktSearchEl ? String(ktSearchEl.value || "").trim().toLowerCase() : "";' +
+    '  let totalCh = 0, activeCh = 0, totalLive = 0;' +
+    '  dispLangs.forEach(code => {' +
+    '    const rawChs = Array.isArray(ktByLang[code]) ? ktByLang[code] : [];' +
+    '    const allChs = rawChs.filter(c => isKtPlatChecked(c.platform));' +
+    '    const chs = q ? allChs.filter(c => String(c.name || "").toLowerCase().includes(q) || String(c.platform || "").toLowerCase().includes(q) || String(c.game || "").toLowerCase().includes(q) || code.includes(q)) : allChs;' +
+    '    if (q && !chs.length) return;' +
+    '    const langKey = "kt_" + code;' +
+    '    const langDisabled = offLtvSet.has(langKey);' +
+    '    const gLive = chs.length;' +
+    '    const gOn = langDisabled ? 0 : chs.filter(c => !offLtvSet.has(c.key)).length;' +
+    '    totalCh += chs.length; activeCh += gOn; totalLive += gLive;' +
+    '    const grpOpen = Boolean(q || openKtGroups[code]);' +
+    '    const grp = document.createElement("div"); grp.className = "repo-group" + (grpOpen ? " is-open" : "");' +
+    '    const gh = document.createElement("div"); gh.className = "repo-ghead";' +
+    '    const gt = document.createElement("button"); gt.type = "button"; gt.className = "repo-gtog"; gt.setAttribute("aria-expanded", String(grpOpen));' +
+    '    const chev = document.createElement("span"); chev.className = "repo-chev"; chev.setAttribute("aria-hidden", "true"); chev.innerHTML = "<svg viewBox=\\"0 0 12 12\\" width=\\"11\\" height=\\"11\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"2\\" stroke-linecap=\\"square\\"><polyline points=\\"4,2 8,6 4,10\\"/></svg>";' +
+    '    const flagSp = document.createElement("span"); flagSp.className = "flag";' +
+    '    if (Object.prototype.hasOwnProperty.call(FLAG_SVGS, code)) flagSp.innerHTML = FLAG_SVGS[code];' +
+    '    const titleTxt = document.createElement("span"); titleTxt.className = "repo-gtog-txt"; titleTxt.textContent = code.toUpperCase() + " Kick & Twitch · " + locLangName(code);' +
+    '    gt.append(chev, flagSp, titleTxt);' +
+    '    const ga = document.createElement("span"); ga.className = "repo-gact";' +
+    '    const gc = document.createElement("span"); gc.className = "count";' +
+    '    gc.textContent = tf("ktLiveCount", { live: gLive, on: gOn, total: chs.length });' +
+    '    const gBtn = document.createElement("button"); gBtn.type = "button"; gBtn.className = "link-btn"; gBtn.textContent = langDisabled ? t("allOn") : t("allOff");' +
+    '    gBtn.addEventListener("click", (e) => { e.stopPropagation(); if (langDisabled) { offLtvSet.delete(langKey); allChs.forEach(c => offLtvSet.delete(c.key)); } else { offLtvSet.add(langKey); } renderKtGroups(); syncOutputUrl(true); });' +
+    '    gh.addEventListener("click", (e) => { if (e.target && e.target.closest && e.target.closest(".repo-gact button")) return; if (openKtGroups[code]) delete openKtGroups[code]; else openKtGroups[code] = true; renderKtGroups(); });' +
+    '    ga.append(gc, gBtn); gh.append(gt, ga); grp.appendChild(gh);' +
+    '    if (grpOpen) {' +
+    '      const dw = document.createElement("div"); dw.className = "src-drawer"; dw.style.borderTop = "0";' +
+    '      const chips = document.createElement("div"); chips.className = "src-chips";' +
+    '      if (!chs.length) {' +
+    '        const empty = document.createElement("div"); empty.className = "lim-hint"; empty.textContent = t("ktEmpty"); dw.appendChild(empty);' +
+    '      } else {' +
+    '        chs.forEach(c => {' +
+    '          const isOff = langDisabled || offLtvSet.has(c.key);' +
+    '          const btn = document.createElement("button"); btn.type = "button"; btn.className = "src-chip" + (isOff ? " is-off" : ""); btn.setAttribute("aria-pressed", String(!isOff));' +
+    '          const nm = document.createElement("span"); nm.textContent = c.name;' +
+    '          const sub = document.createElement("span"); sub.className = "src-chip-sub";' +
+    '          sub.style.color = c.platform === "Kick" ? "#4ade80" : "#c084fc";' +
+    '          sub.textContent = c.platform + (c.viewers ? (" · " + fmtKtViewers(c.viewers)) : "");' +
+    '          btn.append(nm, sub);' +
+    '          btn.addEventListener("click", () => { if (langDisabled) { offLtvSet.delete(langKey); allChs.forEach(x => { if (x.key !== c.key) offLtvSet.add(x.key); else offLtvSet.delete(x.key); }); } else if (offLtvSet.has(c.key)) { offLtvSet.delete(c.key); } else { offLtvSet.add(c.key); } renderKtGroups(); syncOutputUrl(true); });' +
+    '          chips.appendChild(btn);' +
+    '        });' +
+    '        dw.appendChild(chips);' +
+    '      }' +
+    '      grp.appendChild(dw);' +
+    '    }' +
+    '    ktGroupsEl.appendChild(grp);' +
+    '  });' +
+    '  if (ktSrcCountEl) ktSrcCountEl.textContent = totalCh ? tf("ktLiveCount", { live: totalLive, on: activeCh, total: totalCh }) : "0";' +
+    '}' +
+    'function setTorSrcChecked(id, val) { if (val) offTorSet.delete(id); else offTorSet.add(id); }' +
+    'function isTorSrcChecked(id) { return !offTorSet.has(id); }' +
+    'const TOR_ISO_FULL = { tr:"turkish", ru:"russian", de:"german", es:"spanish", fr:"french", it:"italian", pt:"portuguese", ja:"japanese", ko:"korean", zh:"chinese", hi:"hindi", pl:"polish", nl:"dutch", ar:"arabic", uk:"ukrainian" };' +
+    'const TOR_ISO_MT = new Set(["tr","en","de","es","fr","it","pt","ru","ja","ko","ar","hi","pl","nl"]);' +
+    'const TOR_ISO_PF = { tr:"tr", en:"en", es:"es-es", de:"de", fr:"fr", it:"it", pt:"pt", ru:"ru", ja:"ja", ko:"ko", nl:"nl" };' +
+    'function getEffectiveTorDefaults(s) {' +
+    '  const base = {};' +
+    '  if (s && s.defaults) { for (const [k, v] of Object.entries(s.defaults)) base[k] = Array.isArray(v) ? v.slice() : v; }' +
+    '  if (torMode !== "inline") return base;' +
+    '  const ls = (langOrder.length ? langOrder : ["tr", "en"]).map(l => String(l || "").toLowerCase().split(/[-_]/)[0]);' +
+    '  const qSet = new Set(qInputs.filter(i => i.checked).map(i => i.value.toLowerCase()));' +
+    '  if (!qSet.size) ["2160p","1440p","1080p","720p","480p"].forEach(q => qSet.add(q));' +
+    '  const qlAll = (qlimAllToggle && qlimAllToggle.checked && qlimAllInp) ? clamp(qlimAllInp.value, 0, 50) : 0;' +
+    '  const topRule = Array.isArray(sortState) && sortState[0] ? sortState[0] : null;' +
+    '  const fullLangs = [...new Set(ls.map(l => TOR_ISO_FULL[l]).filter(Boolean))];' +
+    '  if (s.id === "torrentio" || s.id === "torrentsdb") {' +
+    '    if (fullLangs.length) base.language = fullLangs;' +
+    '    const ex = new Set(base.qualityfilter || []);' +
+    '    if (!qSet.has("2160p")) ex.add("4k"); if (!qSet.has("1080p")) ex.add("1080p"); if (!qSet.has("720p")) ex.add("720p"); if (!qSet.has("480p")) ex.add("480p");' +
+    '    base.qualityfilter = [...ex];' +
+    '    if (qlAll > 0) base.limit = qlAll;' +
+    '    if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sort = "qualitysize";' +
+    '  } else if (s.id === "meteor") {' +
+    '    const ml = [...new Set(ls.filter(l => TOR_ISO_MT.has(l)))];' +
+    '    if (ml.length) base.preferredLangs = ml;' +
+    '    const mRes = [["2160p","4k"],["1080p","1080p"],["720p","720p"],["480p","480p"]].filter(([k]) => qSet.has(k)).map(([,v]) => v);' +
+    '    if (mRes.length && mRes.length < 4) base.resolutions = mRes;' +
+    '    if (qlAll > 0) base.maxPerResolution = qlAll;' +
+    '    if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sortOrder = "size";' +
+    '    else if (topRule && topRule.k === "lang") base.sortOrder = "language";' +
+    '  } else if (s.id === "peerflix") {' +
+    '    const pl = [...new Set(ls.map(l => TOR_ISO_PF[l]).filter(Boolean))];' +
+    '    if (pl.length) base.language = pl;' +
+    '    const ex = new Set(base.qualityfilter || []);' +
+    '    if (!qSet.has("2160p")) { ex.add("remux4k"); ex.add("4k"); ex.add("micro4k"); }' +
+    '    if (!qSet.has("1080p")) { ex.add("remux1080p"); ex.add("1080p"); ex.add("micro1080p"); }' +
+    '    if (!qSet.has("720p")) { ex.add("remux720p"); ex.add("720p"); ex.add("micro720p"); }' +
+    '    if (!qSet.has("480p")) ex.add("480p");' +
+    '    base.qualityfilter = [...ex];' +
+    '    if (qlAll > 0) base.limitpq = qlAll;' +
+    '    if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sort = topRule.d === "asc" ? "size-asc" : "size-desc";' +
+    '    else if (topRule && topRule.k === "qual" && topRule.d === "asc") base.sort = "quality-asc";' +
+    '  } else if (s.id === "supreme") {' +
+    '    const sRes = [["2160p","4k"],["1080p","1080p"],["720p","720p"],["480p","480p"]].filter(([k]) => qSet.has(k)).map(([,v]) => v);' +
+    '    if (sRes.length) base.qualityFilter = sRes;' +
+    '    if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sortOrder = "bitrate_desc";' +
+    '  } else if (s.id === "knaben") {' +
+    '    if (topRule && (topRule.k === "size" || topRule.k === "br")) { base.order_by = "bytes"; base.order_direction = topRule.d === "asc" ? "asc" : "desc"; }' +
+    '  } else if (s.id === "yts") {' +
+    '    const yq = ["2160p","1080p","720p"].filter(q => qSet.has(q));' +
+    '    if (yq.length === 1) base.quality = yq[0];' +
+    '  }' +
+    '  return base;' +
+    '}' +
+    'function renderTorSources() {' +
+    '  if (!torGroupsEl) return;' +
+    '  const prevScroll = torGroupsEl.scrollTop;' +
+    '  if (typeof openHeroSelect !== "undefined" && openHeroSelect && torGroupsEl.contains(openHeroSelect.wrap)) closeHeroSelect(openHeroSelect, false);' +
+    '  torGroupsEl.innerHTML = "";' +
+    '  if (typeof heroSelectApi !== "undefined" && Array.isArray(heroSelectApi)) { for (let i = heroSelectApi.length - 1; i >= 0; i--) { if (!heroSelectApi[i].wrap.isConnected) heroSelectApi.splice(i, 1); } }' +
+    '  const torOnVal = Boolean(torOnEl && torOnEl.checked);' +
+    '  if (!torOnVal) {' +
+    '    torGroupsEl.classList.remove("has-open");' +
+    '    if (torSrcCountEl) torSrcCountEl.textContent = "0";' +
+    '    const note = document.createElement("div"); note.className = "lim-hint"; note.style.padding = "4px 2px"; note.textContent = t("torSourcesHintOff");' +
+    '    torGroupsEl.appendChild(note);' +
+    '    return;' +
+    '  }' +
+    '  if (!window._openTorSubs) window._openTorSubs = {};' +
+    '  const hasAnyOpen = TOR_SOURCES.some(s => Boolean(openTorOv[s.id]));' +
+    '  torGroupsEl.classList.toggle("has-open", hasAnyOpen);' +
+    '  let onCnt = 0;' +
+    '  const saveOv = (sid, mutator) => {' +
+    '    const cur = Object.assign({}, torOvState[sid] || {});' +
+    '    mutator(cur);' +
+    '    if (Object.keys(cur).length) torOvState[sid] = cur; else delete torOvState[sid];' +
+    '    renderTorSources(); syncOutputUrl(true);' +
+    '  };' +
+    '  TOR_SOURCES.forEach(s => {' +
+    '    const isOn = isTorSrcChecked(s.id);' +
+    '    if (isOn) onCnt++;' +
+    '    const ov = (torOvState && torOvState[s.id]) || {};' +
+    '    const effDef = getEffectiveTorDefaults(s);' +
+    '    const eff = Object.assign({}, effDef, ov);' +
+    '    const hasOv = Object.keys(ov).length > 0;' +
+    '    const isOpen = Boolean(openTorOv[s.id]);' +
+    '    const grp = document.createElement("div"); grp.className = "tor-card" + (isOpen ? " is-open" : "") + (isOn ? "" : " is-off");' +
+    '    const gh = document.createElement("div"); gh.className = "tor-head";' +
+    '    const gm = document.createElement("div"); gm.className = "tor-head-main";' +
+    '    const sw = document.createElement("span"); sw.className = "switch-wrap tor-sw";' +
+    '    const swInp = document.createElement("input"); swInp.type = "checkbox"; swInp.className = "sr"; swInp.checked = isOn;' +
+    '    const swTrk = document.createElement("span"); swTrk.className = "switch-track"; swTrk.innerHTML = "<span class=\\"switch-thumb\\"></span>";' +
+    '    sw.append(swInp, swTrk);' +
+    '    sw.addEventListener("click", (e) => { e.stopPropagation(); setTorSrcChecked(s.id, !isOn); renderTorSources(); syncOutputUrl(true); });' +
+    '    const titleTxt = document.createElement("span"); titleTxt.className = "tor-name"; titleTxt.textContent = s.name;' +
+    '    const kindTag = document.createElement("span"); kindTag.className = "tor-kind"; kindTag.textContent = s.kind || "Torrent";' +
+    '    gm.append(sw, titleTxt, kindTag);' +
+    '    if (hasOv) { const ovTag = document.createElement("span"); ovTag.className = "tor-ov-pill"; ovTag.textContent = t("torOvBadge"); gm.appendChild(ovTag); }' +
+    '    else if (torMode === "inline") { const aTag = document.createElement("span"); aTag.className = "tor-auto-pill"; aTag.textContent = "Oto · Lanettirr"; gm.appendChild(aTag); }' +
+    '    else { const dTag = document.createElement("span"); dTag.className = "tor-def-pill"; dTag.textContent = "Varsayılan"; gm.appendChild(dTag); }' +
+    '    const ovBtn = document.createElement("button"); ovBtn.type = "button"; ovBtn.className = "tor-ov-btn" + (isOpen ? " is-open" : "") + (hasOv ? " has-ov" : "");' +
+    '    const ovLbl = document.createElement("span"); ovLbl.textContent = t("torOvBtn");' +
+    '    ovBtn.appendChild(ovLbl);' +
+    '    ovBtn.insertAdjacentHTML("beforeend", "<svg viewBox=\\"0 0 16 16\\" fill=\\"none\\" stroke=\\"currentColor\\" stroke-width=\\"1.8\\" stroke-linecap=\\"round\\" stroke-linejoin=\\"round\\"><path d=\\"M4 6l4 4 4-4\\"/></svg>");' +
+    '    ovBtn.addEventListener("click", (e) => { e.stopPropagation(); if (openTorOv[s.id]) delete openTorOv[s.id]; else openTorOv[s.id] = true; renderTorSources(); });' +
+    '    gh.addEventListener("click", (e) => { if (e.target && e.target.closest && (e.target.closest(".tor-ov-btn") || e.target.closest(".switch-wrap"))) return; if (openTorOv[s.id]) delete openTorOv[s.id]; else openTorOv[s.id] = true; renderTorSources(); });' +
+    '    gh.append(gm, ovBtn); grp.appendChild(gh);' +
+    '    if (isOpen) {' +
+    '      const dw = document.createElement("div"); dw.className = "tor-drawer";' +
+    '      if (s.desc || hasOv) {' +
+    '        const top = document.createElement("div"); top.className = "tor-drawer-top";' +
+    '        if (s.desc) { const dsc = document.createElement("div"); dsc.className = "tor-desc"; dsc.textContent = s.desc; top.appendChild(dsc); }' +
+    '        if (hasOv) { const rst = document.createElement("button"); rst.type = "button"; rst.className = "tor-reset-btn"; rst.textContent = t("torOvReset"); rst.addEventListener("click", () => { delete torOvState[s.id]; renderTorSources(); syncOutputUrl(true); }); top.appendChild(rst); }' +
+    '        dw.appendChild(top);' +
+    '      }' +
+    '      const fields = Array.isArray(s.nativeFields) ? s.nativeFields : [];' +
+    '      const inlineFields = fields.filter(f => f.t === "select" || f.t === "num" || f.t === "text");' +
+    '      if (inlineFields.length) {' +
+    '        const row = document.createElement("div"); row.className = "tor-fields";' +
+    '        inlineFields.forEach(f => {' +
+    '          const lb = document.createElement("label"); lb.className = "tor-field";' +
+    '          const sp = document.createElement("span"); sp.className = "tor-field-lbl"; sp.textContent = f.l;' +
+    '          if (f.t === "select") {' +
+    '            const sel = document.createElement("select"); sel.className = "tor-sel"; sel.id = "torNf_" + s.id + "_" + f.k;' +
+    '            const defVal = (effDef[f.k] !== undefined && effDef[f.k] !== null) ? String(effDef[f.k]) : String(f.def || "");' +
+    '            const curVal = (eff[f.k] !== undefined && eff[f.k] !== null) ? String(eff[f.k]) : defVal;' +
+    '            f.opts.forEach(([val, lbl]) => { const o = document.createElement("option"); o.value = val; o.textContent = lbl; if (curVal === val) o.selected = true; sel.appendChild(o); });' +
+    '            sel.addEventListener("change", () => saveOv(s.id, cur => { if (sel.value === defVal) delete cur[f.k]; else cur[f.k] = sel.value; }));' +
+    '            lb.append(sp, sel);' +
+    '            if (typeof mountHeroSelect === "function" && typeof heroSelectApi !== "undefined" && Array.isArray(heroSelectApi)) mountHeroSelect(sel, { full: false, minWidth: 146 });' +
+    '          } else if (f.t === "num") {' +
+    '            const inp = document.createElement("input"); inp.type = "number"; inp.className = "tor-num-inp";' +
+    '            if (f.min !== undefined) inp.min = String(f.min); if (f.max !== undefined) inp.max = String(f.max);' +
+    '            const defNum = (effDef[f.k] !== undefined && effDef[f.k] !== null && effDef[f.k] !== "") ? String(effDef[f.k]) : "";' +
+    '            const curNum = (eff[f.k] !== undefined && eff[f.k] !== null && eff[f.k] !== "") ? String(eff[f.k]) : "";' +
+    '            inp.placeholder = f.ph || ""; inp.value = curNum;' +
+    '            inp.addEventListener("change", () => saveOv(s.id, cur => { if (inp.value === "" || inp.value === defNum) delete cur[f.k]; else cur[f.k] = clamp(inp.value, f.min != null ? f.min : 0, f.max != null ? f.max : 9999); }));' +
+    '            lb.append(sp, inp);' +
+    '          } else {' +
+    '            const inp = document.createElement("input"); inp.type = "text"; inp.className = "tor-txt-inp";' +
+    '            inp.placeholder = f.ph || ""; inp.value = eff[f.k] || "";' +
+    '            inp.addEventListener("change", () => saveOv(s.id, cur => { const v = inp.value.trim(); if (!v) delete cur[f.k]; else cur[f.k] = v; }));' +
+    '            lb.append(sp, inp);' +
+    '          }' +
+    '          row.appendChild(lb);' +
+    '        });' +
+    '        dw.appendChild(row);' +
+    '      }' +
+    '      fields.filter(f => f.t === "chips").forEach(f => {' +
+    '        const allVals = f.opts.map(o => o[0]);' +
+    '        const defVals = Array.isArray(effDef[f.k]) ? effDef[f.k] : (f.mode === "allOn" ? (Array.isArray(f.def) ? f.def : allVals) : (Array.isArray(f.def) ? f.def : []));' +
+    '        const curArr = Array.isArray(ov[f.k]) ? ov[f.k] : defVals;' +
+    '        const curSet = new Set(curArr);' +
+    '        const buildChipGrid = () => {' +
+    '          const qRow = document.createElement("div"); qRow.className = "tor-qchips";' +
+    '          f.opts.forEach(([val, lbl]) => {' +
+    '            const active = curSet.has(val);' +
+    '            const btn = document.createElement("button"); btn.type = "button";' +
+    '            btn.className = "tor-qchip" + (active ? (f.mode === "excl" ? " is-excl" : " is-on") : "");' +
+    '            btn.textContent = lbl;' +
+    '            btn.addEventListener("click", () => saveOv(s.id, cur => {' +
+    '              const base = Array.isArray(cur[f.k]) ? cur[f.k] : defVals;' +
+    '              const ns = new Set(base);' +
+    '              if (ns.has(val)) ns.delete(val); else ns.add(val);' +
+    '              const next = [...ns];' +
+    '              const sameAsDef = next.length === defVals.length && defVals.every(x => next.includes(x));' +
+    '              if (sameAsDef || (f.mode === "allOn" && next.length === 0)) delete cur[f.k]; else cur[f.k] = next;' +
+    '            }));' +
+    '            qRow.appendChild(btn);' +
+    '          });' +
+    '          return qRow;' +
+    '        };' +
+    '        if (f.collapse) {' +
+    '          const subKey = s.id + ":" + f.k;' +
+    '          const det = document.createElement("details"); det.className = "tor-sub"; det.open = Boolean(window._openTorSubs[subKey]);' +
+    '          det.addEventListener("toggle", () => { if (det.open) window._openTorSubs[subKey] = true; else delete window._openTorSubs[subKey]; });' +
+    '          const sum = document.createElement("summary"); sum.className = "tor-sub-head";' +
+    '          const sTitle = document.createElement("span"); sTitle.textContent = f.l;' +
+    '          const sMeta = document.createElement("span"); sMeta.className = "tor-sub-meta"; sMeta.textContent = curSet.size + " / " + f.opts.length;' +
+    '          sum.append(sTitle, sMeta);' +
+    '          const body = document.createElement("div"); body.className = "tor-sub-body";' +
+    '          const acts = document.createElement("div"); acts.className = "tor-sub-acts";' +
+    '          const bAll = document.createElement("button"); bAll.type = "button"; bAll.className = "link-btn"; bAll.textContent = t("allOn"); bAll.addEventListener("click", () => saveOv(s.id, cur => { delete cur[f.k]; }));' +
+    '          const bOne = document.createElement("button"); bOne.type = "button"; bOne.className = "link-btn"; bOne.textContent = "Sadece 1. Açık"; bOne.addEventListener("click", () => saveOv(s.id, cur => { cur[f.k] = [f.opts[0][0]]; }));' +
+    '          acts.append(bAll, bOne);' +
+    '          body.append(acts, buildChipGrid());' +
+    '          det.append(sum, body); dw.appendChild(det);' +
+    '        } else {' +
+    '          const qWrap = document.createElement("div"); qWrap.className = "tor-quals-row";' +
+    '          const qLbl = document.createElement("span"); qLbl.className = "tor-field-lbl"; qLbl.textContent = f.l;' +
+    '          qWrap.append(qLbl, buildChipGrid()); dw.appendChild(qWrap);' +
+    '        }' +
+    '      });' +
+    '      fields.filter(f => f.t === "debrid").forEach(f => {' +
+    '        const subKey = s.id + ":debrid";' +
+    '        const det = document.createElement("details"); det.className = "tor-sub"; det.open = Boolean(window._openTorSubs[subKey] || ov.debrid);' +
+    '        det.addEventListener("toggle", () => { if (det.open) window._openTorSubs[subKey] = true; else delete window._openTorSubs[subKey]; });' +
+    '        const sum = document.createElement("summary"); sum.className = "tor-sub-head";' +
+    '        const sTitle = document.createElement("span"); sTitle.textContent = f.l;' +
+    '        const curProv = f.providers.find(p => p[0] === (ov.debrid || ""));' +
+    '        const sMeta = document.createElement("span"); sMeta.className = "tor-sub-meta"; sMeta.textContent = curProv ? curProv[1] : "Yok (P2P)";' +
+    '        sum.append(sTitle, sMeta);' +
+    '        const body = document.createElement("div"); body.className = "tor-sub-body";' +
+    '        const dRow = document.createElement("div"); dRow.className = "tor-fields";' +
+    '        const pLb = document.createElement("label"); pLb.className = "tor-field";' +
+    '        const pSp = document.createElement("span"); pSp.className = "tor-field-lbl"; pSp.textContent = "Sağlayıcı";' +
+    '        const pSel = document.createElement("select"); pSel.className = "tor-sel"; pSel.id = "torDeb_" + s.id;' +
+    '        f.providers.forEach(([val, lbl]) => { const o = document.createElement("option"); o.value = val; o.textContent = lbl; if ((ov.debrid || "") === val) o.selected = true; pSel.appendChild(o); });' +
+    '        pSel.addEventListener("change", () => saveOv(s.id, cur => { if (!pSel.value) { delete cur.debrid; delete cur.debridKey; delete cur.debridoptions; delete cur.cachedOnly; } else cur.debrid = pSel.value; }));' +
+    '        pLb.append(pSp, pSel);' +
+    '        if (typeof mountHeroSelect === "function" && typeof heroSelectApi !== "undefined" && Array.isArray(heroSelectApi)) mountHeroSelect(pSel, { full: false, minWidth: 152 });' +
+    '        dRow.appendChild(pLb);' +
+    '        if (ov.debrid) {' +
+    '          const kLb = document.createElement("label"); kLb.className = "tor-field";' +
+    '          const kSp = document.createElement("span"); kSp.className = "tor-field-lbl"; kSp.textContent = ov.debrid === "putio" ? "ClientID@Token" : "API Key";' +
+    '          const kIn = document.createElement("input"); kIn.type = "password"; kIn.className = "tor-txt-inp is-wide"; kIn.placeholder = "API anahtarını gir..."; kIn.value = ov.debridKey || "";' +
+    '          kIn.addEventListener("change", () => saveOv(s.id, cur => { const v = kIn.value.trim(); if (!v) delete cur.debridKey; else cur.debridKey = v; }));' +
+    '          kLb.append(kSp, kIn); dRow.appendChild(kLb);' +
+    '        }' +
+    '        body.appendChild(dRow);' +
+    '        if (ov.debrid && f.opts && f.opts.length) {' +
+    '          const oRow = document.createElement("div"); oRow.className = "tor-qchips";' +
+    '          const dSet = new Set(Array.isArray(ov.debridoptions) ? ov.debridoptions : []);' +
+    '          f.opts.forEach(([val, lbl]) => {' +
+    '            const btn = document.createElement("button"); btn.type = "button"; btn.className = "tor-qchip" + (dSet.has(val) ? " is-on" : ""); btn.textContent = lbl;' +
+    '            btn.addEventListener("click", () => saveOv(s.id, cur => { const ns = new Set(Array.isArray(cur.debridoptions) ? cur.debridoptions : []); if (ns.has(val)) ns.delete(val); else ns.add(val); if (ns.size) cur.debridoptions = [...ns]; else delete cur.debridoptions; }));' +
+    '            oRow.appendChild(btn);' +
+    '          });' +
+    '          body.appendChild(oRow);' +
+    '        }' +
+    '        if (ov.debrid && f.cachedToggle) {' +
+    '          const oRow = document.createElement("div"); oRow.className = "tor-qchips";' +
+    '          const btn = document.createElement("button"); btn.type = "button"; btn.className = "tor-qchip" + (ov.cachedOnly ? " is-on" : ""); btn.textContent = "Sadece Önbellekli (Cached Only)";' +
+    '          btn.addEventListener("click", () => saveOv(s.id, cur => { if (cur.cachedOnly) delete cur.cachedOnly; else cur.cachedOnly = true; }));' +
+    '          oRow.appendChild(btn); body.appendChild(oRow);' +
+    '        }' +
+    '        det.append(sum, body); dw.appendChild(det);' +
+    '      });' +
+    '      grp.appendChild(dw);' +
+    '    }' +
+    '    torGroupsEl.appendChild(grp);' +
+    '  });' +
+    '  if (torSrcCountEl) torSrcCountEl.textContent = tf("grpActive", { on: onCnt, total: TOR_SOURCES.length });' +
+    '  torGroupsEl.scrollTop = prevScroll;' +
+    '}' +
     'function renderRepoGroups() {' +
     '  const ls = langOrder.length ? langOrder.slice() : ["en", "tr"];' +
     '  const hsort = hubSortSel.value;' +
@@ -2330,6 +3082,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      const items = srcCache[dk] || [];' +
     '      dw.innerHTML = "";' +
     '      const bar = document.createElement("div"); bar.className = "src-bar";' +
+    '      const barTop = document.createElement("div"); barTop.className = "src-bar-top";' +
     '      const titleSp = document.createElement("span"); titleSp.className = "count";' +
     '      const rDispName = locRepoName(r);' +
     '      const srch = document.createElement("input"); srch.type = "text"; srch.className = "src-search"; srch.placeholder = tf("srcSearchPh", { name: rDispName });' +
@@ -2338,50 +3091,52 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      const bOff = document.createElement("button"); bOff.type = "button"; bOff.className = "link-btn"; bOff.textContent = t("srcAllOff");' +
     '      const bCls = document.createElement("button"); bCls.type = "button"; bCls.className = "link-btn"; bCls.textContent = t("srcClose");' +
     '      actSp.append(bOn, bOff, bCls);' +
-    '      bar.append(titleSp, srch, actSp);' +
+    '      barTop.append(titleSp, actSp);' +
+    '      bar.append(barTop, srch);' +
     '      const chips = document.createElement("div"); chips.className = "src-chips";' +
     '      dw.append(bar, chips);' +
     '      function drawChips() {' +
+    '        const altProvId = (pid) => pid.startsWith("tr_nuvio:") ? ("tr_cs3:" + pid.slice(9)) : (pid.startsWith("tr_cs3:") ? ("tr_nuvio:" + pid.slice(7)) : "");' +
+    '        const isProvOff = (pid) => { const alt = altProvId(pid); return disabledProvs.has(pid) || Boolean(alt && disabledProvs.has(alt)); };' +
     '        const q = srch.value.trim().toLowerCase();' +
-    '        const activeCnt = items.filter(it => !disabledProvs.has(it.id)).length;' +
+    '        const activeCnt = items.filter(it => !isProvOff(it.id)).length;' +
     '        titleSp.textContent = tf("srcActiveCnt", { name: rDispName, on: activeCnt, total: items.length });' +
     '        chips.innerHTML = "";' +
     '        const shown = q ? items.filter(it => it.name.toLowerCase().includes(q)) : items;' +
     '        if (!shown.length) { const emptySp = document.createElement("span"); emptySp.className = "count"; emptySp.textContent = t("srcEmpty"); chips.appendChild(emptySp); return; }' +
     '        const frag = document.createDocumentFragment();' +
     '        shown.forEach(it => {' +
-    '          const off = disabledProvs.has(it.id);' +
+    '          const off = isProvOff(it.id);' +
     '          const ch = document.createElement("button"); ch.type = "button"; ch.className = "src-chip" + (off ? " is-off" : "");' +
     '          ch.textContent = it.name;' +
-    '          ch.addEventListener("click", () => { if (disabledProvs.has(it.id)) disabledProvs.delete(it.id); else disabledProvs.add(it.id); drawChips(); syncOutputUrl(true); });' +
+    '          ch.addEventListener("click", () => { const alt = altProvId(it.id); if (isProvOff(it.id)) { disabledProvs.delete(it.id); if (alt) disabledProvs.delete(alt); } else { disabledProvs.add(it.id); } drawChips(); syncOutputUrl(true); });' +
     '          frag.appendChild(ch);' +
     '        });' +
     '        chips.appendChild(frag);' +
     '      }' +
     '      let srchTimer = null;' +
     '      srch.addEventListener("input", () => { clearTimeout(srchTimer); srchTimer = setTimeout(drawChips, 100); });' +
-    '      bOn.addEventListener("click", () => { items.forEach(it => disabledProvs.delete(it.id)); drawChips(); syncOutputUrl(true); });' +
+    '      bOn.addEventListener("click", () => { items.forEach(it => { disabledProvs.delete(it.id); const alt = it.id.startsWith("tr_nuvio:") ? ("tr_cs3:" + it.id.slice(9)) : (it.id.startsWith("tr_cs3:") ? ("tr_nuvio:" + it.id.slice(7)) : ""); if (alt) disabledProvs.delete(alt); }); drawChips(); syncOutputUrl(true); });' +
     '      bOff.addEventListener("click", () => { items.forEach(it => disabledProvs.add(it.id)); drawChips(); syncOutputUrl(true); });' +
     '      bCls.addEventListener("click", () => { delete openDrawers[code]; drawerHost.innerHTML = ""; renderRepoGroups(); syncOutputUrl(true); });' +
     '      drawChips();' +
     '    }' +
     '    list.forEach(r => {' +
     '      const isOff = disabledRepos.has(r.id);' +
-    '      const wrap = document.createElement("div"); wrap.className = "repo-wrap" + (isOff ? " is-off" : "");' +
+    '      const isOpen = openDrawers[code] === r.id;' +
+    '      const wrap = document.createElement("div"); wrap.className = "repo-wrap" + (isOff ? " is-off" : "") + (isOpen ? " is-expanded" : "");' +
     '      const btn = document.createElement("button"); btn.type = "button"; btn.className = "repo-card" + (isOff ? " is-off" : "");' +
     '      btn.setAttribute("aria-pressed", String(!isOff));' +
     '      const meta = document.createElement("span"); meta.className = "repo-meta";' +
     '      const rn = document.createElement("span"); rn.className = "repo-name"; rn.textContent = locRepoName(r);' +
     '      const rs = document.createElement("span"); rs.className = "repo-sub"; rs.textContent = locRepoSub(r);' +
     '      meta.append(rn, rs);' +
-    '      const tog = document.createElement("span"); tog.className = "rtog"; tog.setAttribute("aria-hidden", "true");' +
-    '      btn.append(meta, tog);' +
+    '      btn.append(meta);' +
     '      btn.addEventListener("click", () => { if (disabledRepos.has(r.id)) disabledRepos.delete(r.id); else disabledRepos.add(r.id); renderRepoGroups(); syncOutputUrl(true); });' +
     '      const foot = document.createElement("div"); foot.className = "repo-foot";' +
-    '      const isOpen = openDrawers[code] === r.id;' +
     '      const exp = document.createElement("button"); exp.type = "button"; exp.className = "repo-exp";' +
     '      exp.textContent = (isOpen ? t("srcHide") : (r.count ? tf("srcCount", { n: r.count }) : t("srcShow")));' +
-    '      exp.addEventListener("click", () => { if (openDrawers[code] === r.id) delete openDrawers[code]; else openDrawers[code] = r.id; renderRepoGroups(); });' +
+    '      exp.addEventListener("click", () => { const opening = openDrawers[code] !== r.id; if (!opening) delete openDrawers[code]; else openDrawers[code] = r.id; renderRepoGroups(); if (opening) requestAnimationFrame(() => { const dw = repoGroups.querySelector(".src-drawer"); if (dw && dw.scrollIntoView) dw.scrollIntoView({ behavior: "smooth", block: "center" }); }); });' +
     '      foot.appendChild(exp);' +
     '      wrap.append(btn, foot);' +
     '      grid.appendChild(wrap);' +
@@ -2513,13 +3268,43 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }' +
     '  const ltvOn = !liveTvOnEl || liveTvOnEl.checked;' +
     '  if (!ltvOn) parts.push("ltv=0");' +
+    '  const ktOnVal = !ktOnEl || ktOnEl.checked;' +
+    '  const selKtPlats = ktPlatInputs.length ? ktPlatInputs.filter(i => i.checked).map(i => i.dataset.ktplat) : [];' +
+    '  const ktEffOn = ktOnVal && (!ktPlatInputs.length || selKtPlats.length > 0);' +
+    '  if (!ktEffOn) parts.push("kt=0"); else if (!ltvOn) parts.push("kt=1");' +
+    '  if (ktEffOn && ktPlatInputs.length && selKtPlats.length && selKtPlats.length < ktPlatInputs.length) parts.push("ktplats=" + selKtPlats.join(","));' +
+    '  const selLtvCats = ltvCatInputs.length ? ltvCatInputs.filter(i => i.checked).map(i => i.dataset.ltvcat) : [];' +
+    '  if (ltvOn && ltvCatInputs.length && selLtvCats.length && selLtvCats.length < ltvCatInputs.length) parts.push("ltvcats=" + selLtvCats.join(","));' +
+    '  const activeLtvOff = [...offLtvSet].filter(k => {' +
+    '    const langCode = k.includes(":") ? k.split(":")[0] : k;' +
+    '    if (langCode === "kt" || langCode.startsWith("kt_")) return ktEffOn;' +
+    '    return ltvOn && dispLangs.includes(langCode);' +
+    '  }).sort();' +
+    '  if (activeLtvOff.length) parts.push("offltv=" + activeLtvOff.join(","));' +
+    '  const torOnVal = Boolean(torOnEl && torOnEl.checked);' +
+    '  const torMinSeedVal = torMinSeedInp ? clamp(torMinSeedInp.value, 0, 500) : 40;' +
+    '  const torDebridVal = torDebridSel ? String(torDebridSel.value || "").trim().toLowerCase() : "";' +
+    '  const torDebridKeyVal = (torDebridVal && torDebridKeyInp) ? String(torDebridKeyInp.value || "").trim().slice(0, 256) : "";' +
+    '  const offTorList = [...offTorSet].sort();' +
+    '  const torOvKeys = Object.keys(torOvState || {});' +
+    '  parts.push("torms=" + torMinSeedVal);' +
+    '  if (torDebridVal) { parts.push("tordb=" + encodeURIComponent(torDebridVal)); if (torDebridKeyVal) parts.push("tordbk=" + encodeURIComponent(torDebridKeyVal)); }' +
+    '  if (torOnVal) {' +
+    '    parts.push("tor=1");' +
+    '    parts.push("torm=" + (torMode === "hub" ? "hub" : "inline"));' +
+    '    if (offTorList.length) parts.push("offtor=" + offTorList.join(","));' +
+    '    if (torOvKeys.length) { try { const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(torOvState)))).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, ""); parts.push("torov=" + b64); } catch (_e) {} }' +
+    '  }' +
     '  const dubOnlyVal = Boolean(dubOnlyOnEl && dubOnlyOnEl.checked);' +
     '  if (dubOnlyVal) parts.push("dubonly=1");' +
     '  const trcOn = Boolean(trCatOnEl && trCatOnEl.checked);' +
     '  parts.push("trcat=" + (trcOn ? "1" : "0"));' +
     '  const selTrCats = trCatInputs.length ? trCatInputs.filter(i => i.checked).map(i => i.dataset.trcat) : [];' +
     '  if (trcOn && trCatInputs.length) {' +
-    '    if (selTrCats.length && selTrCats.length < trCatInputs.length) parts.push("trcatl=" + selTrCats.join(","));' +
+    '    const isDefTrCats = selTrCats.length === 3 && selTrCats[0] === "tr_trending" && selTrCats[1] === "tr_new" && selTrCats[2] === "tr_top";' +
+    '    if (selTrCats.length && !isDefTrCats) parts.push("trcatl=" + selTrCats.join(","));' +
+    '    if (trCatLangMode === "all") parts.push("trcatm=all");' +
+    '    if (trCatMerge) parts.push("trcatj=1");' +
     '  }' +
     '  const activeRepoIds = new Set(dispLangs.reduce((acc, c) => acc.concat((REPOS_BY_LANG[c] || []).map(r => r.id)), []));' +
     '  const offList = [...disabledRepos].filter(id => activeRepoIds.has(id)).sort();' +
@@ -2535,7 +3320,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, trcat: trcOn, trcatl: selTrCats, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbto: fbVal, to: toVal, ltv: ltvOn, kt: ktOnVal, ktplats: selKtPlats, ltvcats: selLtvCats, offltv: [...offLtvSet], tor: torOnVal, torm: torMode, torms: torMinSeedVal, tordb: torDebridVal, tordbk: torDebridKeyVal, offtor: offTorList, torov: torOvState, trcat: trcOn, trcatl: selTrCats, trcatm: trCatLangMode, trcatj: trCatMerge, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixsync: mSync, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch (_e) {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -2546,8 +3331,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const baseOrigin = getActiveOrigin();' +
     '  const url = linkMode === "saved" ? (installMode === "nuvio" ? (baseOrigin + "/saved/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/saved/cs3/repo.json") : (baseOrigin + "/saved/manifest.json"))) : (installMode === "nuvio" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/cs3/repo.json") : (baseOrigin + "/c/" + encodeURIComponent(cfg + "&mode=direct") + "/manifest.json")));' +
     '  if (catAddonBoxEl) {' +
-    '    const showCatAddon = ltvOn || trcOn;' +
+    '    const showCatAddon = ltvOn || ktOnVal || trcOn;' +
     '    catAddonBoxEl.classList.toggle("hidden", !showCatAddon);' +
+    '    if (catAddonTitleEl) {' +
+    '      const titleKey = ((ltvOn || ktOnVal) && trcOn) ? "catAddonTitleBoth" : ((ltvOn || ktOnVal) ? "catAddonTitleLive" : "catAddonTitle");' +
+    '      catAddonTitleEl.setAttribute("data-i18n", titleKey);' +
+    '      catAddonTitleEl.textContent = t(titleKey);' +
+    '    }' +
     '    if (catAddonUrlEl) catAddonUrlEl.value = linkMode === "saved" ? (baseOrigin + "/saved/catalogs/manifest.json") : (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/catalogs/manifest.json");' +
     '  }' +
     '  document.getElementById("saveBtn").classList.toggle("hidden", linkMode !== "saved");' +
@@ -2562,6 +3352,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  syncControlStates();' +
     '  renderSortList();' +
     '  renderRepoGroups();' +
+    '  renderLiveTvGroups();' +
+    '  renderKtGroups();' +
+    '  renderTorSources();' +
     '  renderHubOrder();' +
     '  renderPreview();' +
     '  syncOutputUrl(persistLocal);' +
@@ -2572,23 +3365,42 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  inp.addEventListener("change", commit);' +
     '  inp.addEventListener("blur", commit);' +
     '}' +
-    'inputs.forEach(i => i.addEventListener("change", () => { syncControlStates(); renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true); }));' +
-    'qInputs.forEach(i => i.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); }));' +
-    'qlimAllToggle.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
+    'inputs.forEach(i => i.addEventListener("change", () => { syncControlStates(); renderRepoGroups(); renderLiveTvGroups(); renderKtGroups(); renderTorSources(); loadKtChannels(false); renderHubOrder(); renderPreview(); syncOutputUrl(true); }));' +
+    'qInputs.forEach(i => i.addEventListener("change", () => { syncControlStates(); if (torMode === "inline") renderTorSources(); syncOutputUrl(true); }));' +
+    'qlimAllToggle.addEventListener("change", () => { syncControlStates(); if (torMode === "inline") renderTorSources(); syncOutputUrl(true); });' +
     'bindClampedNumber(qlimAllInp, 0, 50);' +
     'bindClampedNumber(hubLimInp, 0, 200);' +
     'qMapInputs.forEach(i => bindClampedNumber(i, 0, 50));' +
-    'document.querySelectorAll("#sortPresets .qchip").forEach(b => b.addEventListener("click", () => { sortState = parseSortUi(b.dataset.sp); renderSortList(); syncOutputUrl(true); }));' +
+    'document.querySelectorAll("#sortPresets .qchip").forEach(b => b.addEventListener("click", () => { sortState = parseSortUi(b.dataset.sp); renderSortList(); if (torMode === "inline") renderTorSources(); syncOutputUrl(true); }));' +
     'hubSortSel.addEventListener("change", () => { renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true); });' +
     'hubSeqOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'failoverOnEl.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
-    'if (liveTvOnEl) liveTvOnEl.addEventListener("change", () => { renderPreview(); syncOutputUrl(true); });' +
+    'if (liveTvOnEl) liveTvOnEl.addEventListener("change", () => { if (ltvCatChipsEl) ltvCatChipsEl.classList.toggle("hidden", !liveTvOnEl.checked); renderLiveTvGroups(); renderPreview(); syncOutputUrl(true); });' +
+    'if (ktOnEl) ktOnEl.addEventListener("change", () => { if (ktPlatChipsEl) ktPlatChipsEl.classList.toggle("hidden", !ktOnEl.checked); if (ktOnEl.checked) loadKtChannels(false); renderKtGroups(); renderPreview(); syncOutputUrl(true); });' +
+    'ktPlatInputs.forEach(inp => inp.addEventListener("change", () => { const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); renderKtGroups(); syncOutputUrl(true); }));' +
+    'if (ktAllOnBtn) ktAllOnBtn.addEventListener("click", () => { ktPlatInputs.forEach(inp => setKtPlatChecked(inp.dataset.ktplat, true)); for (const k of [...offLtvSet]) { if (k === "kt" || k.startsWith("kt:") || k.startsWith("kt_")) offLtvSet.delete(k); } renderKtGroups(); syncOutputUrl(true); });' +
+    'if (ktAllOffBtn) ktAllOffBtn.addEventListener("click", () => { const ls = langOrder.length ? langOrder.slice() : ["en", "tr"]; ls.forEach(c => offLtvSet.add("kt_" + c)); renderKtGroups(); syncOutputUrl(true); });' +
+    'if (ktSearchEl) ktSearchEl.addEventListener("input", () => { renderKtGroups(); });' +
+    'if (torOnEl) torOnEl.addEventListener("change", () => { if (torSettingsBox) torSettingsBox.classList.toggle("hidden", !torOnEl.checked); renderTorSources(); renderPreview(); syncOutputUrl(true); });' +
+    'document.querySelectorAll(".seg button[data-tormode]").forEach(b => b.addEventListener("click", () => { torMode = b.dataset.tormode === "inline" ? "inline" : "hub"; document.querySelectorAll(".seg button[data-tormode]").forEach(x => x.classList.toggle("is-active", x.dataset.tormode === torMode)); if (torModeHint) { const hk = torMode === "inline" ? "torModeInlineHint" : "torModeHubHint"; torModeHint.dataset.i18n = hk; torModeHint.textContent = t(hk); } renderTorSources(); renderPreview(); syncOutputUrl(true); }));' +
+    'if (torAllOnBtn) torAllOnBtn.addEventListener("click", () => { offTorSet.clear(); renderTorSources(); syncOutputUrl(true); });' +
+    'if (torAllOffBtn) torAllOffBtn.addEventListener("click", () => { TOR_SOURCES.forEach(s => offTorSet.add(s.id)); renderTorSources(); syncOutputUrl(true); });' +
+    'ltvCatInputs.forEach(inp => inp.addEventListener("change", () => { const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); syncOutputUrl(true); }));' +
+    'if (ltvAllOnBtn) ltvAllOnBtn.addEventListener("click", () => { for (const k of [...offLtvSet]) { if (k !== "kt" && !k.startsWith("kt:") && !k.startsWith("kt_")) offLtvSet.delete(k); } renderLiveTvGroups(); syncOutputUrl(true); });' +
+    'if (ltvAllOffBtn) ltvAllOffBtn.addEventListener("click", () => { const ls = langOrder.length ? langOrder.slice() : ["en", "tr"]; ls.forEach(c => offLtvSet.add(c)); renderLiveTvGroups(); syncOutputUrl(true); });' +
+    'if (ltvSearchEl) ltvSearchEl.addEventListener("input", () => { renderLiveTvGroups(); });' +
     'if (dubOnlyOnEl) dubOnlyOnEl.addEventListener("change", () => { syncOutputUrl(true); });' +
+    'document.querySelectorAll(".seg button[data-trcatlang]").forEach(b => b.addEventListener("click", () => { trCatLangMode = b.dataset.trcatlang === "all" ? "all" : "single"; document.querySelectorAll(".seg button[data-trcatlang]").forEach(x => x.classList.toggle("is-active", x.dataset.trcatlang === trCatLangMode)); syncTrCatHints(); syncOutputUrl(true); }));' +
+    'document.querySelectorAll(".seg button[data-trcatmerge]").forEach(b => b.addEventListener("click", () => { trCatMerge = b.dataset.trcatmerge === "1"; document.querySelectorAll(".seg button[data-trcatmerge]").forEach(x => x.classList.toggle("is-active", (x.dataset.trcatmerge === "1") === trCatMerge)); syncTrCatHints(); syncOutputUrl(true); }));' +
     'if (trCatOnEl) trCatOnEl.addEventListener("change", () => { if (trCatChipsEl) trCatChipsEl.classList.toggle("hidden", !trCatOnEl.checked); renderPreview(); syncOutputUrl(true); });' +
     'trCatInputs.forEach(inp => inp.addEventListener("change", () => { const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); syncOutputUrl(true); }));' +
     'bindClampedNumber(failoverInp, 5, 45);' +
     'bindClampedNumber(timeoutInp, 10, 90);' +
+    'if (torMinSeedInp) bindClampedNumber(torMinSeedInp, 0, 500);' +
+    'if (torDebridSel) torDebridSel.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
+    'if (torDebridKeyInp) torDebridKeyInp.addEventListener("input", () => { syncOutputUrl(true); });' +
     'if (mixOnEl) mixOnEl.addEventListener("change", () => { syncControlStates(); renderPreview(); syncOutputUrl(true); });' +
+    'if (mixOnQuickEl) mixOnQuickEl.addEventListener("change", () => { if (mixOnEl) mixOnEl.checked = mixOnQuickEl.checked; syncControlStates(); renderPreview(); syncOutputUrl(true); });' +
     'if (mixOnlyOnEl) mixOnlyOnEl.addEventListener("change", () => { syncControlStates(); renderPreview(); syncOutputUrl(true); });' +
     'if (mixSyncOnEl) mixSyncOnEl.addEventListener("change", () => { syncOutputUrl(true); });' +
     'if (mixBySel) mixBySel.addEventListener("change", () => { syncOutputUrl(true); });' +
@@ -2607,6 +3419,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'document.querySelectorAll("[data-qgroup=hubLim] .qchip").forEach(btn => btn.addEventListener("click", () => { hubLimInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
     'document.querySelectorAll("[data-qgroup=timeoutSec] .qchip").forEach(btn => btn.addEventListener("click", () => { timeoutInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
     'document.querySelectorAll("[data-qgroup=failoverSec] .qchip").forEach(btn => btn.addEventListener("click", () => { failoverInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
+    'document.querySelectorAll("[data-qgroup=torMinSeed] .qchip").forEach(btn => btn.addEventListener("click", () => { if (!torMinSeedInp) return; torMinSeedInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
     'const blListEl = document.getElementById("blList");' +
     'const blCountEl = document.getElementById("blCount");' +
     'const blMediaInp = document.getElementById("blMediaInp");' +
@@ -2799,18 +3612,18 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'document.getElementById("presetTrEn").addEventListener("click", () => {' +
     '  inputs.forEach(i => i.checked = (i.value === "tr" || i.value === "en"));' +
     '  langOrder = ["en", "tr"];' +
-    '  syncControlStates(); renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
+    '  syncControlStates(); renderRepoGroups(); renderLiveTvGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
     '});' +
     'document.getElementById("presetAllLangs").addEventListener("click", () => {' +
     '  const allSelected = inputs.length > 0 && inputs.every(i => i.checked);' +
     '  inputs.forEach(i => i.checked = !allSelected);' +
     '  langOrder = allSelected ? [] : inputs.map(i => i.value);' +
-    '  syncControlStates(); renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
+    '  syncControlStates(); renderRepoGroups(); renderLiveTvGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
     '});' +
     'document.getElementById("clearBtn").addEventListener("click", () => {' +
     '  inputs.forEach(i => i.checked = false);' +
     '  langOrder = [];' +
-    '  syncControlStates(); renderRepoGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
+    '  syncControlStates(); renderRepoGroups(); renderLiveTvGroups(); renderHubOrder(); renderPreview(); syncOutputUrl(true);' +
     '});' +
     'document.getElementById("reposAllOn").addEventListener("click", () => { disabledRepos.clear(); disabledProvs.clear(); renderRepoGroups(); syncOutputUrl(true); });' +
     'document.getElementById("reposAllOff").addEventListener("click", () => { const ls = langOrder.length ? langOrder : ["en", "tr"]; ls.forEach(c => (REPOS_BY_LANG[c] || []).forEach(r => disabledRepos.add(r.id))); renderRepoGroups(); syncOutputUrl(true); });' +
@@ -2935,8 +3748,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }' +
     '}));' +
     'if (uiLangSel) uiLangSel.addEventListener("change", () => { applyUiLang(uiLangSel.value, true); saveUiPrefs(); });' +
-    'const heroSelectApi = [];' +
-    'let openHeroSelect = null;' +
+    'var heroSelectApi = [];' +
+    'var openHeroSelect = null;' +
     'function closeHeroSelect(api, focusTrigger) {' +
     '  if (!api || !api.open) return;' +
     '  api.open = false;' +
@@ -3151,6 +3964,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'mountHeroSelect(uiLangSel, { full: false, minWidth: 230, renderPrefix: renderUiLangPrefix });' +
     'mountHeroSelect(hubSortSel, { full: true, minWidth: 220 });' +
     'if (mixBySel) mountHeroSelect(mixBySel, { full: true, minWidth: 220 });' +
+    'if (torDebridSel) mountHeroSelect(torDebridSel, { full: false, minWidth: 190 });' +
     'if (mixAudSel) mountHeroSelect(mixAudSel, { full: true, minWidth: 220 });' +
     'try {' +
     '  const uiRaw = localStorage.getItem(UI_PREFS_KEY);' +
@@ -3190,8 +4004,22 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (s.mixsc === "all" || s.mixsc === "custom") mixScope = s.mixsc;' +
     '      if (Array.isArray(s.mixl)) mixLangsSet = new Set(s.mixl);' +
     '      if (typeof s.mixsync === "boolean" && mixSyncOnEl) mixSyncOnEl.checked = s.mixsync;' +
-    '      if (typeof s.ltv === "boolean" && liveTvOnEl) liveTvOnEl.checked = s.ltv;' +
+    '      if (typeof s.ltv === "boolean" && liveTvOnEl) { liveTvOnEl.checked = s.ltv; if (ltvCatChipsEl) ltvCatChipsEl.classList.toggle("hidden", !s.ltv); }' +
+    '      if (typeof s.kt === "boolean" && ktOnEl) { ktOnEl.checked = s.kt; if (ktPlatChipsEl) ktPlatChipsEl.classList.toggle("hidden", !s.kt); }' +
+    '      if (Array.isArray(s.ktplats) && ktPlatInputs.length) { const ks = new Set(s.ktplats); ktPlatInputs.forEach(inp => { inp.checked = ks.has(inp.dataset.ktplat); const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); }); }' +
+    '      if (Array.isArray(s.ltvcats) && s.ltvcats.length && ltvCatInputs.length) { const ls2 = new Set(s.ltvcats); ltvCatInputs.forEach(inp => { inp.checked = ls2.has(inp.dataset.ltvcat); const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); }); }' +
+    '      if (Array.isArray(s.offltv)) offLtvSet = new Set(s.offltv);' +
+    '      if (typeof s.tor === "boolean" && torOnEl) { torOnEl.checked = s.tor; if (torSettingsBox) torSettingsBox.classList.toggle("hidden", !s.tor); }' +
+    '      if (s.torm === "hub" || s.torm === "inline") { torMode = s.torm; document.querySelectorAll(".seg button[data-tormode]").forEach(x => x.classList.toggle("is-active", x.dataset.tormode === torMode)); }' +
+    '      if (s.torms !== undefined && torMinSeedInp) torMinSeedInp.value = clamp(s.torms, 0, 500);' +
+    '      if (typeof s.tordb === "string" && torDebridSel && [...torDebridSel.options].some(o => o.value === s.tordb)) torDebridSel.value = s.tordb;' +
+    '      if (typeof s.tordbk === "string" && torDebridKeyInp) torDebridKeyInp.value = s.tordbk;' +
+    '      if (s.torov && typeof s.torov === "object") torOvState = s.torov;' +
+    '      if (Array.isArray(s.offtor)) offTorSet = new Set(s.offtor);' +
     '      if (typeof s.trcat === "boolean" && trCatOnEl) { trCatOnEl.checked = s.trcat; if (trCatChipsEl) trCatChipsEl.classList.toggle("hidden", !s.trcat); }' +
+    '      if (s.trcatm === "all" || s.trcatm === "single") { trCatLangMode = s.trcatm; document.querySelectorAll(".seg button[data-trcatlang]").forEach(x => x.classList.toggle("is-active", x.dataset.trcatlang === trCatLangMode)); }' +
+    '      if (typeof s.trcatj === "boolean") { trCatMerge = s.trcatj; document.querySelectorAll(".seg button[data-trcatmerge]").forEach(x => x.classList.toggle("is-active", (x.dataset.trcatmerge === "1") === trCatMerge)); }' +
+    '      syncTrCatHints();' +
     '      if (Array.isArray(s.trcatl) && s.trcatl.length && trCatInputs.length) { const ts = new Set(s.trcatl); trCatInputs.forEach(inp => { inp.checked = ts.has(inp.dataset.trcat); const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); }); }' +
     '      if (typeof s.dubonly === "boolean" && dubOnlyOnEl) dubOnlyOnEl.checked = s.dubonly;' +
     '      if (Array.isArray(s.off)) disabledRepos = new Set(s.off);' +
@@ -3274,9 +4102,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    updBarEl.classList.add("is-avail");' +
     '    updMsgEl.textContent = tf("updAvailable", { cur: updState.currentVersion, new: updState.latestVersion || "" });' +
     '    updCheckBtn.classList.remove("hidden");' +
-    '    if (updState.isAndroidApk) { /* Native Android APK banner handles updates */ }' +
-    '    else if (updState.canSelfUpdate) { updNowBtn.classList.remove("hidden"); }' +
-    '    else { updManualBtn.href = updState.repoUrl || "https://github.com/0mamiis/lanettirr"; updManualBtn.classList.remove("hidden"); }' +
+    '    if (updState.canSelfUpdate) { updNowBtn.classList.remove("hidden"); }' +
+    '    else { updManualBtn.href = (typeof updState.repoUrl === "string" && updState.repoUrl.slice(0, 8).toLowerCase() === "https://") ? updState.repoUrl : "https://github.com/0mamiis/lanettirr"; updManualBtn.classList.remove("hidden"); }' +
     '  } else if (m === "busy") {' +
     '    updBarEl.classList.add("is-busy");' +
     '    updMsgEl.textContent = updStageText(updState.stage);' +
@@ -3308,7 +4135,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (j.currentVersion) updState.currentVersion = j.currentVersion;' +
     '    if (j.latestVersion) updState.latestVersion = j.latestVersion;' +
     '    updState.canSelfUpdate = Boolean(j.canSelfUpdate);' +
-    '    if (j.isAndroidApk) { updState.isAndroidApk = true; if (updAutoWrap) updAutoWrap.classList.add("hidden"); }' +
+    '    if (j.isAndroidApk) { updState.isAndroidApk = true; }' +
     '    if (typeof j.autoUpdate === "boolean") { updState.autoUpdate = j.autoUpdate; if (updAutoToggle) updAutoToggle.checked = j.autoUpdate; }' +
     '    if (j.repoUrl) updState.repoUrl = j.repoUrl;' +
     '    if (!j.ok) { updState.mode = "err"; updState.error = ""; }' +
@@ -3957,6 +4784,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }' +
     '  rerenderCustomLists = () => { renderCustomRepos(lastCustomRepos); renderCustomM3u(lastCustomM3u); };' +
     '  loadCustomM3u();' +
+    '  loadKtChannels();' +
     '  document.addEventListener("focusin", (e) => { try { if (e.target && typeof e.target.scrollIntoView === "function" && window.matchMedia && window.matchMedia("(hover: none)").matches) e.target.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (_e) {} });' +
     '})();' +
     '(async () => {' +
