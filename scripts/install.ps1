@@ -4,6 +4,7 @@ param(
     [switch]$SkipWinget,
     [switch]$SkipHashCheck,
     [switch]$AutoStart,
+    [switch]$NoAutoStart,
     [switch]$NoPrompt
 )
 
@@ -407,29 +408,74 @@ foreach ($req in @($csAppJar, $androidJar, $dexBat)) {
     }
 }
 
-# 6. Opsiyonel Windows otomatik baslatma kisayolu
-$makeShortcut = $false
-if ($AutoStart) {
-    $makeShortcut = $true
-} elseif (-not $NoPrompt) {
+# 6. Windows otomatik baslatma (varsayilan acik; -NoAutoStart veya 'h'/'n' ile kapatilabilir)
+$enableAutoStart = $true
+if ($NoAutoStart) {
+    $enableAutoStart = $false
+} elseif (-not $AutoStart -and -not $NoPrompt) {
     $ans = Read-Host 'Windows acilisinda otomatik baslatilsin mi? (E/h)'
-    if ([string]::IsNullOrWhiteSpace($ans) -or ($ans.Trim().ToUpperInvariant().StartsWith('E')) -or ($ans.Trim().ToUpperInvariant().StartsWith('Y'))) {
-        $makeShortcut = $true
+    if (-not [string]::IsNullOrWhiteSpace($ans)) {
+        $ansUpper = $ans.Trim().ToUpperInvariant()
+        if ($ansUpper.StartsWith('H') -or $ansUpper.StartsWith('N')) {
+            $enableAutoStart = $false
+        }
     }
 }
 
-if ($makeShortcut) {
-    $startupDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'
-    $lnkPath = Join-Path $startupDir 'Lanettirr-Nuvio.lnk'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$legacyLnkPath = Join-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup') 'Lanettirr-Nuvio.lnk'
+if ($enableAutoStart) {
     $vbsPath = Join-Path $Root 'scripts\start-hidden.vbs'
-    $wsh = New-Object -ComObject WScript.Shell
-    $sc = $wsh.CreateShortcut($lnkPath)
-    $sc.TargetPath = (Join-Path $env:WINDIR 'System32\wscript.exe')
-    $sc.Arguments = '"' + $vbsPath + '"'
-    $sc.WorkingDirectory = $Root
-    $sc.Description = 'Lanettirr Nuvio Hub Otomatik Baslatici'
-    $sc.Save()
-    Write-Host ('[OK] Otomatik baslatma kisayolu olusturuldu: ' + $lnkPath) -ForegroundColor Green
+    if (-not (Test-Path -LiteralPath $runKey)) {
+        New-Item -Path $runKey -Force | Out-Null
+    }
+    $runValue = 'wscript.exe "' + $vbsPath + '"'
+    Set-ItemProperty -Path $runKey -Name 'Lanettirr' -Value $runValue
+    if (Test-Path -LiteralPath $legacyLnkPath) {
+        Remove-Item -LiteralPath $legacyLnkPath -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host ('[OK] Otomatik baslatma kaydedildi (HKCU Run\Lanettirr): ' + $runValue) -ForegroundColor Green
+} else {
+    try {
+        if (Test-Path -LiteralPath $runKey) {
+            Remove-ItemProperty -Path $runKey -Name 'Lanettirr' -ErrorAction SilentlyContinue
+        }
+    } catch {
+    }
+    if (Test-Path -LiteralPath $legacyLnkPath) {
+        Remove-Item -LiteralPath $legacyLnkPath -Force -ErrorAction SilentlyContinue
+    }
+    $cfgDir = Join-Path $Root 'mega-bridge'
+    $cfgPath = Join-Path $cfgDir 'saved-config.json'
+    try {
+        if (-not (Test-Path -LiteralPath $cfgDir)) {
+            New-Item -ItemType Directory -Path $cfgDir -Force | Out-Null
+        }
+        $cfg = [ordered]@{}
+        if (Test-Path -LiteralPath $cfgPath) {
+            try {
+                $rawCfg = [System.IO.File]::ReadAllText($cfgPath, [System.Text.Encoding]::UTF8)
+                if (-not [string]::IsNullOrWhiteSpace($rawCfg)) {
+                    $parsed = $rawCfg | ConvertFrom-Json
+                    if ($null -ne $parsed) {
+                        foreach ($prop in $parsed.PSObject.Properties) {
+                            $cfg[$prop.Name] = $prop.Value
+                        }
+                    }
+                }
+            } catch {
+                $cfg = [ordered]@{}
+            }
+        }
+        $cfg['autoStart'] = $false
+        $cfg['autoStartUpdatedAt'] = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $jsonOut = ($cfg | ConvertTo-Json -Depth 20) + "`n"
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($cfgPath, $jsonOut, $utf8NoBom)
+        Write-Host '[INFO] Otomatik baslatma kapali olarak kaydedildi (mega-bridge\saved-config.json).' -ForegroundColor Yellow
+    } catch {
+        Write-Host ('[WARN] saved-config.json guncellenemedi: ' + $_.Exception.Message) -ForegroundColor Yellow
+    }
 }
 
 Write-Host ''

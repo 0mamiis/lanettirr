@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-12",
+  "updatedAt": "2026-12-14T19:54:35.457Z",
   "curated": [
     {
       "id": "trt1",
@@ -2041,19 +2041,6 @@
       ]
     },
     {
-      "id": "zh_tw_hakkatv",
-      "lang": "zh_tw",
-      "name": "Hakka TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/1CdGSbU.png",
-      "streams": [
-        {
-          "url": "https://h5cul1yar48um3t.wcetv.com/hls/hakkatv.m3u8",
-          "label": "Hakka TV Official"
-        }
-      ]
-    },
-    {
       "id": "da_drtv",
       "lang": "da",
       "name": "DRTV",
@@ -2310,19 +2297,6 @@
         {
           "url": "https://video.bread-tv.com:8091/hls-live24/online/index.m3u8",
           "label": "Bread TV Official"
-        }
-      ]
-    },
-    {
-      "id": "zh_cn_guangdongsatellitetv",
-      "lang": "zh_cn",
-      "name": "Guangdong Satellite TV",
-      "category": "General",
-      "logo": "https://parco-zh.github.io/demo/guangdong.jpg",
-      "streams": [
-        {
-          "url": "https://h5cul1yar48um3t.wcetv.com/hls/gdsatellite.m3u8",
-          "label": "Guangdong Satellite TV Official"
         }
       ]
     },
@@ -2843,19 +2817,6 @@
         {
           "url": "https://squirrel.cdn.plenitas.pro/bomcine/hls/master.m3u8",
           "label": "Bom Cine Official"
-        }
-      ]
-    },
-    {
-      "id": "es_es_atlanticotelevision",
-      "lang": "es_es",
-      "name": "Atlantico Television",
-      "category": "News",
-      "logo": "https://i.imgur.com/JB5QkAw.png",
-      "streams": [
-        {
-          "url": "https://live.atlanticotelevision.com/hls/hi/index.m3u8",
-          "label": "Atlantico Television Official"
         }
       ]
     },
@@ -4338,19 +4299,6 @@
         {
           "url": "https://5c483b9d1019c.streamlock.net/8054/8054/playlist.m3u8",
           "label": "Chroma TV Official"
-        }
-      ]
-    },
-    {
-      "id": "pt_br_maisum",
-      "lang": "pt_br",
-      "name": "+MaisUm",
-      "category": "Music",
-      "logo": "https://i.ibb.co/ZRDvqJcf/Logo-Mais-Um-original-sem-fundo.png",
-      "streams": [
-        {
-          "url": "https://stream.ichibansys.com:3230/hybrid/play.m3u8",
-          "label": "+MaisUm Official"
         }
       ]
     },
@@ -10348,19 +10296,6 @@
       ]
     },
     {
-      "id": "ro_informatiatv",
-      "lang": "ro",
-      "name": "Informatia TV",
-      "category": "News",
-      "logo": "https://i.imgur.com/P1ZbVRg.png",
-      "streams": [
-        {
-          "url": "https://informatia.streamnet.ro/mobile_tv/informatiatv.m3u8",
-          "label": "Informatia TV Official"
-        }
-      ]
-    },
-    {
       "id": "ro_impacttvromania",
       "lang": "ro",
       "name": "Impact TV (Romania)",
@@ -10526,19 +10461,6 @@
         {
           "url": "https://radiochisinau.md/hls/RChisinau.m3u8",
           "label": "Radio Chisinau Official"
-        }
-      ]
-    },
-    {
-      "id": "ro_radioromaniaolteniacraiova",
-      "lang": "ro",
-      "name": "Radio Romania Oltenia-Craiova",
-      "category": "Music",
-      "logo": "https://www.rador.ro/wp-content/uploads/2017/06/logo-radio-oltenia-craiova.png",
-      "streams": [
-        {
-          "url": "https://stream3.srr.ro/live/Radio-Oltenia/playlist.m3u8",
-          "label": "Radio Romania Oltenia-Craiova Official"
         }
       ]
     },
@@ -12402,32 +12324,6 @@
       ]
     },
     {
-      "id": "ta_ibctamil",
-      "lang": "ta",
-      "name": "IBC Tamil",
-      "category": "General",
-      "logo": "https://i.imgur.com/uVt9vBa.png",
-      "streams": [
-        {
-          "url": "https://ibc.massstream.net/IBC/index.m3u8",
-          "label": "IBC Tamil Official"
-        }
-      ]
-    },
-    {
-      "id": "ta_ibcbakthi",
-      "lang": "ta",
-      "name": "IBC Bakthi",
-      "category": "General",
-      "logo": "https://i.imgur.com/ZNEz5Wx.png",
-      "streams": [
-        {
-          "url": "https://ibc.massstream.net/IBC2/index.m3u8",
-          "label": "IBC Bakthi Official"
-        }
-      ]
-    },
-    {
       "id": "ta_malaimurasutv",
       "lang": "ta",
       "name": "Malai Murasu TV",
@@ -13347,19 +13243,6 @@
         {
           "url": "https://mumt07.tangotv.in/zHjX9OFlVISSATV/index.m3u8",
           "label": "Vissa TV Official"
-        }
-      ]
-    },
-    {
-      "id": "te_mahaamax",
-      "lang": "te",
-      "name": "Mahaa Max",
-      "category": "Entertainment",
-      "logo": "https://objectstorage.ap-mumbai-1.oraclecloud.com/p/7Eg7LPw1gBcncVDrfwf__7yyrg13awaU6DmMk4gutavGYZgoAuAziv8e0aSEdU4G/n/bmaqqlwez184/b/GTPL_CHANNEL_LOGO/o/gtpl/MAHAA+MAX+LOGO.png",
-      "streams": [
-        {
-          "url": "https://mumbai-edge.smartplaytv.in/MahaMax/index.m3u8",
-          "label": "Mahaa Max Official"
         }
       ]
     },
@@ -14452,19 +14335,6 @@
         {
           "url": "https://live.skystream.in/live/kcnksrgod/index.m3u8",
           "label": "KCN Kasargod Official"
-        }
-      ]
-    },
-    {
-      "id": "ml_keralatodaytv",
-      "lang": "ml",
-      "name": "Kerala Today TV",
-      "category": "Entertainment",
-      "logo": "https://play-lh.googleusercontent.com/JpdLqTP2IiQDuLkr_jw0QeeDHfHOPd-vk00pnPF06f95Jca01t7v2BbrSENDeNuHktB2t0EbSfk_XyXvvUAumQ",
-      "streams": [
-        {
-          "url": "https://live.skystream.in/live/krlatoday/index.m3u8",
-          "label": "Kerala Today TV Official"
         }
       ]
     },
@@ -19200,19 +19070,6 @@
       ]
     },
     {
-      "id": "ar_jeddahradio",
-      "lang": "ar",
-      "name": "Jeddah Radio",
-      "category": "Music",
-      "logo": "https://aloula.faulio.com/storage/mediagallery/bd/f5/fullhd_527bf54a5adb56ac17f572ac2cd0801304db3baf.png",
-      "streams": [
-        {
-          "url": "https://live.kwikmotion.com/sbrksajeddahradiolive/srpksajeddahradio/chunks.m3u8",
-          "label": "Jeddah Radio Official"
-        }
-      ]
-    },
-    {
       "id": "hi_abntvindia",
       "lang": "hi",
       "name": "ABN TV India",
@@ -19664,19 +19521,6 @@
         {
           "url": "https://cdn.pishow.tv/ott/live/425/master.m3u8",
           "label": "CVR English Official"
-        }
-      ]
-    },
-    {
-      "id": "hi_bharatatoz",
-      "lang": "hi",
-      "name": "Bharat AtoZ",
-      "category": "News",
-      "logo": "https://jiotvimages.cdn.jio.com/dare_images/images/Bharat_AtoZ.png",
-      "streams": [
-        {
-          "url": "https://live.ekamraott.com/4tv/bharata2z/index.m3u8",
-          "label": "Bharat AtoZ Official"
         }
       ]
     },
@@ -20405,19 +20249,6 @@
         {
           "url": "https://canalmasuruguay.com/hls/720p/index.m3u8",
           "label": "Canal Mas Official"
-        }
-      ]
-    },
-    {
-      "id": "es_canal5tvmax",
-      "lang": "es",
-      "name": "Canal 5 TV Max",
-      "category": "General",
-      "logo": "https://i.imgur.com/6oihaDM.png",
-      "streams": [
-        {
-          "url": "https://tvmaxsa.com.py/hls/FB-430927919930380-0-AbzjnbAzAIR0NaFg.m3u8",
-          "label": "Canal 5 TV Max Official"
         }
       ]
     },
@@ -21397,19 +21228,6 @@
       ]
     },
     {
-      "id": "id_efarinatv",
-      "lang": "id",
-      "name": "Efarina TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/iYTimXh.png",
-      "streams": [
-        {
-          "url": "https://live.efarinatv.com/hls/bgtaufikganteng.m3u8",
-          "label": "Efarina TV Official"
-        }
-      ]
-    },
-    {
       "id": "id_staratvjakarta",
       "lang": "id",
       "name": "Stara TV Jakarta",
@@ -21419,19 +21237,6 @@
         {
           "url": "https://jakarta.staratv.id/hls/0/stream.m3u8",
           "label": "Stara TV Jakarta Official"
-        }
-      ]
-    },
-    {
-      "id": "id_dhohotv",
-      "lang": "id",
-      "name": "Dhoho TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/4Khyyfh.png",
-      "streams": [
-        {
-          "url": "https://dhohotv.siar.us/dhohotv/live/playlist.m3u8",
-          "label": "Dhoho TV Official"
         }
       ]
     },
@@ -21501,19 +21306,6 @@
       ]
     },
     {
-      "id": "id_nusantaratv",
-      "lang": "id",
-      "name": "Nusantara TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/viun5hj.png",
-      "streams": [
-        {
-          "url": "https://nusantaratv.siar.us/nusantaratv/live/playlist.m3u8",
-          "label": "Nusantara TV Official"
-        }
-      ]
-    },
-    {
       "id": "id_dmitv576i",
       "lang": "id",
       "name": "DMI TV (576i)",
@@ -21523,19 +21315,6 @@
         {
           "url": "https://tvstreamcast.com/tawaftv.m3u8",
           "label": "DMI TV (576i) Official"
-        }
-      ]
-    },
-    {
-      "id": "id_sangajitv",
-      "lang": "id",
-      "name": "Sangaji TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/4rTNT8F.png",
-      "streams": [
-        {
-          "url": "https://cdn.adyadigitalteknologi.com:8090/vod/relay.m3u8",
-          "label": "Sangaji TV Official"
         }
       ]
     },
@@ -21796,19 +21575,6 @@
         {
           "url": "https://ott-balancer.tvri.go.id/live/eds/Sulteng/hls/Sulteng.m3u8",
           "label": "TVRI Central Sulawesi Official"
-        }
-      ]
-    },
-    {
-      "id": "id_theindonesiachannel",
-      "lang": "id",
-      "name": "The Indonesia Channel",
-      "category": "Education",
-      "logo": "https://i.imgur.com/jAAPgpV.png",
-      "streams": [
-        {
-          "url": "https://restreamer.indonusa.id:8443/d5f4ad43-1b5a-4b0f-8bef-5b37224ed221.m3u8",
-          "label": "The Indonesia Channel Official"
         }
       ]
     },

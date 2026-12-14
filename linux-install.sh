@@ -13,12 +13,14 @@ REPO_URL="${LANETTIRR_REPO_URL:-https://github.com/0mamiis/lanettirr.git}"
 DEPS_URL="${LANETTIRR_DEPS_URL:-https://github.com/0mamiis/lanettirr/releases/latest/download/cs-host-deps.zip}"
 INSTALL_DIR="${LANETTIRR_DIR:-$HOME/Lanettirr}"
 CS3_MODE="auto"
+AUTO_START="${AUTO_START:-1}"
 DIR_EXPLICIT=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --no-cs3)   CS3_MODE="off"; shift ;;
     --with-cs3) CS3_MODE="on"; shift ;;
+    --no-auto-start) AUTO_START=0; shift ;;
     --dir)      INSTALL_DIR="${2:?missing --dir value}"; DIR_EXPLICIT=1; shift 2 ;;
     --dir=*)    INSTALL_DIR="${1#--dir=}"; DIR_EXPLICIT=1; shift ;;
     *)          echo "[WARN] Unknown option: $1"; shift ;;
@@ -185,6 +187,77 @@ if command -v xdg-open >/dev/null 2>&1; then xdg-open "$URL" >/dev/null 2>&1 & f
 echo "Configure UI: $URL"
 EOF
 chmod +x "$HOME/.local/bin/lanettirr-config"
+
+if [ "${AUTO_START:-1}" != "0" ]; then
+  AUTOSTART_DONE=0
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    if mkdir -p "$HOME/.config/systemd/user" 2>/dev/null; then
+      cat > "$HOME/.config/systemd/user/lanettirr.service" <<EOF
+[Unit]
+Description=Lanettirr Nuvio Hub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+KillMode=process
+WorkingDirectory="$INSTALL_DIR"
+ExecStart=/bin/bash "$INSTALL_DIR/start.sh"
+ExecStop=/bin/bash "$INSTALL_DIR/stop.sh"
+
+[Install]
+WantedBy=default.target
+EOF
+      if systemctl --user daemon-reload >/dev/null 2>&1 && systemctl --user enable lanettirr.service >/dev/null 2>&1; then
+        rm -f "$HOME/.config/autostart/lanettirr.desktop" 2>/dev/null || true
+        echo "[OK] Auto-start enabled via systemd user service (lanettirr.service)."
+        AUTOSTART_DONE=1
+      else
+        rm -f "$HOME/.config/systemd/user/lanettirr.service" 2>/dev/null || true
+        systemctl --user daemon-reload >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  if [ "$AUTOSTART_DONE" -eq 0 ]; then
+    if mkdir -p "$HOME/.config/autostart" 2>/dev/null; then
+      cat > "$HOME/.config/autostart/lanettirr.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Lanettirr
+Comment=Lanettirr Nuvio Hub
+Exec=/bin/bash "$INSTALL_DIR/start.sh"
+Terminal=false
+X-GNOME-Autostart-enabled=true
+EOF
+      echo "[OK] Auto-start configured via ~/.config/autostart/lanettirr.desktop."
+    else
+      echo "[WARN] Could not configure auto-start (systemd user and ~/.config/autostart unavailable)."
+    fi
+  fi
+else
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user disable lanettirr.service >/dev/null 2>&1 || true
+  fi
+  rm -f "$HOME/.config/systemd/user/lanettirr.service" "$HOME/.config/autostart/lanettirr.desktop" 2>/dev/null || true
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+  if command -v node >/dev/null 2>&1; then
+    CFG_PATH="$INSTALL_DIR/mega-bridge/saved-config.json" node -e '
+      const fs = require("fs"), path = require("path");
+      const p = process.env.CFG_PATH;
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      let cfg = {};
+      try { const raw = fs.readFileSync(p, "utf8").trim(); if (raw) cfg = JSON.parse(raw); } catch {}
+      if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) cfg = {};
+      cfg.autoStart = false;
+      cfg.autoStartUpdatedAt = Date.now();
+      fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+    ' 2>/dev/null || true
+  fi
+  echo "[INFO] Auto-start disabled (saved in mega-bridge/saved-config.json)."
+fi
 
 echo ""
 echo "[OK] Lanettirr installed in $INSTALL_DIR"

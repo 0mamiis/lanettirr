@@ -70,6 +70,13 @@ function sanitizeLogText(input) {
   return out;
 }
 
+function sanitizeProviderName(raw) {
+  return sanitizeLogText(String(raw || ''))
+    .replace(/[\u200B-\u200F\u2060\uFE00-\uFE0F\uFEFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function safeCall(fn, fallback) {
   if (typeof fn !== 'function') return fallback;
   try {
@@ -278,7 +285,7 @@ function createTelemetryManager(opts = {}) {
 
   function recordStreamProvider(provider, count = 1) {
     const n = (Number.isFinite(count) && count > 0) ? Math.round(count) : 1;
-    const key = sanitizeLogText(String(provider || '').trim()).slice(0, 48);
+    const key = sanitizeProviderName(provider).slice(0, 48);
     if (!key) return;
     for (const b of [metrics, period]) {
       if (Object.prototype.hasOwnProperty.call(b.streamProviders, key)) {
@@ -290,8 +297,9 @@ function createTelemetryManager(opts = {}) {
   }
 
   function recordProviderError(kind) {
-    incrementBoundedMap(metrics.providerErrors, kind);
-    incrementBoundedMap(period.providerErrors, kind);
+    const clean = sanitizeProviderName(kind);
+    incrementBoundedMap(metrics.providerErrors, clean);
+    incrementBoundedMap(period.providerErrors, clean);
   }
 
   function recordMuxEvent(kind) {
@@ -307,7 +315,10 @@ function createTelemetryManager(opts = {}) {
       kind: cleanKind,
     };
     if (slug) item.slug = String(slug).trim().slice(0, 16);
-    if (provider) item.provider = sanitizeLogText(String(provider).trim()).slice(0, 64);
+    if (provider) {
+      const cleanProvider = sanitizeProviderName(provider).slice(0, 64);
+      if (cleanProvider) item.provider = cleanProvider;
+    }
     if (media) item.media = sanitizeLogText(String(media).trim()).slice(0, 64);
     if (Number.isFinite(ms) && ms >= 0) item.ms = Math.round(ms);
     if (Number.isInteger(status) && status > 0) item.status = status;
@@ -802,5 +813,6 @@ function createTelemetryManager(opts = {}) {
 module.exports = {
   createTelemetryManager,
   sanitizeLogText,
+  sanitizeProviderName,
   resolveIngestUrl,
 };

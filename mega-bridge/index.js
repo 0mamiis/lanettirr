@@ -61,8 +61,8 @@ function detectLowMem() {
 }
 const IS_LOW_MEM = detectLowMem();
 const scrapeCtx = new AsyncLocalStorage();
-const DEFAULT_HTTP_CONC = IS_TERMUX ? 14 : IS_LOW_MEM ? 20 : 48;
-const DEFAULT_PROV_CONC = IS_TERMUX ? 12 : IS_LOW_MEM ? 16 : 36;
+const DEFAULT_HTTP_CONC = IS_TERMUX ? 24 : IS_LOW_MEM ? 28 : 48;
+const DEFAULT_PROV_CONC = IS_TERMUX ? 16 : IS_LOW_MEM ? 20 : 36;
 const MAX_SCRAPER_HTTP_CONC = Math.max(2, Math.min(96, parseInt(process.env.MEGA_HTTP_CONC || String(DEFAULT_HTTP_CONC), 10) || DEFAULT_HTTP_CONC));
 const MAX_PROV_CONC = Math.max(2, Math.min(64, parseInt(process.env.MEGA_PROV_CONC || String(DEFAULT_PROV_CONC), 10) || DEFAULT_PROV_CONC));
 const ENABLE_SUPERSEDE = process.env.MEGA_SUPERSEDE === '0' ? false : (process.env.MEGA_SUPERSEDE === '1' || IS_LOW_MEM);
@@ -72,7 +72,9 @@ const DEFAULT_TIMEOUT_SEC = 20;
 const NUVIO_HARD_CEILING_MS = 50000;
 const NUVIO_MAX_SCRAPE_SEC = 34;
 // Kuyruk doluyken, gecmiste hic kaynak getirmemis bir saglayicinin bir slotu tutabilecegi en uzun sure
-const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || "7000", 10) || 7000);
+const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || "6000", 10) || 6000);
+const COLD_PROV_CAP_MS = Math.max(3000, parseInt(process.env.MEGA_COLD_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 8500 : 11000), 10) || (IS_TERMUX || IS_LOW_MEM ? 8500 : 11000));
+const HIT_PROV_CAP_MS = Math.max(5000, parseInt(process.env.MEGA_HIT_PROV_CAP_MS || "14000", 10) || 14000);
 let activeScraperHttp = 0;
 const scraperHttpQueue = [];
 
@@ -623,6 +625,7 @@ function langsNeedEnRepos(langs) {
 const { renderConfigureHtml } = require('./configure-ui');
 const MUXER = require('./muxer');
 const { createTelemetryManager } = require('./telemetry');
+const autoStartMod = require('./autostart');
 const DATA_DIR = process.env.NUVIO_DATA_DIR || __dirname;
 const liveTv = createLiveTvManager({ dataDir: DATA_DIR });
 const torrentMgr = createTorrentManager();
@@ -1574,6 +1577,9 @@ function writeJsonAtomic(filePath, content) {
 let savedCfgMem = null;
 let autoUpdateMem = null;
 let lanAccessMem = null;
+let autoStartMem = null;
+let lastAutoStartMethod = null;
+let lastAutoStartError = null;
 function readSavedPrefsFile() {
   try {
     if (!fs.existsSync(SAVED_CFG_PATH)) return {};
@@ -1590,6 +1596,7 @@ function writeSavedPrefsFile(patch) {
   if (typeof merged.cfg === "string") savedCfgMem = merged.cfg;
   if (typeof merged.autoUpdate === "boolean") autoUpdateMem = merged.autoUpdate;
   if (typeof merged.lanAccess === "boolean") lanAccessMem = merged.lanAccess;
+  if (typeof merged.autoStart === "boolean") autoStartMem = merged.autoStart;
   return merged;
 }
 function loadAutoUpdatePref() {
@@ -1626,6 +1633,44 @@ function saveLanAccessPref(enabled) {
   writeSavedPrefsFile({ lanAccess: val });
   lanAccessMem = val;
   return val;
+}
+function loadAutoStartPref() {
+  const envState = autoStartMod.parseAutoStartEnv(process.env);
+  if (envState.envLocked) return envState.envValue;
+  if (!isAndroidApkEnv() && autoStartMem !== null) return autoStartMem;
+  try {
+    const j = readSavedPrefsFile();
+    autoStartMem = typeof j?.autoStart === "boolean" ? j.autoStart : true;
+    return autoStartMem;
+  } catch { autoStartMem = true; return true; }
+}
+function saveAutoStartPref(enabled) {
+  const val = Boolean(enabled);
+  const cfgStr = loadSavedConfigStr();
+  writeSavedPrefsFile({ cfg: cfgStr, autoStart: val, autoStartUpdatedAt: Date.now() });
+  autoStartMem = val;
+  return val;
+}
+function getAutoStartUiState() {
+  return autoStartMod.getAutoStartStateSync({
+    enabled: loadAutoStartPref(),
+    repoRoot: path.resolve(__dirname, ".."),
+    method: lastAutoStartMethod || undefined,
+    error: lastAutoStartError || null,
+  });
+}
+async function reconcileAutoStart(opts = {}) {
+  if (autoStartMod.shouldSkipOsReconcile(process.env)) {
+    return { ok: true, skipped: true };
+  }
+  const desired = loadAutoStartPref();
+  const applied = await autoStartMod.applyAutoStart(
+    desired,
+    Object.assign({ repoRoot: path.resolve(__dirname, "..") }, opts)
+  );
+  if (applied && applied.method) lastAutoStartMethod = applied.method;
+  lastAutoStartError = applied && applied.ok ? null : ((applied && applied.error) || "Failed to apply auto-start");
+  return applied;
 }
 let currentBindHost = ENV_FORCED_HOST || (loadLanAccessPref() ? '0.0.0.0' : '127.0.0.1');
 function getLocalSelfOrigin() {
@@ -1737,6 +1782,7 @@ const telemetry = createTelemetryManager({
       timeoutSec: Number.isInteger(c.timeoutSec) ? c.timeoutSec : DEFAULT_TIMEOUT_SEC,
       autoUpdate: Boolean(loadAutoUpdatePref()),
       lanAccess: Boolean(loadLanAccessPref()),
+      autoStart: Boolean(loadAutoStartPref()),
       liveTv: c.liveTv !== false,
       ktOn: c.kickTwitch !== false,
       trCat: Boolean(c.trCat),
@@ -4086,6 +4132,9 @@ function wrapTorrentCandidate(rawTs, hubLang, expectedDurationSec, isTv) {
   const langs = Array.isArray(meta.langs) && meta.langs.length ? meta.langs : null;
   const hubBase = String(hubLang || "").toLowerCase().slice(0, 2);
   const verifiedNonEnDub = Boolean(hubBase && hubBase !== "en" && langs && langs.some(l => String(l).slice(0, 2) === hubBase));
+  const effectiveAudioLangs = langs
+    ? ((!hubBase || hubBase === "en" || verifiedNonEnDub) ? langs : langs.filter(l => String(l).slice(0, 2) !== hubBase))
+    : null;
   const codeToEn = getCodeToEnMap();
   const langNames = langs
     ? [...new Set(langs.map(c => codeToEn[String(c).toLowerCase()] || codeToEn[String(c).toLowerCase().slice(0, 2)]).filter(Boolean))]
@@ -4099,7 +4148,7 @@ function wrapTorrentCandidate(rawTs, hubLang, expectedDurationSec, isTv) {
     _torSeeds: Number(meta.seeds ?? cleanTs.seeds) || 0,
     _torLangNames: langNames,
     _mediaMeta: meta.mediaMeta || null,
-    _audioLangs: verifiedNonEnDub ? langs : undefined,
+    _audioLangs: (effectiveAudioLangs && effectiveAudioLangs.length) ? effectiveAudioLangs : undefined,
     _hubLang: hubLang || "",
     name: cleanTs.name || "",
     title: cleanTs.title || "",
@@ -4116,6 +4165,10 @@ async function fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, expect
   if (info && info.title) torTitle = info.title;
   if (info && info.releaseDate) torYear = String(info.releaseDate).slice(0, 4);
   if (!torImdb) return [];
+  const effOrigLang = origLang || (info && info.originalLang) || null;
+  const effDurSec = (Number.isFinite(expectedDurSec) && expectedDurSec > 300)
+    ? expectedDurSec
+    : (stType !== "series" && info && Number(info.runtimeMin) > 20 ? Number(info.runtimeMin) * 60 : null);
   const torList = await torrentMgr.getTorrentStreams({
     imdbId: torImdb,
     mediaType: stType,
@@ -4131,8 +4184,11 @@ async function fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, expect
   for (const rawTs of (Array.isArray(torList) ? torList : [])) {
     if (!rawTs) continue;
     const meta = rawTs._torMeta || {};
-    const cand = wrapTorrentCandidate(rawTs, "", expectedDurSec, stType === "series");
-    if (origLang && !cand._origLang) cand._origLang = origLang;
+    const cand = wrapTorrentCandidate(rawTs, "", effDurSec, stType === "series");
+    if (effOrigLang && !cand._origLang) cand._origLang = effOrigLang;
+    if ((!cand._audioLangs || !cand._audioLangs.length) && (!effOrigLang || String(effOrigLang).toLowerCase().slice(0, 2) === "en")) {
+      cand._hubLang = "en";
+    }
     if (meta.isDebrid && /^https?:\/\//i.test(String(cand.url || ""))) {
       cand._isTorDebrid = true;
       out.push(cand);
@@ -4324,7 +4380,6 @@ function compareVideoForMix(a, b, cfg) {
   if (deadA !== deadB) return deadA - deadB;
   const p2pA = a?._isTorHttp ? 1 : 0;
   const p2pB = b?._isTorHttp ? 1 : 0;
-  if (p2pA !== p2pB) return p2pA - p2pB;
   const aliveA = (a?._latencyMs > 0 || a?._mediaMeta?.vcodec || a?._realRes) ? 0 : 1;
   const aliveB = (b?._latencyMs > 0 || b?._mediaMeta?.vcodec || b?._realRes) ? 0 : 1;
   if (aliveA !== aliveB) return aliveA - aliveB;
@@ -4336,11 +4391,13 @@ function compareVideoForMix(a, b, cfg) {
   if (mode === "bitrate") {
     return compareByMetric(a?._kbps, b?._kbps, true)
       || (rA - rB)
+      || (p2pA - p2pB)
       || (verA - verB)
       || compareByMetric(a?._latencyMs, b?._latencyMs, false);
   }
   if (mode === "speed") {
-    return compareByMetric(a?._latencyMs, b?._latencyMs, false)
+    return (p2pA - p2pB)
+      || compareByMetric(a?._latencyMs, b?._latencyMs, false)
       || (rA - rB)
       || (verA - verB)
       || compareByMetric(a?._kbps, b?._kbps, true);
@@ -4358,12 +4415,13 @@ function compareVideoForMix(a, b, cfg) {
       } else if (rule.k === "bitrate") {
         diff = compareByMetric(a?._kbps, b?._kbps, rule.d === "desc");
       } else if (rule.k === "speed") {
-        diff = compareByMetric(a?._latencyMs, b?._latencyMs, rule.d === "desc");
+        diff = (p2pA - p2pB) || compareByMetric(a?._latencyMs, b?._latencyMs, rule.d === "desc");
       }
       if (diff !== 0) return diff;
     }
   }
   return (rA - rB)
+    || (p2pA - p2pB)
     || (verA - verB)
     || compareByMetric(a?._kbps, b?._kbps, true)
     || compareByMetric(a?._latencyMs, b?._latencyMs, false);
@@ -5893,12 +5951,12 @@ async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
   if (hit && now - hit.t < 60000) return hit.v;
   const headers = ensureBrowserHeaders(rawHeaders);
   const minRequiredKbps = Math.min(Math.max(1800, Math.round((Number(declaredKbps) || 4000) * 0.4)), 10000);
-  const checkRange = async (rangeVal, targetBytes, budgetMs) => {
+  const checkRange = async (rangeVal, targetBytes, hdrBudgetMs, bodyBudgetMs) => {
     const ctrl = new AbortController();
     let tBody = 0;
     let bytes = 0;
     let gotHeaders = false;
-    const timer = setTimeout(() => ctrl.abort(), budgetMs);
+    let timer = setTimeout(() => ctrl.abort(), hdrBudgetMs);
     try {
       const { res: r } = await safeFetch(u, { headers: { ...headers, Range: rangeVal }, signal: ctrl.signal });
       if (r.status === 416) {
@@ -5916,6 +5974,8 @@ async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
       }
       gotHeaders = true;
       tBody = Date.now();
+      clearTimeout(timer);
+      timer = setTimeout(() => ctrl.abort(), bodyBudgetMs);
       if (r.body && typeof r.body.getReader === "function") {
         const rd = r.body.getReader();
         while (bytes < targetBytes) {
@@ -5936,8 +5996,8 @@ async function probeDirectRangeHealth(url, rawHeaders, declaredKbps = 0) {
     const kbpsMeasured = Math.round((bytes * 8) / dt);
     return { throttled: bytes < 65536 || kbpsMeasured < minRequiredKbps, kbpsMeasured };
   };
-  let v = await checkRange("bytes=16777216-18874367", 2 * 1024 * 1024, 3200);
-  if (v && v.retryStart) v = await checkRange("bytes=0-1048575", 1024 * 1024, 2600);
+  let v = await checkRange("bytes=16777216-18874367", 2 * 1024 * 1024, 2800, 1800);
+  if (v && v.retryStart) v = await checkRange("bytes=0-1048575", 1024 * 1024, 2200, 1500);
   directRangeHealthCache.set(u, { t: Date.now(), v });
   capMap(directRangeHealthCache, 300);
   return v;
@@ -6997,28 +7057,36 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
           const cbId = String(p.meta?.id || p.meta?.name || '').toLowerCase();
           const provId = (p.meta?.id === 'trhub' && /^tt\d+$/i.test(String(tmdbId || ''))) ? tmdbId : effectiveTmdbId;
           const t0 = Date.now();
-          // Hic kaynak getirmemis saglayici, kuyrukta bekleyen varken slotu en fazla EMPTY_PROV_CAP_MS tutar
+          // Kuyrukta bekleyen saglayicilar varken tek bir takilan/engelli site tum slotu kilitlemesin:
+          // bilinen bos saglayici -> EMPTY_PROV_CAP_MS, soguk/hic bulmamis -> COLD_PROV_CAP_MS, daha once bulmus -> HIT_PROV_CAP_MS.
           const perf = providerPerf.get(cbId);
-          const knownEmpty = cbId !== 'trhub' && !!(perf && perf.runs >= 2 && !perf.hits);
+          const hasQueued = nextIdx < activeProviders.length;
+          const remainingMs = scrapeDeadlineAt - Date.now();
+          let provCapMs = 0;
+          if (cbId !== 'trhub' && hasQueued) {
+            if (perf && perf.runs >= 1 && !perf.hits) provCapMs = EMPTY_PROV_CAP_MS;
+            else if (!perf || !perf.hits) provCapMs = COLD_PROV_CAP_MS;
+            else provCapMs = HIT_PROV_CAP_MS;
+          }
           let provAc = null, capTimer = null;
           let provSignal = ac.signal, provDeadlineAt = scrapeDeadlineAt;
-          if (knownEmpty && nextIdx < activeProviders.length && scrapeDeadlineAt - Date.now() > EMPTY_PROV_CAP_MS) {
+          if (provCapMs > 0 && remainingMs > provCapMs + 500) {
             provAc = new AbortController();
-            provSignal = AbortSignal.any([ac.signal, provAc.signal]);
-            provDeadlineAt = Date.now() + EMPTY_PROV_CAP_MS;
+            provSignal = combineAbortSignals([ac.signal, provAc.signal]);
+            provDeadlineAt = Date.now() + provCapMs;
           }
           startedN++;
           try {
             const callP = scrapeCtx.run(
               { signal: provSignal, deadlineAt: provDeadlineAt },
-              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: provSignal })
+              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: provCapMs > 0 && provAc ? provCapMs : baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: provSignal })
             );
             let val;
             if (provAc) {
               Promise.resolve(callP).catch(() => {});
               val = await Promise.race([
                 callP,
-                new Promise((_, rej) => { capTimer = setTimeout(() => { const e = new Error('aborted: empty_cap'); try { provAc.abort(e); } catch {} rej(e); }, EMPTY_PROV_CAP_MS); }),
+                new Promise((_, rej) => { capTimer = setTimeout(() => { const e = new Error('aborted: prov_cap'); try { provAc.abort(e); } catch {} rej(e); }, provCapMs); }),
               ]);
             } else {
               val = await callP;
@@ -7030,9 +7098,14 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
             }
             if (!settled) out[idx] = { status: 'fulfilled', value: arr };
           } catch (err) {
+            const elapsed = Date.now() - t0;
+            const wasSuperseded = !!(waveEntry && waveEntry.superseded);
             if (!ac.signal.aborted) {
               recordProviderFailure(cbId, err);
-              recordProviderPerf(cbId, 0, Date.now() - t0);
+              recordProviderPerf(cbId, 0, elapsed);
+            } else if (!wasSuperseded && elapsed >= Math.min(5000, Math.floor(baseTimeoutMs * 0.5))) {
+              // Dalga timeout olduysa (kullanici degistirmediyse) uzun sure takilan saglayiciyi arkaya at
+              recordProviderPerf(cbId, 0, elapsed);
             }
             if (!settled) out[idx] = { status: 'rejected', reason: err };
           } finally {
@@ -8191,6 +8264,59 @@ function setBodyCache(key, entry) {
     if (oldest && oldest.buf) bodyCacheBytes = Math.max(0, bodyCacheBytes - oldest.buf.length);
   }
 }
+function safeProxyHostname(rawUrl) {
+  try {
+    const h = new URL(String(rawUrl || '')).hostname;
+    return h ? h.replace(/^\[|\]$/g, '').toLowerCase().slice(0, 128) : '';
+  } catch {
+    return '';
+  }
+}
+async function cancelProxyUpstream(up) {
+  if (!up) return;
+  try { await up.cancel?.(); } catch {}
+  try { await up.body?.cancel?.(); } catch {}
+}
+function waitProxyRetryDelay(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(false);
+    const t = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve(false);
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+async function fetchProxyUpstream(url, init, extSignal, canRetryFn) {
+  const method = String(init?.method || 'GET').toUpperCase();
+  const retryableMethod = method === 'GET' || method === 'HEAD';
+  const attempt = async () => {
+    const sig = combineSignals(30000, extSignal);
+    try {
+      return await safeFetch(url, { ...init, signal: sig.signal });
+    } finally {
+      sig.cleanup();
+    }
+  };
+  let fUp = await attempt();
+  if (
+    retryableMethod &&
+    (fUp.res.status === 502 || fUp.res.status === 503) &&
+    (!canRetryFn || canRetryFn()) &&
+    !(extSignal && extSignal.aborted)
+  ) {
+    await cancelProxyUpstream(fUp.res);
+    const waited = await waitProxyRetryDelay(250, extSignal);
+    if (waited && (!canRetryFn || canRetryFn()) && !(extSignal && extSignal.aborted)) {
+      fUp = await attempt();
+    }
+  }
+  return fUp;
+}
 async function fetchBody(u, h, extSignal) {
   const effH = ensureBrowserHeaders(h);
   const cacheKey = u + '|' + stableHeaderKey(effH);
@@ -8202,8 +8328,11 @@ async function fetchBody(u, h, extSignal) {
   const sharedPromise = singleflight(inflightBodies, cacheKey, async () => {
     const reHit = bodyCache.get(cacheKey);
     if (reHit && Date.now() - reHit.t < 120000) return reHit;
-    const { res: r, finalUrl } = await safeFetch(u, { headers: effH, signal: AbortSignal.timeout(30000) });
-    if (!r.ok) throw Object.assign(new Error('upstream ' + r.status), { status: r.status });
+    const { res: r, finalUrl } = await fetchProxyUpstream(u, { headers: effH }, null, null);
+    if (!r.ok) {
+      await cancelProxyUpstream(r);
+      throw Object.assign(new Error('upstream ' + r.status), { status: r.status });
+    }
     const v = { t: Date.now(), buf: await readResponseBuf(r, 16 * 1024 * 1024), ct: r.headers.get('content-type'), finalUrl: finalUrl || u };
     const isLiveM3u = v.buf.length < 512 * 1024 && v.buf.subarray(0, 32).toString('utf8').replace(/^\uFEFF/, '').trimStart().startsWith('#EXTM3U') && !v.buf.includes(Buffer.from('#EXT-X-ENDLIST'));
     if (!isLiveM3u && v.buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, v);
@@ -8257,6 +8386,8 @@ async function handleProxy(req, res, token) {
   }
   if (ac.signal.aborted || res.destroyed || res.writableEnded) return;
   const base = safeOrigin(req);
+  let upHost = safeProxyHostname(spec.u);
+  const canRetry = () => !res.headersSent && !req.destroyed && !ac.signal.aborted && !res.destroyed && !res.writableEnded;
   try {
     const effH = ensureBrowserHeaders(spec.h);
     const cacheKey = spec.u + '|' + stableHeaderKey(effH);
@@ -8268,19 +8399,14 @@ async function handleProxy(req, res, token) {
     if (!hasFreshCache && !isPlaylistHint && (req.method === 'HEAD' || req.headers.range)) {
       const upHdrs = { ...effH };
       if (req.headers.range) upHdrs.Range = req.headers.range;
-      const sig = combineSignals(30000, ac.signal);
-      let up;
-      try {
-        const fUp = await safeFetch(spec.u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: upHdrs, signal: sig.signal });
-        up = fUp.res;
-      } finally {
-        sig.cleanup();
-      }
+      const fUp = await fetchProxyUpstream(spec.u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: upHdrs }, ac.signal, canRetry);
+      const up = fUp.res;
+      upHost = safeProxyHostname(fUp.finalUrl || spec.u) || upHost;
+      if (ac.signal.aborted || res.destroyed || res.writableEnded) { await cancelProxyUpstream(up); return; }
       if (!up.ok && up.status !== 206 && up.status !== 416) {
         markPlayCandidateFailed(spec, 'proxy_http_' + up.status, false);
-        telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: up.status, msg: 'upstream ' + up.status });
+        telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: up.status, msg: 'upstream ' + up.status + (upHost ? ' (' + upHost + ')' : '') });
       }
-      if (ac.signal.aborted || res.destroyed || res.writableEnded) { try { await up.cancel?.(); } catch {} return; }
       const outH = {
         'Access-Control-Allow-Origin': '*',
         'Accept-Ranges': up.headers.get('accept-ranges') || 'bytes',
@@ -8301,16 +8427,15 @@ async function handleProxy(req, res, token) {
     }
     let r;
     if (!hasFreshCache && !isPlaylistHint) {
-      const sig = combineSignals(30000, ac.signal);
-      let up, upFinalUrl;
-      try {
-        const fUp = await safeFetch(spec.u, { headers: effH, signal: sig.signal });
-        up = fUp.res;
-        upFinalUrl = fUp.finalUrl;
-      } finally {
-        sig.cleanup();
+      const fUp = await fetchProxyUpstream(spec.u, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers: effH }, ac.signal, canRetry);
+      const up = fUp.res;
+      const upFinalUrl = fUp.finalUrl;
+      upHost = safeProxyHostname(upFinalUrl || spec.u) || upHost;
+      if (ac.signal.aborted || res.destroyed || res.writableEnded) { await cancelProxyUpstream(up); return; }
+      if (!up.ok) {
+        await cancelProxyUpstream(up);
+        throw Object.assign(new Error('upstream ' + up.status), { status: up.status });
       }
-      if (!up.ok) throw Object.assign(new Error('upstream ' + up.status), { status: up.status });
       const ct = String(up.headers.get('content-type') || '');
       const cl = parseInt(up.headers.get('content-length') || '0', 10);
       if ((cl > BODY_CACHE_MAX_ITEM_BYTES && !/mpegurl/i.test(ct)) || (cl === 0 && !/mpegurl/i.test(ct) && !isLikelyHlsUrl(upFinalUrl || spec.u))) {
@@ -8341,6 +8466,7 @@ async function handleProxy(req, res, token) {
       if (buf.length <= BODY_CACHE_MAX_ITEM_BYTES) setBodyCache(cacheKey, r);
     } else {
       r = await fetchBody(spec.u, effH, ac.signal);
+      if (r && r.finalUrl) upHost = safeProxyHostname(r.finalUrl) || upHost;
     }
     const buf = r.buf;
     const headText = buf.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
@@ -8350,7 +8476,7 @@ async function handleProxy(req, res, token) {
     }
     if (isPlaylistHint && looksLikeHtmlBuf(buf)) {
       markPlayCandidateFailed(spec, 'proxy_html', false);
-      telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: 502, msg: 'playlist_html_response' });
+      telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: 502, msg: 'playlist_html_response' + (upHost ? ' (' + upHost + ')' : '') });
       res.writeHead(502, { 'Content-Length': 0, 'Access-Control-Allow-Origin': '*' });
       res.end();
       return;
@@ -8372,7 +8498,7 @@ async function handleProxy(req, res, token) {
     markPlayCandidateFailed(spec, e?.status ? ('proxy_http_' + e.status) : (isTo ? 'proxy_timeout' : 'proxy_error'), isTo);
     const msg = Buffer.from(String(e?.message || e || 'proxy error'));
     const st = Number.isInteger(e?.status) && e.status >= 400 && e.status <= 599 ? e.status : 502;
-    telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: st, msg: (isTo ? 'timeout: ' : '') + String(e?.message || 'proxy error') });
+    telemetry.recordDiagEvent({ kind: 'proxy_err', slug: spec.l || '', status: st, msg: (isTo ? 'timeout: ' : '') + String(e?.message || 'proxy error') + (upHost ? ' (' + upHost + ')' : '') });
     if (!res.headersSent) {
       res.writeHead(st, { 'Content-Length': msg.length, 'Access-Control-Allow-Origin': '*' });
       res.end(msg);
@@ -9379,6 +9505,7 @@ async function handleHttpRequest(req, res) {
         cfg: typeof prefs.cfg === "string" ? prefs.cfg : "",
         autoUpdate: typeof prefs.autoUpdate === "boolean" ? prefs.autoUpdate : true,
         lanAccess: typeof prefs.lanAccess === "boolean" ? prefs.lanAccess : false,
+        autoStart: typeof prefs.autoStart === "boolean" ? prefs.autoStart : true,
       },
       blacklist: loadBlacklist(),
       customRepos: loadCustomRepos(),
@@ -9403,6 +9530,10 @@ async function handleHttpRequest(req, res) {
           const prevLan = loadLanAccessPref();
           saveLanAccessPref(bk.savedPrefs.lanAccess);
           if (prevLan !== bk.savedPrefs.lanAccess) restartRequired = true;
+        }
+        if (typeof bk.savedPrefs.autoStart === "boolean" && !autoStartMod.parseAutoStartEnv(process.env).envLocked) {
+          saveAutoStartPref(bk.savedPrefs.autoStart);
+          reconcileAutoStart().catch(() => {});
         }
       }
       if (Array.isArray(bk.blacklist)) {
@@ -9536,6 +9667,73 @@ async function handleHttpRequest(req, res) {
     } catch (e) {
       console.error("[NET-LAN]", e && e.message ? e.message : e);
       adminJson(res, e?.status || 500, Object.assign({ ok: false, error: e?.code || e?.message || "Failed to update network bind" }, getNetworkUiState()));
+    }
+    return;
+  }
+  if (adminApiPath === "/api/autostart/status" && req.method === "GET") {
+    try {
+      const inspected = await autoStartMod.inspectAutoStart({ repoRoot: path.resolve(__dirname, "..") });
+      if (inspected && inspected.method) lastAutoStartMethod = inspected.method;
+      adminJson(res, 200, {
+        ok: true,
+        enabled: loadAutoStartPref(),
+        supported: Boolean(inspected.supported),
+        platform: inspected.platform,
+        method: inspected.method,
+        envLocked: Boolean(inspected.envLocked),
+        noteKey: inspected.noteKey || null,
+        error: lastAutoStartError || inspected.error || null,
+      });
+    } catch (e) {
+      console.error("[AUTOSTART-STATUS]", e && e.message ? e.message : e);
+      adminJson(res, 500, Object.assign({ ok: false, error: e?.message || "Failed to inspect auto-start" }, getAutoStartUiState()));
+    }
+    return;
+  }
+  if (adminApiPath === "/api/autostart" && req.method === "POST") {
+    try {
+      const p = await readJsonBody(req, 4096);
+      if (!p || typeof p !== "object" || typeof p.enabled !== "boolean") {
+        adminJson(res, 400, { ok: false, error: "Boolean enabled is required" });
+        return;
+      }
+      const envState = autoStartMod.parseAutoStartEnv(process.env);
+      if (envState.envLocked) {
+        adminJson(res, 409, Object.assign({ ok: false, error: "Auto-start is managed by AUTO_START env" }, getAutoStartUiState()));
+        return;
+      }
+      const desired = Boolean(p.enabled);
+      const applied = await autoStartMod.applyAutoStart(desired, { repoRoot: path.resolve(__dirname, "..") });
+      if (applied && applied.method) lastAutoStartMethod = applied.method;
+      if (!applied || !applied.ok) {
+        lastAutoStartError = (applied && applied.error) || "autostart_failed";
+        adminJson(res, 500, {
+          ok: false,
+          enabled: loadAutoStartPref(),
+          supported: Boolean(applied && applied.supported),
+          platform: applied ? applied.platform : process.platform,
+          method: applied ? applied.method : "unknown",
+          envLocked: Boolean(applied && applied.envLocked),
+          noteKey: (applied && applied.noteKey) || null,
+          error: lastAutoStartError,
+        });
+        return;
+      }
+      const saved = saveAutoStartPref(desired);
+      lastAutoStartError = null;
+      adminJson(res, 200, {
+        ok: true,
+        enabled: saved,
+        supported: Boolean(applied.supported),
+        platform: applied.platform,
+        method: applied.method,
+        envLocked: Boolean(applied.envLocked),
+        noteKey: applied.noteKey || null,
+        error: null,
+      });
+    } catch (e) {
+      console.error("[AUTOSTART]", e && e.message ? e.message : e);
+      adminJson(res, e?.status || 500, Object.assign({ ok: false, error: e?.code || e?.message || "Failed to update auto-start" }, getAutoStartUiState()));
     }
     return;
   }
@@ -9720,6 +9918,7 @@ async function handleHttpRequest(req, res) {
       appVersion: getLocalVersion(),
       telemetryState: telemetry.getUiState(),
       networkState: getNetworkUiState(),
+      autoStartState: getAutoStartUiState(),
       adminToken: ADMIN_CSRF_TOKEN,
         liveTvIndex: liveTv.getUiChannelIndex(),
       torrentSources: TORRENT_SOURCES,
@@ -10367,7 +10566,7 @@ async function handleHttpRequest(req, res) {
         }
         if (mixOrigLang) for (const s of allCands) if (!s._origLang) s._origLang = mixOrigLang;
         allCands = filterLiveStreams(allCands);
-        const mixProbeBudgetMs = Math.max(1200, Math.min(3500, (hardReqDeadlineAt - 1200) - Date.now()));
+        const mixProbeBudgetMs = Math.max(1200, Math.min(4800, (hardReqDeadlineAt - 1200) - Date.now()));
         allCands = await probeTopMixCandidates(allCands, stType === "series", hubEffCfg, mediaKey, 8, mixProbeBudgetMs);
         const compatCands = allCands.filter(v => !v._muxIncompatible);
         if (compatCands.length) allCands = compatCands;
@@ -10450,7 +10649,7 @@ async function handleHttpRequest(req, res) {
           }
           if (hubOrigLang) for (const s of allCands) if (!s._origLang) s._origLang = hubOrigLang;
           allCands = filterLiveStreams(allCands);
-          const hubMixProbeMs = Math.max(1200, Math.min(3500, (hardReqDeadlineAt - 1200) - Date.now()));
+          const hubMixProbeMs = Math.max(1200, Math.min(4800, (hardReqDeadlineAt - 1200) - Date.now()));
           allCands = await probeTopMixCandidates(allCands, stType === "series", hubEffCfg, mediaKey, 8, hubMixProbeMs);
           annotateDurationMismatches(allCands, hubExpectedDurSec, stType === "series");
           allCands = allCands.filter(v => !v._isFakeShort);
@@ -10936,6 +11135,11 @@ const onListen = async () => {
   syncDynamicCs3(initCfg.langs, initCfg.disabledRepos, { async: true }).catch(() => {});
   startAutoUpdateLoop();
   telemetry.startScheduler();
+  if (process.env.LANETTIRR_NO_AUTOSTART !== '1' && process.env.NODE_ENV !== 'test' && !isAndroidApkEnv()) {
+    reconcileAutoStart().catch((err) => {
+      console.warn('[AUTOSTART] Reconcile failed:', err && err.message ? err.message : err);
+    });
+  }
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   console.log(`  ✅  Configure UI : http://${dispHost}:${PORT}/configure`);
   console.log(`  ✅  Nuvio Repo   : http://${dispHost}:${PORT}/saved/nuvio-repo/manifest.json`);

@@ -123,6 +123,15 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     isTermux: Boolean(rawNet.isTermux),
   };
   if (!networkState.primaryIp && networkState.ips.length) networkState.primaryIp = networkState.ips[0].ip;
+  const rawAutoStart = (opts && opts.autoStartState && typeof opts.autoStartState === 'object') ? opts.autoStartState : {};
+  const autoStartState = {
+    enabled: rawAutoStart.enabled !== false,
+    supported: rawAutoStart.supported !== false,
+    platform: String(rawAutoStart.platform || ''),
+    method: String(rawAutoStart.method || ''),
+    envLocked: Boolean(rawAutoStart.envLocked),
+    noteKey: String(rawAutoStart.noteKey || ''),
+  };
   const isRemoteTvAccess = Boolean(rawNet.tvLanAdmin && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(String(origin || '')));
   const rawExplicitUiLang = String((opts && opts.uiLang) || '').trim();
   let explicitUiLang = '';
@@ -136,6 +145,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const initDict = Object.prototype.hasOwnProperty.call(I18N, initUiLang) ? I18N[initUiLang] : I18N.en;
   const tr = (k) => (initDict && Object.prototype.hasOwnProperty.call(initDict, k) && initDict[k]) || (Object.prototype.hasOwnProperty.call(I18N.en, k) && I18N.en[k]) || k;
   const trf = (k, vars) => String(tr(k)).replace(/\{(\w+)\}/g, (_, n) => (vars && vars[n] !== undefined ? String(vars[n]) : ''));
+  const initAutoStartNote = autoStartState.envLocked ? tr('autoStartEnvLocked') : (autoStartState.supported === false ? tr('autoStartUnsupported') : (autoStartState.noteKey ? tr(autoStartState.noteKey) : ''));
   const htmlDir = initMeta && initMeta.rtl ? 'rtl' : 'ltr';
   const htmlLang = (initMeta && initMeta.bcp47) || 'en';
   const uiLangOptions = '<option value="auto">' + esc(tr('uiLangAuto')) + '</option>' +
@@ -1893,6 +1903,26 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
             '</div>' +
           '</div>' +
         '</section>' +
+        '<section class="panel" id="sec-system">' +
+          '<div class="panel-head">' +
+            '<div class="panel-title-wrap">' +
+              '<svg class="panel-ico" aria-hidden="true" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>' +
+              '<span class="panel-title" data-i18n="secSystem">' + esc(tr('secSystem')) + '</span>' +
+            '</div>' +
+          '</div>' +
+          '<div class="panel-body">' +
+            '<div class="mix-group">' +
+              '<label class="mix-row" for="autoStartToggle" style="cursor:pointer">' +
+                '<div class="mix-info">' +
+                  '<span class="lim-title" data-i18n="autoStartTitle">' + esc(tr('autoStartTitle')) + '</span>' +
+                  '<span class="lim-hint" data-i18n="autoStartHint">' + esc(tr('autoStartHint')) + '</span>' +
+                '</div>' +
+                '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="autoStartToggle"' + (autoStartState.enabled ? ' checked' : '') + ((autoStartState.envLocked || autoStartState.supported === false) ? ' disabled' : '') + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+              '</label>' +
+            '</div>' +
+            '<div class="cr-msg' + (initAutoStartNote ? '' : ' hidden') + '" id="autoStartMsg">' + (initAutoStartNote ? esc(initAutoStartNote) : '') + '</div>' +
+          '</div>' +
+        '</section>' +
         '<section class="panel" id="sec-backup">' +
           '<div class="panel-head">' +
             '<div class="panel-title-wrap">' +
@@ -2249,6 +2279,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const APP_VERSION = ' + safeScriptJson(appVersion) + ';' +
     'const INIT_TELEMETRY = ' + safeScriptJson(telemetryState) + ';' +
     'const INIT_NETWORK = ' + safeScriptJson(networkState) + ';' +
+    'const INIT_AUTOSTART = ' + safeScriptJson(autoStartState) + ';' +
     'const HAS_URL_CFG = ' + safeScriptJson(hasUrlCfg) + ';' +
     'const HAS_SAVED_CFG = ' + safeScriptJson(Boolean(cfg && cfg.raw)) + ';' +
     'const INIT_UI_LANG = ' + safeScriptJson(initUiLang) + ';' +
@@ -2525,6 +2556,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (typeof syncBugSubmitState === "function") syncBugSubmitState();' +
     '  if (typeof syncSuggestSubmitState === "function") syncSuggestSubmitState();' +
     '  if (typeof renderLanUi === "function") renderLanUi();' +
+    '  if (typeof renderAutoStartUi === "function") renderAutoStartUi();' +
     '  if (typeof renderQrIfOpen === "function") renderQrIfOpen();' +
     '  if (typeof rerenderCustomLists === "function") rerenderCustomLists();' +
     '}' +
@@ -3592,6 +3624,84 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    lanBusy = false; renderLanUi(); syncOutputUrl(false);' +
     '  }' +
     '});' +
+    'let autoStartState = Object.assign({ enabled: true, supported: true, platform: "", method: "", envLocked: false, noteKey: "" }, INIT_AUTOSTART || {});' +
+    'let autoStartBusy = false;' +
+    'let autoStartErrState = { key: "", text: "" };' +
+    'const autoStartToggle = document.getElementById("autoStartToggle");' +
+    'const autoStartMsg = document.getElementById("autoStartMsg");' +
+    'function renderAutoStartUi() {' +
+    '  if (autoStartToggle) {' +
+    '    autoStartToggle.checked = Boolean(autoStartState.enabled);' +
+    '    autoStartToggle.disabled = Boolean(autoStartBusy || autoStartState.envLocked || autoStartState.supported === false);' +
+    '  }' +
+    '  if (autoStartMsg) {' +
+    '    let txt = ""; let cls = "";' +
+    '    if (autoStartErrState.key || autoStartErrState.text) {' +
+    '      txt = autoStartErrState.key ? t(autoStartErrState.key) : autoStartErrState.text;' +
+    '      cls = "is-err";' +
+    '    } else if (autoStartState.envLocked) {' +
+    '      txt = t("autoStartEnvLocked");' +
+    '    } else if (autoStartState.supported === false) {' +
+    '      txt = t("autoStartUnsupported");' +
+    '    } else if (autoStartState.noteKey) {' +
+    '      txt = t(autoStartState.noteKey);' +
+    '    }' +
+    '    autoStartMsg.textContent = txt;' +
+    '    autoStartMsg.className = "cr-msg" + (cls ? (" " + cls) : "") + (txt ? "" : " hidden");' +
+    '  }' +
+    '}' +
+    'async function refreshAutoStartStatus() {' +
+    '  try {' +
+    '    const r = await apiFetch("/api/autostart/status?t=" + Date.now(), { cache: "no-store" });' +
+    '    const j = await r.json().catch(() => null);' +
+    '    if (r.ok && j && j.ok !== false) {' +
+    '      autoStartState = Object.assign({}, autoStartState, {' +
+    '        enabled: typeof j.enabled === "boolean" ? j.enabled : autoStartState.enabled,' +
+    '        supported: typeof j.supported === "boolean" ? j.supported : autoStartState.supported,' +
+    '        platform: typeof j.platform === "string" ? j.platform : autoStartState.platform,' +
+    '        method: typeof j.method === "string" ? j.method : autoStartState.method,' +
+    '        envLocked: typeof j.envLocked === "boolean" ? j.envLocked : autoStartState.envLocked,' +
+    '        noteKey: typeof j.noteKey === "string" ? j.noteKey : "",' +
+    '      });' +
+    '    }' +
+    '  } catch (_e) {}' +
+    '  try {' +
+    '    if (window.LanettirrAndroid && typeof window.LanettirrAndroid.getAutoStartEnabled === "function") {' +
+    '      autoStartState.enabled = Boolean(window.LanettirrAndroid.getAutoStartEnabled());' +
+    '    }' +
+    '  } catch (_e) {}' +
+    '  renderAutoStartUi();' +
+    '}' +
+    'if (autoStartToggle) autoStartToggle.addEventListener("change", async () => {' +
+    '  if (autoStartBusy || autoStartState.envLocked || autoStartState.supported === false) return;' +
+    '  const prev = Boolean(autoStartState.enabled);' +
+    '  const next = Boolean(autoStartToggle.checked);' +
+    '  autoStartBusy = true;' +
+    '  autoStartErrState = { key: "", text: "" };' +
+    '  autoStartToggle.disabled = true;' +
+    '  try {' +
+    '    const r = await apiFetch("/api/autostart", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: next }) });' +
+    '    const j = await r.json().catch(() => null);' +
+    '    if (!r.ok || !j || j.ok === false) throw new Error((j && j.error) || ("HTTP " + r.status));' +
+    '    autoStartState = Object.assign({}, autoStartState, {' +
+    '      enabled: typeof j.enabled === "boolean" ? j.enabled : next,' +
+    '      supported: typeof j.supported === "boolean" ? j.supported : autoStartState.supported,' +
+    '      platform: typeof j.platform === "string" ? j.platform : autoStartState.platform,' +
+    '      method: typeof j.method === "string" ? j.method : autoStartState.method,' +
+    '      envLocked: typeof j.envLocked === "boolean" ? j.envLocked : autoStartState.envLocked,' +
+    '      noteKey: typeof j.noteKey === "string" ? j.noteKey : "",' +
+    '    });' +
+    '    try { if (window.LanettirrAndroid && typeof window.LanettirrAndroid.setAutoStartEnabled === "function") window.LanettirrAndroid.setAutoStartEnabled(Boolean(autoStartState.enabled)); } catch (_e) {}' +
+    '    setStatus(t(autoStartState.enabled ? "autoStartSavedOn" : "autoStartSavedOff"), 3000, false);' +
+    '  } catch (err) {' +
+    '    autoStartState.enabled = prev;' +
+    '    autoStartErrState = (err && err.message) ? { key: "", text: t("autoStartErr") + " (" + err.message + ")" } : { key: "autoStartErr", text: "" };' +
+    '    setStatus(t("autoStartErr"), 3500, true);' +
+    '  } finally {' +
+    '    autoStartBusy = false; renderAutoStartUi();' +
+    '  }' +
+    '});' +
+    'refreshAutoStartStatus();' +
     'async function saveToServer(silent) {' +
     '  try {' +
     '    const res = await apiFetch("/api/save-config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cfg: lastCfgStr }) });' +
@@ -4056,6 +4166,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    if (stTxt) stTxt.textContent = r + "/" + tot;' +
     '    if (stPill) stPill.classList.toggle("is-warn", r < tot);' +
     '    if (batBtn) batBtn.classList.toggle("hidden", !s.batteryNeeded);' +
+    '    if (typeof s.autoStartBoot === "boolean") { autoStartState.enabled = s.autoStartBoot; if (typeof renderAutoStartUi === "function") renderAutoStartUi(); }' +
     '  };' +
     '  if (logBtn) logBtn.addEventListener("click", () => window.LanettirrAndroid.openLogs());' +
     '  if (stopBtn) stopBtn.addEventListener("click", () => window.LanettirrAndroid.stopServer());' +
@@ -4664,8 +4775,22 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (bkExportBtn) bkExportBtn.addEventListener("click", async () => {' +
     '    try {' +
     '      const txt = await fetchBackupJson();' +
+    '      const fname = "lanettirr-backup-v" + APP_VERSION + ".json";' +
+    '      if (window.LanettirrAndroid && typeof window.LanettirrAndroid.saveTextFile === "function") {' +
+    '        const rawRes = window.LanettirrAndroid.saveTextFile(fname, txt, "application/json");' +
+    '        let res = null;' +
+    '        try { res = JSON.parse(String(rawRes || "")); } catch (_e) {}' +
+    '        if (!res || !res.ok) throw new Error((res && res.error) || t("bkErrGeneric"));' +
+    '        if (res.pending) {' +
+    '          setBkMsg(t("bkExportSavePicker"), "is-ok");' +
+    '        } else {' +
+    '          const savedPath = String(res.path || ("Download/" + (res.fileName || fname)));' +
+    '          setBkMsg(t("bkExportSavedTo").replace("{path}", savedPath), "is-ok");' +
+    '        }' +
+    '        return;' +
+    '      }' +
     '      const blob = new Blob([txt], { type: "application/json" });' +
-    '      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "lanettirr-backup-v" + APP_VERSION + ".json"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 400);' +
+    '      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = fname; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 400);' +
     '      const copied = await copyText(txt);' +
     '      setBkMsg(copied ? t("bkExportDownloadedCopied") : t("bkExportDownloaded"), "is-ok");' +
     '    } catch (e) { setBkMsg((e && e.message) || t("bkErrGeneric"), "is-err"); }' +

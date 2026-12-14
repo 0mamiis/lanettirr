@@ -9,6 +9,7 @@ DEPS_FALLBACK_URL="https://github.com/${REPO}/releases/download/v2.1.6/cs-host-d
 EXPECTED_SHA256="260a9ee198fdda6a02853a6ada1866c01887c44f5a346981e6c9321120477d7e"
 SKIP_CS_HOST="${SKIP_CS_HOST:-0}"
 NO_START="${NO_START:-0}"
+AUTO_START="${AUTO_START:-1}"
 
 IS_TERMUX=0
 if [ -n "${PREFIX:-}" ] && printf '%s' "$PREFIX" | grep -q "com.termux"; then
@@ -210,6 +211,38 @@ EOF
   fi
 fi
 
+if [ "$AUTO_START" != "0" ]; then
+  if mkdir -p "$HOME/.termux/boot" 2>/dev/null; then
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock\n'
+      printf 'INSTALL_DIR=%q\n' "$INSTALL_DIR"
+      cat <<'EOF'
+exec "$INSTALL_DIR/start.sh"
+EOF
+    } > "$HOME/.termux/boot/lanettirr-start.sh"
+    chmod 700 "$HOME/.termux/boot/lanettirr-start.sh"
+    if command -v termux-fix-shebang >/dev/null 2>&1; then
+      termux-fix-shebang "$HOME/.termux/boot/lanettirr-start.sh" >/dev/null 2>&1 || true
+    fi
+  fi
+else
+  rm -f "$HOME/.termux/boot/lanettirr-start.sh" 2>/dev/null || true
+  if command -v node >/dev/null 2>&1; then
+    CFG_PATH="$INSTALL_DIR/mega-bridge/saved-config.json" node -e '
+      const fs = require("fs"), path = require("path");
+      const p = process.env.CFG_PATH;
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      let cfg = {};
+      try { const raw = fs.readFileSync(p, "utf8").trim(); if (raw) cfg = JSON.parse(raw); } catch {}
+      if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) cfg = {};
+      cfg.autoStart = false;
+      cfg.autoStartUpdatedAt = Date.now();
+      fs.writeFileSync(p, JSON.stringify(cfg, null, 2) + "\n", "utf8");
+    ' 2>/dev/null || true
+  fi
+fi
+
 echo "[6/6] Finishing setup..."
 if [ "$NO_START" -eq 0 ]; then
   "$INSTALL_DIR/stop.sh" >/dev/null 2>&1 || true
@@ -221,5 +254,8 @@ echo "Installation complete!"
 if [ "$IS_TERMUX" -eq 1 ]; then
   echo "Termux commands : lanettirr-start | lanettirr-stop | lanettirr-config | lanettirr-update"
   echo "Termux:Widget   : Add the Termux:Widget to your home screen for 1-tap Start/Stop/Config/Update."
+fi
+if [ "$AUTO_START" != "0" ]; then
+  echo "Termux:Boot     : Auto-start script created at ~/.termux/boot/lanettirr-start.sh (requires Termux:Boot app)."
 fi
 

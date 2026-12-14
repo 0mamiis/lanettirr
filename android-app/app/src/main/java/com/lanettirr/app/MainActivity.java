@@ -6,9 +6,12 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Outline;
 import android.graphics.Typeface;
@@ -17,9 +20,12 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -46,12 +52,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import org.json.JSONObject;
 
 public final class MainActivity extends Activity implements LanettirrService.StateListener {
     private static final String CONFIGURE_URL = "http://127.0.0.1:17410/configure";
@@ -59,9 +69,14 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private static final int CONFIGURE_PORT = 17410;
     private static final int REQ_NOTIF = 1001;
     private static final int REQ_FILE_CHOOSER = 1002;
+    private static final int REQ_CREATE_DOCUMENT = 1003;
     private static final int MAX_CLIPBOARD_LEN = 16384;
+    private static final int MAX_EXPORT_FILE_BYTES = 2 * 1024 * 1024;
 
     private ValueCallback<Uri[]> pendingFileChooserCallback;
+    private final Object pendingSaveLock = new Object();
+    private byte[] pendingSaveBytes;
+    private String pendingSaveFileName;
 
     private static final Set<String> ALLOWED_EXTERNAL_SCHEMES = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList("http", "https", "stremio", "nuvio"))
@@ -156,6 +171,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private Button btnTvOpenWeb;
     private Button btnTvCopyNuvio;
     private Button btnTvLanToggle;
+    private Button btnTvAutoStart;
     private Button btnTvRestart;
     private Button btnTvLogs;
     private Button btnTvSwitchPhone;
@@ -256,6 +272,10 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             try { pendingFileChooserCallback.onReceiveValue(null); } catch (Throwable ignored) {}
             pendingFileChooserCallback = null;
         }
+        synchronized (pendingSaveLock) {
+            pendingSaveBytes = null;
+            pendingSaveFileName = null;
+        }
         lastWebViewUrl = null;
         if (webView != null) {
             try {
@@ -294,6 +314,31 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                 }
             } catch (Throwable ignored) {}
             cb.onReceiveValue(results);
+        } else if (requestCode == REQ_CREATE_DOCUMENT) {
+            final byte[] bytes;
+            final String fallbackName;
+            synchronized (pendingSaveLock) {
+                bytes = pendingSaveBytes;
+                fallbackName = pendingSaveFileName;
+                pendingSaveBytes = null;
+                pendingSaveFileName = null;
+            }
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || bytes == null) {
+                return;
+            }
+            final Uri targetUri = data.getData();
+            new Thread(() -> {
+                try (OutputStream os = getContentResolver().openOutputStream(targetUri, "wt")) {
+                    if (os == null) throw new java.io.IOException("openOutputStream null");
+                    os.write(bytes);
+                    os.flush();
+                    final String savedName = queryDisplayName(targetUri, fallbackName);
+                    ui.post(() -> Toast.makeText(MainActivity.this, "Kaydedildi: " + savedName, Toast.LENGTH_LONG).show());
+                } catch (Throwable t) {
+                    LogBuffer.add("backup", "backup save uri err: " + t.getMessage());
+                    ui.post(() -> Toast.makeText(MainActivity.this, "Dosya kaydedilemedi", Toast.LENGTH_LONG).show());
+                }
+            }, "LanettirrBackupSave").start();
         }
     }
 
@@ -1135,6 +1180,20 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         secRow.addView(btnTvSwitchPhone, new LinearLayout.LayoutParams(0, dp(44), 1f));
         leftCol.addView(secRow, secRowLp);
 
+        btnTvAutoStart = makeTvActionButton("Otomatik Başlat: Açık", OK_SOFT, 0x3D66BB6A, 0x5566BB6A, OK);
+        btnTvAutoStart.setOnClickListener(v -> {
+            boolean next = !BootReceiver.isAutoStartEnabled(this);
+            BootReceiver.setAutoStartEnabled(this, next);
+            updateTvAutoStartToggleUi();
+            pushNativeStateToWebView(LanettirrService.getState());
+            Toast.makeText(this, next ? "Açılışta otomatik başlatma açıldı" : "Açılışta otomatik başlatma kapatıldı", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams autoStartLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(44));
+        autoStartLp.topMargin = dp(8);
+        leftCol.addView(btnTvAutoStart, autoStartLp);
+        updateTvAutoStartToggleUi();
+
         LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f);
         leftLp.setMarginEnd(dp(16));
         cols.addView(leftCol, leftLp);
@@ -1240,9 +1299,23 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         ));
     }
 
+    private void updateTvAutoStartToggleUi() {
+        if (btnTvAutoStart == null) return;
+        boolean on = BootReceiver.isAutoStartEnabled(this);
+        btnTvAutoStart.setText(on ? "Otomatik Başlat: Açık" : "Otomatik Başlat: Kapalı");
+        btnTvAutoStart.setTextColor(on ? OK : FG_MUTED);
+        btnTvAutoStart.setBackground(focusablePill(
+            on ? OK_SOFT : BG_SURFACE_2,
+            on ? 0x3D66BB6A : BG_SURFACE_3,
+            on ? 0x5566BB6A : BORDER_STRONG,
+            14
+        ));
+    }
+
     private void refreshTvDashboardQr() {
         if (tvQrImage == null || tvQrUrlText == null) return;
         updateTvLanToggleUi();
+        updateTvAutoStartToggleUi();
         boolean lanOn = TvModePrefs.isTvLanAdminEnabled(this);
         if (!lanOn) {
             tvQrUrlText.setText("Ağdan yönetim kapalı");
@@ -1565,7 +1638,8 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         int ready = snap != null ? snap.readyCount() : 0;
         boolean active = snap != null && snap.isActive();
         boolean bat = isBatteryOptNeeded();
-        return "{\"ready\":" + ready + ",\"total\":5,\"active\":" + active + ",\"batteryNeeded\":" + bat + "}";
+        boolean autoBoot = BootReceiver.isAutoStartEnabled(this);
+        return "{\"ready\":" + ready + ",\"total\":5,\"active\":" + active + ",\"batteryNeeded\":" + bat + ",\"autoStartBoot\":" + autoBoot + "}";
     }
 
     private void pushNativeStateToWebView(LanettirrService.StatusSnapshot snap) {
@@ -1671,6 +1745,8 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                 next ? 0x5566BB6A : BORDER_STRONG,
                 999
             ));
+            updateTvAutoStartToggleUi();
+            pushNativeStateToWebView(LanettirrService.getState());
             Toast.makeText(this, next ? "Açılışta otomatik başlatma açıldı" : "Açılışta otomatik başlatma kapatıldı", Toast.LENGTH_SHORT).show();
         });
         bootBar.addView(btnAutoBoot);
@@ -1994,5 +2070,156 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             if (!isTrustedBridgeCaller()) return "{}";
             return buildNativeStateJson(LanettirrService.getState());
         }
+
+        @JavascriptInterface
+        public boolean getAutoStartEnabled() {
+            if (!isTrustedBridgeCaller()) return false;
+            return BootReceiver.isAutoStartEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean setAutoStartEnabled(final boolean enabled) {
+            if (!isTrustedBridgeCaller()) return false;
+            BootReceiver.setAutoStartEnabled(MainActivity.this, enabled);
+            ui.post(() -> {
+                updateTvAutoStartToggleUi();
+                pushNativeStateToWebView(LanettirrService.getState());
+            });
+            return BootReceiver.isAutoStartEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String saveTextFile(final String fileName, final String content, final String mimeType) {
+            if (!isTrustedBridgeCaller()) return buildSaveResultJson(false, null, null, false, "untrusted");
+            return saveExportedTextFile(fileName, content, mimeType);
+        }
+    }
+
+    private static String sanitizeExportFileName(String rawName, String safeMime) {
+        String name = rawName == null ? "" : rawName.trim();
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) name = name.substring(slash + 1);
+        name = name.replaceAll("[^A-Za-z0-9._-]", "_");
+        while (name.startsWith(".")) name = name.substring(1);
+        if (name.length() > 96) name = name.substring(0, 96);
+        if (name.isEmpty()) name = "lanettirr-backup.json";
+        if ("application/json".equals(safeMime) && !name.toLowerCase(Locale.US).endsWith(".json")) {
+            name = name + ".json";
+        }
+        return name;
+    }
+
+    private static String buildSaveResultJson(boolean ok, String path, String fileName, boolean pending, String error) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("ok", ok);
+            if (path != null) o.put("path", path);
+            if (fileName != null) o.put("fileName", fileName);
+            if (pending) o.put("pending", true);
+            if (error != null) o.put("error", error);
+            return o.toString();
+        } catch (Throwable t) {
+            return ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"json_error\"}";
+        }
+    }
+
+    private String queryDisplayName(Uri uri, String fallbackName) {
+        if (uri == null) return fallbackName != null ? fallbackName : "lanettirr-backup.json";
+        try (Cursor c = getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String n = c.getString(0);
+                if (n != null && !n.trim().isEmpty()) return n.trim();
+            }
+        } catch (Throwable ignored) {}
+        return fallbackName != null ? fallbackName : "lanettirr-backup.json";
+    }
+
+    private String saveToAppDownloadsDir(String safeName, byte[] bytes) {
+        try {
+            File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (dir == null) dir = getFilesDir();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            File outFile = new File(dir, safeName);
+            try (FileOutputStream fos = new FileOutputStream(outFile, false)) {
+                fos.write(bytes);
+                fos.flush();
+            }
+            return buildSaveResultJson(true, outFile.getAbsolutePath(), outFile.getName(), false, null);
+        } catch (Throwable t) {
+            LogBuffer.add("backup", "backup fallback save err: " + t.getMessage());
+            return buildSaveResultJson(false, null, safeName, false, t.getMessage() != null ? t.getMessage() : "save_failed");
+        }
+    }
+
+    private String saveExportedTextFile(String rawFileName, String content, String rawMimeType) {
+        if (content == null) return buildSaveResultJson(false, null, null, false, "empty_content");
+        final String safeMime = "text/plain".equalsIgnoreCase(rawMimeType != null ? rawMimeType.trim() : "")
+            ? "text/plain"
+            : "application/json";
+        final String safeName = sanitizeExportFileName(rawFileName, safeMime);
+        final byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        if (bytes.length == 0) return buildSaveResultJson(false, null, safeName, false, "empty_content");
+        if (bytes.length > MAX_EXPORT_FILE_BYTES) {
+            return buildSaveResultJson(false, null, safeName, false, "file_too_large");
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = getContentResolver();
+            Uri inserted = null;
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, safeMime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+                inserted = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (inserted == null) throw new java.io.IOException("mediastore_insert_null");
+                try (OutputStream os = resolver.openOutputStream(inserted, "w")) {
+                    if (os == null) throw new java.io.IOException("mediastore_stream_null");
+                    os.write(bytes);
+                    os.flush();
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(inserted, done, null, null);
+                String actualName = queryDisplayName(inserted, safeName);
+                return buildSaveResultJson(true, "Download/" + actualName, actualName, false, null);
+            } catch (Throwable t) {
+                if (inserted != null) {
+                    try { resolver.delete(inserted, null, null); } catch (Throwable ignored) {}
+                }
+                LogBuffer.add("backup", "backup mediastore err: " + t.getMessage());
+                return saveToAppDownloadsDir(safeName, bytes);
+            }
+        }
+
+        try {
+            Intent createIntent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            createIntent.addCategory(Intent.CATEGORY_OPENABLE);
+            createIntent.setType(safeMime);
+            createIntent.putExtra(Intent.EXTRA_TITLE, safeName);
+            if (createIntent.resolveActivity(getPackageManager()) != null) {
+                synchronized (pendingSaveLock) {
+                    pendingSaveBytes = bytes;
+                    pendingSaveFileName = safeName;
+                }
+                ui.post(() -> {
+                    try {
+                        startActivityForResult(createIntent, REQ_CREATE_DOCUMENT);
+                    } catch (Throwable t) {
+                        synchronized (pendingSaveLock) {
+                            pendingSaveBytes = null;
+                            pendingSaveFileName = null;
+                        }
+                        LogBuffer.add("backup", "backup picker err: " + t.getMessage());
+                        Toast.makeText(MainActivity.this, "Dosya kaydedilemedi", Toast.LENGTH_LONG).show();
+                    }
+                });
+                return buildSaveResultJson(true, null, safeName, true, null);
+            }
+        } catch (Throwable t) {
+            LogBuffer.add("backup", "backup saf resolve err: " + t.getMessage());
+        }
+        return saveToAppDownloadsDir(safeName, bytes);
     }
 }
