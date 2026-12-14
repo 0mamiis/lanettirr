@@ -61,8 +61,8 @@ function detectLowMem() {
 }
 const IS_LOW_MEM = detectLowMem();
 const scrapeCtx = new AsyncLocalStorage();
-const DEFAULT_HTTP_CONC = IS_TERMUX ? 24 : IS_LOW_MEM ? 28 : 48;
-const DEFAULT_PROV_CONC = IS_TERMUX ? 16 : IS_LOW_MEM ? 20 : 36;
+const DEFAULT_HTTP_CONC = IS_TERMUX ? 20 : IS_LOW_MEM ? 24 : 48;
+const DEFAULT_PROV_CONC = IS_TERMUX ? 12 : IS_LOW_MEM ? 14 : 36;
 const MAX_SCRAPER_HTTP_CONC = Math.max(2, Math.min(96, parseInt(process.env.MEGA_HTTP_CONC || String(DEFAULT_HTTP_CONC), 10) || DEFAULT_HTTP_CONC));
 const MAX_PROV_CONC = Math.max(2, Math.min(64, parseInt(process.env.MEGA_PROV_CONC || String(DEFAULT_PROV_CONC), 10) || DEFAULT_PROV_CONC));
 const ENABLE_SUPERSEDE = process.env.MEGA_SUPERSEDE === '0' ? false : (process.env.MEGA_SUPERSEDE === '1' || IS_LOW_MEM);
@@ -72,9 +72,9 @@ const DEFAULT_TIMEOUT_SEC = 20;
 const NUVIO_HARD_CEILING_MS = 50000;
 const NUVIO_MAX_SCRAPE_SEC = 34;
 // Kuyruk doluyken, gecmiste hic kaynak getirmemis bir saglayicinin bir slotu tutabilecegi en uzun sure
-const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || "6000", 10) || 6000);
-const COLD_PROV_CAP_MS = Math.max(3000, parseInt(process.env.MEGA_COLD_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 8500 : 11000), 10) || (IS_TERMUX || IS_LOW_MEM ? 8500 : 11000));
-const HIT_PROV_CAP_MS = Math.max(5000, parseInt(process.env.MEGA_HIT_PROV_CAP_MS || "14000", 10) || 14000);
+const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || "6500", 10) || 6500);
+const COLD_PROV_CAP_MS = Math.max(3000, parseInt(process.env.MEGA_COLD_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 12500 : 12000), 10) || (IS_TERMUX || IS_LOW_MEM ? 12500 : 12000));
+const HIT_PROV_CAP_MS = Math.max(5000, parseInt(process.env.MEGA_HIT_PROV_CAP_MS || "14500", 10) || 14500);
 let activeScraperHttp = 0;
 const scraperHttpQueue = [];
 
@@ -3344,9 +3344,11 @@ function loadProvider(code, id) {
       const timeoutMs = Math.max(3000, Math.min(45000, Number(ctx?.timeoutMs || 25000)));
       const res = await runScraper({
         code: src,
+        scraperId: String(id || "plugin"),
         args: { tmdbId, mediaType, season, episode },
         timeoutMs,
         signal: ctx?.signal,
+        diag: ctx?.diag || null,
       });
       return Array.isArray(res?.results) ? res.results : [];
     },
@@ -7076,17 +7078,18 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
             provDeadlineAt = Date.now() + provCapMs;
           }
           startedN++;
+          const provDiag = { stage: "init", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" };
           try {
             const callP = scrapeCtx.run(
               { signal: provSignal, deadlineAt: provDeadlineAt },
-              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: provCapMs > 0 && provAc ? provCapMs : baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: provSignal })
+              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: provCapMs > 0 && provAc ? provCapMs : baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: provSignal, diag: provDiag })
             );
             let val;
             if (provAc) {
               Promise.resolve(callP).catch(() => {});
               val = await Promise.race([
                 callP,
-                new Promise((_, rej) => { capTimer = setTimeout(() => { const e = new Error('aborted: prov_cap'); try { provAc.abort(e); } catch {} rej(e); }, provCapMs); }),
+                new Promise((_, rej) => { capTimer = setTimeout(() => { const e = Object.assign(new Error('aborted: prov_cap'), { diag: { ...provDiag } }); try { provAc.abort(e); } catch {} rej(e); }, provCapMs); }),
               ]);
             } else {
               val = await callP;
@@ -7100,9 +7103,13 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
           } catch (err) {
             const elapsed = Date.now() - t0;
             const wasSuperseded = !!(waveEntry && waveEntry.superseded);
+            if (err && typeof err === "object" && !err.diag) { try { err.diag = { ...provDiag }; } catch {} }
             if (!ac.signal.aborted) {
               recordProviderFailure(cbId, err);
               recordProviderPerf(cbId, 0, elapsed);
+              if (err && !/aborted|timeout/i.test(String(err.message || ""))) {
+                try { telemetry.recordProviderError(p.meta?.name || cbId, String(err.message || err)); } catch {}
+              }
             } else if (!wasSuperseded && elapsed >= Math.min(5000, Math.floor(baseTimeoutMs * 0.5))) {
               // Dalga timeout olduysa (kullanici degistirmediyse) uzun sure takilan saglayiciyi arkaya at
               recordProviderPerf(cbId, 0, elapsed);
@@ -7267,6 +7274,33 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
 
   // Stage-2 probing (probeOneStreamMetric / probeAll) resolves HLS resolution in a single fetch.
   console.log(`  → ${streams.length} stream(s) | providers started ${startedN}/${activeProviders.length}\n`);
+  if (streams.length === 0 && !isOnlyTrHub && startedN > 0) {
+    let okEmpty = 0, capTo = 0, waveTo = 0, errs = 0;
+    const stageCounts = new Map();
+    const errSamples = [];
+    for (let i = 0; i < Math.min(startedN, results.length); i++) {
+      const r = results[i];
+      if (!r) continue;
+      if (r.status === "fulfilled") { okEmpty++; continue; }
+      const msg = String(r.reason?.message || r.reason || "");
+      if (/prov_cap|empty_cap/.test(msg)) capTo++;
+      else if (/timeout|aborted/.test(msg)) waveTo++;
+      else {
+        errs++;
+        if (errSamples.length < 3) errSamples.push((activeProviders[i]?.meta?.id || "?") + ":" + msg.slice(0, 60));
+      }
+      const dg = r.reason?.diag;
+      if (dg && dg.stage) {
+        const key = dg.host ? (dg.stage + ":" + dg.host) : dg.stage;
+        stageCounts.set(key, (stageCounts.get(key) || 0) + 1);
+        if (dg.lastErr && errSamples.length < 3 && !errSamples.some(x => x.includes(dg.lastErr.slice(0, 25)))) {
+          errSamples.push((activeProviders[i]?.meta?.id || "?") + ":" + dg.lastErr.slice(0, 60));
+        }
+      }
+    }
+    const topStuck = [...stageCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => k + "(" + v + ")").join(", ");
+    console.log("  [DIAG] [" + langs.join(",") + "] empty=" + okEmpty + " cap=" + capTo + " to=" + waveTo + " err=" + errs + (topStuck ? " | stuck=" + topStuck : "") + (errSamples.length ? " | sample=" + errSamples.join(" ; ") : ""));
+  }
   const rankResolution = (name) => {
     const r = detectResolution(name);
     return RES_RANK[r] ?? 9;

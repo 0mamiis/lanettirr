@@ -149,6 +149,37 @@ function readFileCapped(filePath, maxBytes) {
 	}
 }
 
+const NODE_FETCH_TIMEOUT_MS = Math.max(2500, parseInt(process.env.NU_NODE_FETCH_MS || String(IS_LOW_MEM ? 5000 : 7500), 10) || (IS_LOW_MEM ? 5000 : 7500));
+const CURL_FETCH_TIMEOUT_MS = Math.max(3000, parseInt(process.env.NU_CURL_FETCH_MS || String(IS_LOW_MEM ? 6500 : 9000), 10) || (IS_LOW_MEM ? 6500 : 9000));
+const PREFER_CURL_TTL_MS = 10 * 60 * 1000;
+const hostPreferCurl = new Map();
+
+function markPreferCurl(host) {
+	if (!host) return;
+	const k = String(host).toLowerCase();
+	hostPreferCurl.set(k, Date.now());
+	while (hostPreferCurl.size > 200) hostPreferCurl.delete(hostPreferCurl.keys().next().value);
+}
+function shouldPreferCurl(host) {
+	if (!host) return false;
+	const k = String(host).toLowerCase();
+	const ts = hostPreferCurl.get(k);
+	if (!ts) return false;
+	if (Date.now() - ts > PREFER_CURL_TTL_MS) { hostPreferCurl.delete(k); return false; }
+	return true;
+}
+function computeHopTimeoutMs(ctx, maxMs, reserveFrac = 1) {
+	if (!ctx || !Number.isFinite(ctx.deadlineAt)) return maxMs;
+	const rem = ctx.deadlineAt - Date.now();
+	if (rem <= 350) throw new Error("aborted");
+	return Math.max(1500, Math.min(maxMs, Math.floor(rem * reserveFrac)));
+}
+function setDiag(ctx, stage, host = "") {
+	if (!ctx || !ctx.diag) return;
+	ctx.diag.stage = stage;
+	if (host) ctx.diag.host = host;
+}
+
 async function nodeFetch(p, ua, ctx) {
 	let url = new URL(String(p.url));
 	if (!/^https?:$/.test(url.protocol)) throw new Error("unsupported scheme");
@@ -169,14 +200,17 @@ async function nodeFetch(p, ua, ctx) {
 	let curHeaders = { ...headers };
 	for (let hop = 0; hop < 8; hop++) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+		setDiag(ctx, "dns", url.hostname);
 		await assertPublic(url.hostname);
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+		const hopTimeoutMs = computeHopTimeoutMs(ctx, NODE_FETCH_TIMEOUT_MS, ctx?.allowCurlFallback === false ? 0.95 : 0.55);
+		setDiag(ctx, "nodeFetch", url.hostname);
 		const ctrl = new AbortController();
 		ctx?.activeFetches?.add(ctrl);
-		const t = setTimeout(() => ctrl.abort(), 25000);
+		const t = setTimeout(() => ctrl.abort(), hopTimeoutMs);
 		const fetchSig = ctx?.signal ? AbortSignal.any([ctrl.signal, ctx.signal]) : ctrl.signal;
 		try {
-			const res = await pinnedFetch(url.toString(), { method: curMethod, headers: curHeaders, body: curBody, redirect: "manual", signal: fetchSig, timeoutMs: 25000, maxBytes: MAX_BODY });
+			const res = await pinnedFetch(url.toString(), { method: curMethod, headers: curHeaders, body: curBody, redirect: "manual", signal: fetchSig, timeoutMs: hopTimeoutMs, maxBytes: MAX_BODY });
 			if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
 				try { await res.cancel(); } catch {}
 				const nextUrl = new URL(res.headers.get("location"), url);
@@ -186,7 +220,7 @@ async function nodeFetch(p, ua, ctx) {
 				if (res.status === 303 || ((res.status === 301 || res.status === 302) && curMethod === "POST")) { curMethod = "GET"; curBody = undefined; }
 				continue;
 			}
-			const buf = await readBodyCapped(res, MAX_BODY);
+			const buf = typeof res.arrayBuffer === "function" ? Buffer.from(await res.arrayBuffer()) : await readBodyCapped(res, MAX_BODY);
 			const h = {}; for (const [k, v] of res.headers.entries()) { h[k.toLowerCase()] = v; }
 			return { returnValue: true, ok: res.status >= 200 && res.status < 300, status: res.status, statusText: res.statusText || "", url: url.toString(), headers: h, body: buf.toString("utf8"), bodyBase64: buf.toString("base64") };
 		} finally {
@@ -197,19 +231,76 @@ async function nodeFetch(p, ua, ctx) {
 	throw new Error("too many redirects");
 }
 
+function isCfBlockedResponse(r) {
+	return (r.status === 403 || r.status === 429 || r.status === 503 || r.status === 521 || r.status === 522)
+		&& (/cloudflare/i.test(r.headers.server || "") || /just a moment|cf-chl|attention required/i.test(r.body.slice(0, 2000)));
+}
+
 let counter = 0;
 export async function hostFetch(p, ua, ctx) {
 	if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+	if (ctx?.diag) ctx.diag.fetches++;
+	let parsedUrl = null;
+	try { parsedUrl = new URL(String(p.url)); } catch {}
+	const hostKey = parsedUrl ? parsedUrl.hostname.toLowerCase() : "";
+
+	if (hostKey && shouldPreferCurl(hostKey)) {
+		try {
+			const cr = await curlFetch(p, ua, ctx);
+			if (cr && cr.status > 0) {
+				if (ctx?.diag) ctx.diag.curlOk++;
+				return cr;
+			}
+		} catch (ce) {
+			if (ctx?.signal?.aborted || ctx?.isDone?.() || String(ce?.message || "") === "aborted") throw new Error("aborted");
+			if (/blocked private/.test(String(ce.message))) throw ce;
+			hostPreferCurl.delete(hostKey);
+			if (ctx?.diag) { ctx.diag.curlFails++; ctx.diag.lastErr = String(ce?.message || ce).slice(0, 100); }
+		}
+		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+		return nodeFetch(p, ua, { ...ctx, allowCurlFallback: false });
+	}
+
+	let nodeFailedReason = "";
 	try {
 		const r = await nodeFetch(p, ua, ctx);
-		const blocked = (r.status === 403 || r.status === 429 || r.status === 503 || r.status === 521 || r.status === 522) && (/cloudflare/i.test(r.headers.server || "") || /just a moment|cf-chl|attention required/i.test(r.body.slice(0, 2000)));
-		if (!blocked) return r;
+		if (!isCfBlockedResponse(r)) return r;
+		nodeFailedReason = "cf_" + r.status;
 	} catch (e) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.() || String(e?.message || "") === "aborted") throw new Error("aborted");
 		if (/blocked private/.test(String(e.message))) throw e;
+		nodeFailedReason = String(e?.message || e).slice(0, 100);
+		if (ctx?.diag) { ctx.diag.nodeFails++; ctx.diag.lastErr = nodeFailedReason; }
 	}
 	if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
-	return curlFetch(p, ua, ctx);
+
+	// api.tmdb.org bazen ISS/DNS tarafinda takiliyor; ayni resmi TMDB v3 ucunu api.themoviedb.org uzerinden dene
+	if (hostKey === "api.tmdb.org" && parsedUrl) {
+		try {
+			const altUrl = new URL(parsedUrl.toString());
+			altUrl.hostname = "api.themoviedb.org";
+			const altRes = await nodeFetch({ ...p, url: altUrl.toString() }, ua, { ...ctx, allowCurlFallback: false });
+			if (altRes && altRes.status > 0 && !isCfBlockedResponse(altRes)) return altRes;
+		} catch (ae) {
+			if (ctx?.signal?.aborted || ctx?.isDone?.() || String(ae?.message || "") === "aborted") throw new Error("aborted");
+		}
+	}
+
+	if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+	try {
+		const cr = await curlFetch(p, ua, ctx);
+		if (cr && cr.status > 0 && hostKey) {
+			markPreferCurl(hostKey);
+			if (ctx?.diag) ctx.diag.curlOk++;
+		}
+		return cr;
+	} catch (ce) {
+		if (ctx?.diag) { ctx.diag.curlFails++; ctx.diag.lastErr = String(ce?.message || ce || nodeFailedReason).slice(0, 100); }
+		throw ce;
+	}
+}
+export function clearHostFetchHints() {
+	hostPreferCurl.clear();
 }
 async function curlFetch(p, ua, ctx) {
 	let curUrl = new URL(String(p.url));
@@ -225,11 +316,15 @@ async function curlFetch(p, ua, ctx) {
 	for (let hop = 0; hop < 8; hop++) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		if (!/^https?:$/.test(curUrl.protocol)) throw new Error("unsupported scheme");
+		setDiag(ctx, "dns", curUrl.hostname);
 		const pinnedIp = await assertPublic(curUrl.hostname);
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+		const hopTimeoutMs = computeHopTimeoutMs(ctx, CURL_FETCH_TIMEOUT_MS, 0.95);
+		const curlSec = Math.max(3, Math.ceil(hopTimeoutMs / 1000));
+		setDiag(ctx, "curlFetch", curUrl.hostname);
 		const id = crypto.randomBytes(12).toString("hex");
 		const hdr = path.join(tmpDir, id + ".hdr"), out = path.join(tmpDir, id + ".bin");
-		const args = ["-s", "-g", "-m", "30", "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-X", curMethod, "-D", hdr, "-o", out, "--max-filesize", String(MAX_BODY), "-w", "%{http_code}|%{redirect_url}"];
+		const args = ["-s", "-g", "-m", String(curlSec), "--connect-timeout", String(Math.min(5, curlSec)), "--compressed", "--proto", "=http,https", "--proto-redir", "=http,https", "-X", curMethod, "-D", hdr, "-o", out, "--max-filesize", String(MAX_BODY), "-w", "%{http_code}|%{redirect_url}"];
 		const bareHost = String(curUrl.hostname || "").replace(/^\[|\]$/g, "");
 		if (bareHost && !net.isIP(bareHost) && pinnedIp) {
 			const port = curUrl.port || (curUrl.protocol === "https:" ? "443" : "80");
@@ -254,7 +349,7 @@ async function curlFetch(p, ua, ctx) {
 				let settled = false;
 				let onSigAbort;
 				const cleanupSig = () => { if (onSigAbort && ctx?.signal) { try { ctx.signal.removeEventListener("abort", onSigAbort); } catch {} } };
-    const cp = execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 1024 * 1024, encoding: "utf8", timeout: 35000, killSignal: "SIGKILL", windowsHide: true }, (err, stdout) => {
+    const cp = execFile(process.env.CURL_BIN || (process.platform === "win32" ? "curl.exe" : "curl"), args, { maxBuffer: 1024 * 1024, encoding: "utf8", timeout: hopTimeoutMs + 2500, killSignal: "SIGKILL", windowsHide: true }, (err, stdout) => {
 					ctx?.activeProcs?.delete(cp);
 					cleanupSig();
 					if (settled) return;
@@ -313,9 +408,9 @@ const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 const TIMER_SHIM = "(function(){ var g = globalThis; if (typeof g.setTimeout === 'undefined') { g.setTimeout = function(fn, ms){ if (typeof fn === 'function' && (ms || 0) <= 60) { Promise.resolve().then(function(){ try { fn(); } catch (e) {} }); } return 0; }; g.clearTimeout = function(){}; g.setInterval = function(){ return 0; }; g.clearInterval = function(){}; } if (typeof g.queueMicrotask === 'undefined') g.queueMicrotask = function(fn){ Promise.resolve().then(fn); }; })();\n";
 
-const WORKER_POOL_MAX = IS_LOW_MEM ? 3 : 8;
-const WORKER_MAX_USES = IS_LOW_MEM ? 5 : 24;
-const WORKER_IDLE_MS = 15000;
+const WORKER_POOL_MAX = IS_LOW_MEM ? 6 : 8;
+const WORKER_MAX_USES = IS_LOW_MEM ? 16 : 24;
+const WORKER_IDLE_MS = 45000;
 const idleWorkers = [];
 
 function dropIdleWorker(entry, terminate = true) {
@@ -362,7 +457,7 @@ export function shutdownWorkerPool() {
 	while (idleWorkers.length > 0) dropIdleWorker(idleWorkers[idleWorkers.length - 1], true);
 }
 
-export function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000, signal }) {
+export function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000, signal, diag: externalDiag = null }) {
 	if (signal?.aborted) return Promise.reject(Object.assign(new Error("aborted"), { logs: [] }));
 	return new Promise((resolve, reject) => {
 		code = TIMER_SHIM + code;
@@ -378,14 +473,17 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 		let inFlightFetches = 0;
 		let totalFetches = 0;
 		let done = false;
-		const fetchCtx = { signal, activeFetches, activeProcs, isDone: () => done };
+		const deadlineAt = Date.now() + timeoutMs;
+		const diag = (externalDiag && typeof externalDiag === "object") ? Object.assign(externalDiag, { stage: reused ? "eval" : "boot", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" }) : { stage: reused ? "eval" : "boot", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" };
+		const fetchCtx = { signal, activeFetches, activeProcs, isDone: () => done, deadlineAt, diag };
 		let t = null;
 		const onAbort = () => finish(new Error("aborted"));
 		const sendExecute = () => {
+			diag.stage = "eval";
 			w.postMessage({ type: "execute", executionId: "x" + Date.now(), code, filename, scraperId, settings, profileId: "", repositoryId: "", tmdbApiKey,
 				args: { tmdbId: String(args.tmdbId), mediaType: args.mediaType, season: args.season ?? null, episode: args.episode ?? null },
 				quota: { maxCodeBytes: 5 * 1024 * 1024, maxFetchBytes: MAX_BODY, maxResultsPerScraper: 150, maxResults: 150, providerTimeoutMs: timeoutMs, maxDocuments: 8, maxDomElements: 10000, memoryLimitBytes: (IS_LOW_MEM ? 32 : 64) * 1024 * 1024, maxConcurrent: 10, globalTimeoutMs: timeoutMs },
-				timeoutMs, deadline: Date.now() + timeoutMs });
+				timeoutMs, deadline: deadlineAt });
 		};
 		const onError = (e) => finish(e);
 		const onExit = (exitCode) => { if (!done) finish(new Error("worker exited (" + exitCode + ")")); };
@@ -445,7 +543,7 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 			done = true;
 			const canReuse = !err && !(signal && signal.aborted) && requestControllers.size === 0 && activeFetches.size === 0 && activeProcs.size === 0;
 			cleanup(canReuse);
-			err ? reject(Object.assign(err, { logs })) : resolve({ results: val, logs });
+			err ? reject(Object.assign(err, { logs, diag: { ...diag } })) : resolve({ results: val, logs, diag: { ...diag } });
 		};
 		if (signal) {
 			if (signal.aborted) { finish(new Error("aborted")); return; }
