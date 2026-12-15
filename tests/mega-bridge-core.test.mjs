@@ -782,3 +782,41 @@ test('Live TV category filter (ltvcats), per-language/channel offLtv, and UI cha
   const noKtParsed = JSON.parse(noKtMan.body);
   assert.ok(!(noKtParsed.catalogs || []).some(c => String(c.id || '').startsWith('lanettirr_tv_kt')));
 });
+
+test('rewritePlaylist tags HLS subtitle playlists as sub.m3u8/s.vtt and propagates failover fb to video/audio children', () => {
+  const fb = { pid: 'p_test_1', slot: 0, p: 'DiziSol' };
+  const master = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",LANGUAGE="tur",NAME="Turkish",DEFAULT=YES,URI="https://worker.example/m3u8?a=1"',
+    '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",LANGUAGE="tr",NAME="Türkçe",DEFAULT=YES,URI="https://worker.example/sub-playlist?lang=tr"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=4096000,RESOLUTION=1920x1080,AUDIO="audio",SUBTITLES="subs"',
+    'https://worker.example/m3u8?v=1080',
+  ].join('\n');
+  const outMaster = bridge.rewritePlaylist(master, 'https://worker.example/play', { Referer: 'https://dizisol.com/' }, 'http://127.0.0.1:17410', 'tr', { fb });
+  const audUri = (outMaster.match(/TYPE=AUDIO[^\n]*URI="([^"]+)"/) || [])[1];
+  const subUri = (outMaster.match(/TYPE=SUBTITLES[^\n]*URI="([^"]+)"/) || [])[1];
+  const vidUri = outMaster.split(/\r?\n/).find(l => l && !l.startsWith('#'));
+  assert.ok(audUri && audUri.endsWith('/s.m3u8'));
+  assert.ok(subUri && subUri.endsWith('/sub.m3u8'));
+  assert.ok(vidUri && vidUri.endsWith('/s.m3u8'));
+  const audSpec = bridge.verifyProxyToken(audUri.split('/p/')[1].split('/')[0]);
+  const subSpec = bridge.verifyProxyToken(subUri.split('/p/')[1].split('/')[0]);
+  const vidSpec = bridge.verifyProxyToken(vidUri.split('/p/')[1].split('/')[0]);
+  assert.deepEqual(audSpec.fb, fb);
+  assert.deepEqual(vidSpec.fb, fb);
+  assert.equal(subSpec.fb, undefined);
+
+  const subPl = '#EXTM3U\n#EXT-X-TARGETDURATION:7200\n#EXTINF:7200.0,\nhttps://worker.example/sub?id=123&lang=tr';
+  const outSub = bridge.rewritePlaylist(subPl, 'https://worker.example/sub-playlist?lang=tr', {}, 'http://127.0.0.1:17410', 'tr', { isSubPlaylist: true });
+  const subSeg = outSub.split(/\r?\n/).find(l => l && !l.startsWith('#'));
+  assert.ok(subSeg && subSeg.endsWith('/s.vtt'), 'extensionless subtitle segment must use /s.vtt, got: ' + subSeg);
+
+  // Hostname containing 'sub.' must NOT trigger subtitle mode for normal video playlists
+  const vidPl = '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:4.0,\nhttps://sub.cdn.example/seg0';
+  const outVid = bridge.rewritePlaylist(vidPl, 'https://sub.cdn.example/video/1080p.m3u8', {}, 'http://127.0.0.1:17410', 'tr', { fb });
+  const vidSeg = outVid.split(/\r?\n/).find(l => l && !l.startsWith('#'));
+  assert.ok(vidSeg && vidSeg.endsWith('/s.ts'), 'video segment must remain /s.ts, got: ' + vidSeg);
+  const vidSegSpec = bridge.verifyProxyToken(vidSeg.split('/p/')[1].split('/')[0]);
+  assert.deepEqual(vidSegSpec.fb, { ...fb, seg: 1 });
+});

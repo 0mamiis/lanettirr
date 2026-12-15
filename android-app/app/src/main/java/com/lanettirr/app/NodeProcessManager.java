@@ -571,6 +571,7 @@ public final class NodeProcessManager {
         env.put("BB_HTTP_THREADS", is32 ? "4" : "6");
         env.put("BB_DYN_MAX_PER_LANG", is32 ? "6" : "10");
         env.put("BB_DYN_MAX_TOTAL", is32 ? "20" : "32");
+        env.put("UV_THREADPOOL_SIZE", is32 ? "8" : "12");
         env.put("MEGA_PROV_CONC", is32 ? "8" : "12");
         env.put("MEGA_HTTP_CONC", is32 ? "16" : "24");
         env.put("MEGA_FFPROBE_CONC", is32 ? "1" : "2");

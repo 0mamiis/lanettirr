@@ -72,8 +72,9 @@ const DEFAULT_TIMEOUT_SEC = 20;
 const NUVIO_HARD_CEILING_MS = 50000;
 const NUVIO_MAX_SCRAPE_SEC = 34;
 // Kuyruk doluyken, gecmiste hic kaynak getirmemis bir saglayicinin bir slotu tutabilecegi en uzun sure
-const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || "6500", 10) || 6500);
-const COLD_PROV_CAP_MS = Math.max(3000, parseInt(process.env.MEGA_COLD_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 12500 : 12000), 10) || (IS_TERMUX || IS_LOW_MEM ? 12500 : 12000));
+const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 5500 : 6500), 10) || (IS_TERMUX || IS_LOW_MEM ? 5500 : 6500));
+const COLD_PROV_CAP_MS = Math.max(3000, parseInt(process.env.MEGA_COLD_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 9000 : 12000), 10) || (IS_TERMUX || IS_LOW_MEM ? 9000 : 12000));
+const TIER1_COLD_CAP_MS = Math.max(COLD_PROV_CAP_MS, 12500);
 const HIT_PROV_CAP_MS = Math.max(5000, parseInt(process.env.MEGA_HIT_PROV_CAP_MS || "14500", 10) || 14500);
 let activeScraperHttp = 0;
 const scraperHttpQueue = [];
@@ -6931,14 +6932,21 @@ function recordProviderPerf(cbId, hitCount, elapsedMs) {
   providerPerf.set(cbId, cur);
   capMap(providerPerf, 400);
 }
-const COLD_PRIORITY_EN_RE = /^(?:arrowtv|catflix|7movies|4khdhub|uhdmovies|moviesdrive|moviesmod|moonflix|movy|thugtv|rive|vumeto|vidlink|vidfast|videasy|vidsrc|vidzee|vixsrc|bingr|cinebros|vaultplayer|primesrc|2peckle|showbox|movienerds|hdhub4u|ms-aloso|ms-flyflix|ms-candlestream|ms-anicine)$/i;
+const COLD_TIER1_EN_RE = /^(?:4khdhub|hdhub4u|moviesdrive|moviesmod|arrowtv|cineruv|showbox|vixsrc|vidlink|videasy|primesrc|movienerds|dahmermovies|catflix|7movies|vidsrc|vidzee)$/i;
+const COLD_PRIORITY_EN_RE = /^(?:uhdmovies|moonflix|movy|vumeto|vidfast|bingr|cinebros|2peckle|ms-aloso|ms-flyflix|ms-candlestream|ms-anicine)$/i;
+function isColdTier1En(p) {
+  const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
+  const nm = String(p?.meta?.name || '').toLowerCase().trim();
+  return COLD_TIER1_EN_RE.test(cbId) || COLD_TIER1_EN_RE.test(nm);
+}
 function providerPriorityScore(p) {
   const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
   if (cbId === 'trhub') return -1e9;
   const st = providerPerf.get(cbId);
   if (!st || st.runs === 0) {
+    if (isColdTier1En(p)) return -120;
     const nm = String(p?.meta?.name || '').toLowerCase().trim();
-    if (COLD_PRIORITY_EN_RE.test(cbId) || COLD_PRIORITY_EN_RE.test(nm)) return -50;
+    if (COLD_PRIORITY_EN_RE.test(cbId) || COLD_PRIORITY_EN_RE.test(nm)) return -40;
     const ls = scraperLangs(p?.meta);
     if (ls.length > 0 && ls[0] !== 'en') return 30;
     return 0;
@@ -7067,7 +7075,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
           let provCapMs = 0;
           if (cbId !== 'trhub' && hasQueued) {
             if (perf && perf.runs >= 1 && !perf.hits) provCapMs = EMPTY_PROV_CAP_MS;
-            else if (!perf || !perf.hits) provCapMs = COLD_PROV_CAP_MS;
+            else if (!perf || !perf.hits) provCapMs = isColdTier1En(p) ? TIER1_COLD_CAP_MS : COLD_PROV_CAP_MS;
             else provCapMs = HIT_PROV_CAP_MS;
           }
           let provAc = null, capTimer = null;
@@ -7104,13 +7112,16 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
             const elapsed = Date.now() - t0;
             const wasSuperseded = !!(waveEntry && waveEntry.superseded);
             if (err && typeof err === "object" && !err.diag) { try { err.diag = { ...provDiag }; } catch {} }
+            const isColdEvalStall = provDiag.fetches === 0 && (provDiag.stage === 'boot' || provDiag.stage === 'eval');
             if (!ac.signal.aborted) {
-              recordProviderFailure(cbId, err);
-              recordProviderPerf(cbId, 0, elapsed);
+              if (!isColdEvalStall) {
+                recordProviderFailure(cbId, err);
+                recordProviderPerf(cbId, 0, elapsed);
+              }
               if (err && !/aborted|timeout/i.test(String(err.message || ""))) {
                 try { telemetry.recordProviderError(p.meta?.name || cbId, String(err.message || err)); } catch {}
               }
-            } else if (!wasSuperseded && elapsed >= Math.min(5000, Math.floor(baseTimeoutMs * 0.5))) {
+            } else if (!wasSuperseded && !isColdEvalStall && elapsed >= Math.min(5000, Math.floor(baseTimeoutMs * 0.5))) {
               // Dalga timeout olduysa (kullanici degistirmediyse) uzun sure takilan saglayiciyi arkaya at
               recordProviderPerf(cbId, 0, elapsed);
             }
@@ -7738,18 +7749,39 @@ function proxyLiveTvStreams(out, baseOrigin) {
     })
   });
 }
+function markPlayCandidateSucceeded(spec) {
+  const fb = spec && spec.fb;
+  if (!fb || !fb.pid || !fb.seg) return;
+  const plan = playPlans.get(fb.pid);
+  if (plan && plan._segFails) delete plan._segFails[Number(fb.slot) || 0];
+}
 function markPlayCandidateFailed(spec, reason, timedOut) {
   const fb = spec && spec.fb;
   if (!fb || !fb.pid) return;
   const plan = playPlans.get(fb.pid);
   if (!plan) return;
   const slotIdx = Number(fb.slot) || 0;
-  if (plan.resolved && plan.resolved[slotIdx] && plan.resolved[slotIdx].cand && plan.resolved[slotIdx].cand.url === spec.u) {
+  if (fb.seg) {
+    plan._segFails = plan._segFails || {};
+    const now = Date.now();
+    const prev = plan._segFails[slotIdx];
+    const count = (prev && now - prev.at < 30000) ? (prev.count + 1) : 1;
+    plan._segFails[slotIdx] = { count, at: now };
+    if (count < 3) return;
+    delete plan._segFails[slotIdx];
+  }
+  const resolvedCand = plan.resolved && plan.resolved[slotIdx] && plan.resolved[slotIdx].cand;
+  const resolvedMatches = Boolean(resolvedCand && (resolvedCand.url === spec.u || (fb.p && resolvedCand.provider === fb.p)));
+  const slotCand = (!resolvedMatches && Array.isArray(plan.slots?.[slotIdx]) && fb.p)
+    ? plan.slots[slotIdx].find(c => c && c.provider === fb.p)
+    : null;
+  const candUrl = (resolvedMatches ? resolvedCand.url : (slotCand?.url || fb.u || spec.u));
+  if (resolvedMatches) {
     delete plan.resolved[slotIdx];
   }
-  if (!isBlacklisted(plan.mediaKey, { url: spec.u, name: fb.p })) {
+  if (!isBlacklisted(plan.mediaKey, { url: candUrl, name: fb.p })) {
     console.log("[FAILOVER] Proxy blacklisted " + plan.mediaKey + " | " + (fb.p || "?") + " (" + reason + ")");
-    addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: fb.p || "", url: spec.u, reason: timedOut ? "auto_timeout" : "auto_error" });
+    addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: fb.p || "", url: candUrl, reason: timedOut ? "auto_timeout" : "auto_error" });
   }
 }
 async function resolveMedia(url, headers) {
@@ -7847,15 +7879,22 @@ function setHlsAttr(line, key, val) {
   return replaced ? out : (out + (first ? '' : ',') + upperKey + '=' + val);
 }
 
-function rewritePlaylist(text, srcUrl, h, base, prefLang = '') {
+function rewritePlaylist(text, srcUrl, h, base, prefLang = '', opts = null) {
   const cleanText = String(text || '').replace(/^\uFEFF/, '');
   const isMedia = /#EXTINF:/i.test(cleanText);
-  const wrap = (u, ext) => {
+  let srcPathname = '';
+  try { srcPathname = new URL(String(srcUrl || '')).pathname; } catch { srcPathname = String(srcUrl || ''); }
+  const isSubPlaylist = Boolean(opts && opts.isSubPlaylist)
+    || /(?:^|\/)sub(?:title)?s?(?:[_-]?playlist)?(?:\/|\.m3u8|$)/i.test(srcPathname);
+  const rawFb = opts && opts.fb && opts.fb.pid ? opts.fb : null;
+  const childFb = rawFb ? { pid: rawFb.pid, slot: rawFb.slot, p: rawFb.p } : null;
+  const segFb = childFb ? { pid: childFb.pid, slot: childFb.slot, p: childFb.p, seg: 1 } : null;
+  const wrap = (u, ext, fbMeta = null) => {
     const raw = String(u || '').trim();
     if (!raw || /^(data|skd):/i.test(raw)) return raw;
     let resolved;
     try { resolved = new URL(raw, srcUrl).href; } catch { return raw; }
-    return proxyUrl(base, resolved, h, ext, prefLang);
+    return proxyUrl(base, resolved, h, ext, prefLang, fbMeta);
   };
   let lines = cleanText.split(/\r?\n/).map(rawLine => {
     const l = rawLine.trim();
@@ -7863,11 +7902,19 @@ function rewritePlaylist(text, srcUrl, h, base, prefLang = '') {
     if (l.startsWith('#')) {
       if (/^#EXT-X-CUEPOINT:/i.test(l) || (/^#EXT-X-DATERANGE:/i.test(l) && /CUEPOINT-AD/i.test(l))) return '';
       if (/^#EXTINF:\s*[\d.]+\s*$/i.test(l)) return l + ',';
-      const ext = /#EXT-X-MAP:/i.test(l) ? 's.mp4' : (/#EXT-X-KEY:/i.test(l) ? 's.key' : 's.m3u8');
-      return l.replace(/URI="([^"]+)"/g, (_, u) => 'URI="' + wrap(u, ext) + '"');
+      const isSubTag = /^#EXT-X-MEDIA:/i.test(l) && /TYPE=SUBTITLES/i.test(l);
+      const ext = /#EXT-X-MAP:/i.test(l) ? 's.mp4' : (/#EXT-X-KEY:/i.test(l) ? 's.key' : (isSubTag ? 'sub.m3u8' : 's.m3u8'));
+      const tagFb = isSubTag ? null : childFb;
+      return l.replace(/URI="([^"]+)"/g, (_, u) => 'URI="' + wrap(u, ext, tagFb) + '"');
     }
-    const segExt = /\.vtt(\?|$)/i.test(l) ? 's.vtt' : (/\.(m4s|mp4)(\?|$)/i.test(l) ? 's.mp4' : 's.ts');
-    return wrap(l, isMedia ? segExt : 's.m3u8');
+    if (!isMedia) return wrap(l, 's.m3u8', childFb);
+    const isVttLine = /\.(vtt|webvtt)(\?|$)/i.test(l);
+    const isSrtLine = /\.srt(\?|$)/i.test(l);
+    if (isSubPlaylist || isVttLine || isSrtLine) {
+      return wrap(l, isSrtLine ? 's.srt' : 's.vtt', null);
+    }
+    const segExt = /\.(m4s|mp4)(\?|$)/i.test(l) ? 's.mp4' : 's.ts';
+    return wrap(l, segExt, segFb);
   }).filter(Boolean);
   if (!isMedia) {
     const seenAudioKeys = new Set();
@@ -8428,7 +8475,8 @@ async function handleProxy(req, res, token) {
     const cached = bodyCache.get(cacheKey);
     const hasFreshCache = !!(cached && Date.now() - cached.t < 120000);
     const reqUrlStr = String(req.url || '');
-    const isExplicitSegReq = /\.(ts|m4s|mp4|m4a|aac|mkv|webm|vtt|srt|key|bin)(\?|$)/i.test(reqUrlStr);
+    const isExplicitSegReq = /\.(ts|m4s|mp4|m4a|aac|mkv|webm|vtt|webvtt|srt|key|bin)(\?|$)/i.test(reqUrlStr);
+    const isSubPlaylistReq = /\/sub\.m3u8(\?|$)/i.test(reqUrlStr);
     const isPlaylistHint = !isExplicitSegReq && (isLikelyHlsUrl(spec.u) || /\.m3u8(\?|$)/i.test(reqUrlStr));
     if (!hasFreshCache && !isPlaylistHint && (req.method === 'HEAD' || req.headers.range)) {
       const upHdrs = { ...effH };
@@ -8454,6 +8502,7 @@ async function handleProxy(req, res, token) {
         if (hv) outH[hk] = hk === 'content-type' ? sanitizeProxyContentType(hv) : hv;
       }
       if (!outH['content-type']) outH['content-type'] = 'application/octet-stream';
+      if (up.ok || up.status === 206) markPlayCandidateSucceeded(spec);
       res.writeHead(up.status, outH);
       if (req.method === 'HEAD' || !up.body) { res.end(); return; }
       await pipeProxyBody(up, res);
@@ -8505,7 +8554,7 @@ async function handleProxy(req, res, token) {
     const buf = r.buf;
     const headText = buf.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
     if (headText.startsWith('#EXTM3U')) {
-      sendBuf(req, res, Buffer.from(rewritePlaylist(buf.toString('utf8'), r.finalUrl || spec.u, effH, base, spec.l || ''), 'utf8'), 'application/vnd.apple.mpegurl');
+      sendBuf(req, res, Buffer.from(rewritePlaylist(buf.toString('utf8'), r.finalUrl || spec.u, effH, base, spec.l || '', { isSubPlaylist: isSubPlaylistReq, fb: spec.fb || null }), 'utf8'), 'application/vnd.apple.mpegurl');
       return;
     }
     if (isPlaylistHint && looksLikeHtmlBuf(buf)) {
@@ -8525,7 +8574,9 @@ async function handleProxy(req, res, token) {
       }
       if (off >= 0) body = buf.subarray(off);
     }
-    sendBuf(req, res, body, body[0] === 0x47 ? 'video/mp2t' : (r.ct || 'application/octet-stream'));
+    markPlayCandidateSucceeded(spec);
+    const isWebVtt = /^WEBVTT(?:\s|$)/i.test(headText);
+    sendBuf(req, res, body, body[0] === 0x47 ? 'video/mp2t' : (isWebVtt ? 'text/vtt' : (r.ct || 'application/octet-stream')));
   } catch (e) {
     if (ac.signal.aborted || res.destroyed || res.writableEnded) return;
     const isTo = e?.name === 'TimeoutError' || e?.name === 'AbortError' || /timeout|abort/i.test(String(e?.message || ''));
@@ -11166,6 +11217,11 @@ const onListen = async () => {
   console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
   const initCfg = parseConfig(loadSavedConfigStr());
   await ensureProviders({ needEn: langsNeedEnRepos(initCfg.langs || ["en", "tr"]) });
+  if (process.env.LANETTIRR_NO_AUTOSTART !== '1' && process.env.NODE_ENV !== 'test') {
+    import('../kraptor-bridge/nuvio-host.mjs')
+      .then((m) => m.warmWorkerPool?.(IS_LOW_MEM ? 2 : 3))
+      .catch(() => {});
+  }
   syncDynamicCs3(initCfg.langs, initCfg.disabledRepos, { async: true }).catch(() => {});
   startAutoUpdateLoop();
   telemetry.startScheduler();
@@ -11222,6 +11278,7 @@ module.exports = {
   loadProvider,
   proxyUrl,
   verifyProxyToken,
+  rewritePlaylist,
   parseSelfProxyUrl,
   hasHubLangDub,
   collectAudioLangCodes,

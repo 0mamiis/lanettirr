@@ -279,3 +279,20 @@ test('Nuvio host reuses clean workers and terminates workers after timeout or er
     nuvioHost.shutdownWorkerPool();
   }
 });
+
+test('Nuvio host warmWorkerPool pre-warms workers and handles parallel cold-boot scrapers cleanly', async () => {
+  try {
+    const warmed = await nuvioHost.warmWorkerPool(2);
+    assert.equal(warmed, 2);
+    const jobs = Array.from({ length: 6 }, (_, i) => nuvioHost.runScraper({
+      code: `async function getStreams(){ return [{ name: 'p${i}', url: 'https://example.com/${i}.mp4' }]; } module.exports = { getStreams };`,
+      args: { tmdbId: '1623160', mediaType: 'movie' },
+      timeoutMs: 8000,
+    }));
+    const res = await Promise.all(jobs);
+    assert.equal(res.length, 6);
+    for (let i = 0; i < 6; i++) assert.equal(res[i].results[0].name, 'p' + i);
+  } finally {
+    nuvioHost.shutdownWorkerPool();
+  }
+});

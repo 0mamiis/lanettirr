@@ -78,16 +78,59 @@ function privateIp(ip) {
 	if ((g0 & 0xfe00) === 0xfc00 || (g0 & 0xffc0) === 0xfe80 || (g0 & 0xffc0) === 0xfec0 || (g0 & 0xff00) === 0xff00) return true;
 	return false;
 }
+const DNS_POS_TTL_MS = 60_000;
+const DNS_NEG_TTL_MS = 25_000;
+const DNS_LOOKUP_TIMEOUT_MS = 3_500;
+const dnsCache = new Map();
+const dnsInflight = new Map();
+
 async function assertPublic(host) {
 	const clean = String(host || "").replace(/^\[|\]$/g, "").toLowerCase().replace(/\.+$/, "");
 	if (!clean || clean === "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local") || clean.endsWith(".internal") || clean === "metadata" || clean === "metadata.google.internal") {
 		throw new Error("blocked private address");
 	}
 	if (net.isIP(clean)) { if (privateIp(clean)) throw new Error("blocked private address"); return clean; }
-	const answers = await dns.lookup(clean, { all: true });
-	if (!answers.length || answers.some((a) => privateIp(a.address))) throw new Error("blocked private address");
-	const pick = answers.find((a) => a.family === 4) || answers[0];
-	return pick.address;
+	const now = Date.now();
+	const hit = dnsCache.get(clean);
+	if (hit && now < hit.exp) {
+		if (hit.err) throw new Error(hit.err);
+		return hit.ip;
+	}
+	const pending = dnsInflight.get(clean);
+	if (pending) return pending;
+	const job = (async () => {
+		let timer = null;
+		try {
+			const lookupP = dns.lookup(clean, { all: true });
+			lookupP.catch(() => {});
+			const answers = await Promise.race([
+				lookupP,
+				new Promise((_, rej) => {
+					timer = setTimeout(() => rej(new Error("dns_timeout")), DNS_LOOKUP_TIMEOUT_MS);
+					timer.unref?.();
+				}),
+			]);
+			if (!answers.length || answers.some((a) => privateIp(a.address))) {
+				dnsCache.set(clean, { err: "blocked private address", exp: Date.now() + DNS_NEG_TTL_MS });
+				throw new Error("blocked private address");
+			}
+			const pick = answers.find((a) => a.family === 4) || answers[0];
+			dnsCache.set(clean, { ip: pick.address, exp: Date.now() + DNS_POS_TTL_MS });
+			while (dnsCache.size > 512) dnsCache.delete(dnsCache.keys().next().value);
+			return pick.address;
+		} catch (e) {
+			const msg = String(e?.message || e || "dns_error");
+			const errKey = /blocked private/i.test(msg) ? "blocked private address" : (/dns_timeout/i.test(msg) ? "dns_timeout" : ("dns_failed:" + (e?.code || msg.slice(0, 40))));
+			dnsCache.set(clean, { err: errKey, exp: Date.now() + DNS_NEG_TTL_MS });
+			while (dnsCache.size > 512) dnsCache.delete(dnsCache.keys().next().value);
+			throw new Error(errKey);
+		} finally {
+			if (timer) clearTimeout(timer);
+			dnsInflight.delete(clean);
+		}
+	})();
+	dnsInflight.set(clean, job);
+	return job;
 }
 function stripSensitiveHeaders(obj) {
 	const out = {};
@@ -236,6 +279,23 @@ function isCfBlockedResponse(r) {
 		&& (/cloudflare/i.test(r.headers.server || "") || /just a moment|cf-chl|attention required/i.test(r.body.slice(0, 2000)));
 }
 
+const META_CACHE_TTL_MS = 90_000;
+const META_CACHE_MAX_BYTES = 512 * 1024;
+const META_CACHE_HOSTS = new Set(["api.themoviedb.org", "api.tmdb.org", "v3-cinemeta.strem.io"]);
+const metaFetchCache = new Map();
+const metaFetchInflight = new Map();
+
+function getMetaCacheKey(p, parsedUrl) {
+	if (!parsedUrl || !META_CACHE_HOSTS.has(parsedUrl.hostname.toLowerCase())) return "";
+	const method = String(p?.method || "GET").toUpperCase();
+	if (method !== "GET") return "";
+	for (const k of Object.keys(p?.headers || {})) {
+		if (/^(authorization|cookie)$/i.test(k)) return "";
+	}
+	const normHost = parsedUrl.hostname.toLowerCase() === "api.tmdb.org" ? "api.themoviedb.org" : parsedUrl.hostname.toLowerCase();
+	return normHost + parsedUrl.pathname + parsedUrl.search;
+}
+
 let counter = 0;
 export async function hostFetch(p, ua, ctx) {
 	if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
@@ -243,6 +303,49 @@ export async function hostFetch(p, ua, ctx) {
 	let parsedUrl = null;
 	try { parsedUrl = new URL(String(p.url)); } catch {}
 	const hostKey = parsedUrl ? parsedUrl.hostname.toLowerCase() : "";
+	const metaKey = getMetaCacheKey(p, parsedUrl);
+	if (metaKey) {
+		const hit = metaFetchCache.get(metaKey);
+		if (hit && Date.now() < hit.exp) return { ...hit.val, headers: { ...hit.val.headers } };
+		const raceMeta = (prom) => {
+			if (!ctx?.signal) return prom;
+			if (ctx.signal.aborted) return Promise.reject(new Error("aborted"));
+			return new Promise((resolve, reject) => {
+				const onAb = () => reject(new Error("aborted"));
+				ctx.signal.addEventListener("abort", onAb, { once: true });
+				prom.then(
+					(v) => { try { ctx.signal.removeEventListener("abort", onAb); } catch {} resolve(v); },
+					(e) => { try { ctx.signal.removeEventListener("abort", onAb); } catch {} reject(e); }
+				);
+			});
+		};
+		const inflight = metaFetchInflight.get(metaKey);
+		if (inflight) {
+			const res = await raceMeta(inflight);
+			if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+			return { ...res, headers: { ...res.headers } };
+		}
+		const sharedCtx = { activeFetches: new Set(), activeProcs: new Set(), isDone: () => false, deadlineAt: Date.now() + 9000, diag: ctx?.diag || null };
+		const runMeta = (async () => {
+			const res = await hostFetchUncached(p, ua, parsedUrl, hostKey, sharedCtx);
+			if (res && res.status === 200 && typeof res.body === "string" && res.body.length <= META_CACHE_MAX_BYTES) {
+				metaFetchCache.set(metaKey, { val: res, exp: Date.now() + META_CACHE_TTL_MS });
+				while (metaFetchCache.size > 64) metaFetchCache.delete(metaFetchCache.keys().next().value);
+			}
+			return res;
+		})().finally(() => {
+			if (metaFetchInflight.get(metaKey) === runMeta) metaFetchInflight.delete(metaKey);
+		});
+		runMeta.catch(() => {});
+		metaFetchInflight.set(metaKey, runMeta);
+		const out = await raceMeta(runMeta);
+		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
+		return { ...out, headers: { ...out.headers } };
+	}
+	return hostFetchUncached(p, ua, parsedUrl, hostKey, ctx);
+}
+
+async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
 
 	if (hostKey && shouldPreferCurl(hostKey)) {
 		try {
@@ -268,8 +371,10 @@ export async function hostFetch(p, ua, ctx) {
 		nodeFailedReason = "cf_" + r.status;
 	} catch (e) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.() || String(e?.message || "") === "aborted") throw new Error("aborted");
-		if (/blocked private/.test(String(e.message))) throw e;
-		nodeFailedReason = String(e?.message || e).slice(0, 100);
+		const em = String(e?.message || "");
+		if (/blocked private/.test(em)) throw e;
+		if (/^(?:dns_timeout|dns_failed:)/i.test(em) && hostKey !== "api.tmdb.org") throw e;
+		nodeFailedReason = em.slice(0, 100);
 		if (ctx?.diag) { ctx.diag.nodeFails++; ctx.diag.lastErr = nodeFailedReason; }
 	}
 	if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
@@ -410,8 +515,45 @@ const TIMER_SHIM = "(function(){ var g = globalThis; if (typeof g.setTimeout ===
 
 const WORKER_POOL_MAX = IS_LOW_MEM ? 6 : 8;
 const WORKER_MAX_USES = IS_LOW_MEM ? 16 : 24;
-const WORKER_IDLE_MS = 45000;
+const WORKER_IDLE_MS = IS_LOW_MEM ? 5 * 60 * 1000 : 10 * 60 * 1000;
+const MAX_COLD_BOOTS = IS_LOW_MEM ? 2 : 4;
 const idleWorkers = [];
+let activeColdBoots = 0;
+const coldBootWaiters = [];
+let poolShutdownGen = 0;
+
+function acquireColdBootSlot(signal) {
+	if (idleWorkers.length > 0) return Promise.resolve({ skipped: true });
+	if (activeColdBoots < MAX_COLD_BOOTS) {
+		activeColdBoots++;
+		return Promise.resolve({ skipped: false });
+	}
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(new Error("aborted"));
+		const cleanup = () => { if (signal) { try { signal.removeEventListener("abort", waiter.onAbort); } catch {} } };
+		const waiter = {
+			resolve: (v) => { cleanup(); resolve(v); },
+			reject: (e) => { cleanup(); reject(e); },
+			onAbort: () => {
+				const i = coldBootWaiters.indexOf(waiter);
+				if (i !== -1) coldBootWaiters.splice(i, 1);
+				reject(new Error("aborted"));
+			},
+		};
+		if (signal) signal.addEventListener("abort", waiter.onAbort, { once: true });
+		coldBootWaiters.push(waiter);
+	});
+}
+
+function releaseColdBootSlot() {
+	activeColdBoots = Math.max(0, activeColdBoots - 1);
+	while (coldBootWaiters.length > 0 && (activeColdBoots < MAX_COLD_BOOTS || idleWorkers.length > 0)) {
+		const w = coldBootWaiters.shift();
+		const hasIdle = idleWorkers.length > 0;
+		if (!hasIdle) activeColdBoots++;
+		try { w.resolve({ skipped: hasIdle }); } catch {}
+	}
+}
 
 function dropIdleWorker(entry, terminate = true) {
 	if (!entry) return;
@@ -451,17 +593,104 @@ function releaseWorker(entry, canReuse) {
 	entry.idleTimer.unref?.();
 	try { entry.w.unref(); } catch {}
 	idleWorkers.push(entry);
+	if (coldBootWaiters.length > 0) {
+		const w = coldBootWaiters.shift();
+		try { w.resolve({ skipped: true }); } catch {}
+	}
 }
 
 export function shutdownWorkerPool() {
+	poolShutdownGen++;
 	while (idleWorkers.length > 0) dropIdleWorker(idleWorkers[idleWorkers.length - 1], true);
+	while (coldBootWaiters.length > 0) {
+		const w = coldBootWaiters.shift();
+		try { w.reject(new Error("aborted")); } catch {}
+	}
+	dnsCache.clear();
+	metaFetchCache.clear();
 }
 
-export function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000, signal, diag: externalDiag = null }) {
-	if (signal?.aborted) return Promise.reject(Object.assign(new Error("aborted"), { logs: [] }));
+export async function warmWorkerPool(targetCount = (IS_LOW_MEM ? 2 : 3)) {
+	const want = Math.max(0, Math.min(WORKER_POOL_MAX, Number(targetCount) || 0));
+	const gen = poolShutdownGen;
+	const warmed = [];
+	try {
+		for (let i = 0; i < want; i++) {
+			if (gen !== poolShutdownGen) break;
+			if (idleWorkers.length + warmed.length >= want) break;
+			const entry = await new Promise((resolve) => {
+				const { entry: e } = acquireWorker();
+				let settled = false;
+				const done = (ok) => {
+					if (settled) return;
+					settled = true;
+					clearTimeout(tm);
+					e.w.off("message", onMsg);
+					e.w.off("error", onErr);
+					e.w.off("exit", onExit);
+					if (!ok || gen !== poolShutdownGen) {
+						try { e.w.terminate().catch(() => {}); } catch {}
+						resolve(null);
+						return;
+					}
+					resolve(e);
+				};
+				const onErr = () => done(false);
+				const onExit = () => done(false);
+				const onMsg = (m) => {
+					if (m?.type === "ready") {
+						e.w.postMessage({
+							type: "execute",
+							executionId: "warm_" + Date.now(),
+							code: TIMER_SHIM + "async function getStreams(){ return []; } module.exports = { getStreams };",
+							filename: "warmup.js",
+							scraperId: "__warmup__",
+							settings: {},
+							profileId: "",
+							repositoryId: "",
+							tmdbApiKey: "",
+							args: { tmdbId: "0", mediaType: "movie", season: null, episode: null },
+							quota: { maxCodeBytes: 1024 * 1024, maxFetchBytes: MAX_BODY, maxResultsPerScraper: 10, maxResults: 10, providerTimeoutMs: 12000, maxDocuments: 2, maxDomElements: 1000, memoryLimitBytes: (IS_LOW_MEM ? 32 : 64) * 1024 * 1024, maxConcurrent: 2, globalTimeoutMs: 12000 },
+							timeoutMs: 12000,
+							deadline: Date.now() + 12000,
+						});
+					} else if (m?.type === "result") {
+						done(true);
+					} else if (m?.type === "error") {
+						done(false);
+					}
+				};
+				const tm = setTimeout(() => done(false), 15000);
+				tm.unref?.();
+				e.w.on("error", onErr);
+				e.w.on("exit", onExit);
+				e.w.on("message", onMsg);
+			});
+			if (entry) warmed.push(entry);
+		}
+	} finally {
+		for (const e of warmed) releaseWorker(e, gen === poolShutdownGen);
+	}
+	return warmed.length;
+}
+
+export async function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000, signal, diag: externalDiag = null }) {
+	if (signal?.aborted) throw Object.assign(new Error("aborted"), { logs: [] });
+	const coldGate = await acquireColdBootSlot(signal);
+	let holdsColdSlot = !coldGate.skipped;
+	const freeColdSlot = () => {
+		if (!holdsColdSlot) return;
+		holdsColdSlot = false;
+		releaseColdBootSlot();
+	};
+	if (signal?.aborted) {
+		freeColdSlot();
+		throw Object.assign(new Error("aborted"), { logs: [] });
+	}
 	return new Promise((resolve, reject) => {
 		code = TIMER_SHIM + code;
 		const { entry, reused } = acquireWorker();
+		if (reused) freeColdSlot();
 		const w = entry.w;
 		const logs = [];
 		const activeFetches = new Set();
@@ -492,6 +721,7 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 			if (m.type === "ready") {
 				sendExecute();
 			} else if (m.type === "fetch") {
+				freeColdSlot();
 				const rid = m.requestId;
 				if (inFlightFetches >= MAX_CONCURRENT_FETCHES || totalFetches >= MAX_TOTAL_FETCHES) {
 					if (!done) w.postMessage({ type: "fetchResult", requestId: rid, error: "fetch quota exceeded" });
@@ -524,6 +754,7 @@ export function runScraper({ code, filename = "plugin.js", scraperId = "plugin",
 			else if (m.type === "error") finish(new Error(String(m.error || "plugin error")));
 		};
 		const cleanup = (canReuse) => {
+			freeColdSlot();
 			if (t) { clearTimeout(t); t = null; }
 			if (signal) { try { signal.removeEventListener("abort", onAbort); } catch {} }
 			w.off("error", onError);

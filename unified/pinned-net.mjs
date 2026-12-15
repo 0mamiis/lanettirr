@@ -80,23 +80,61 @@ export function isBlockedHostname(rawHost) {
   return false;
 }
 
+const PINNED_DNS_POS_TTL_MS = 60_000;
+const PINNED_DNS_NEG_TTL_MS = 25_000;
+const PINNED_DNS_TIMEOUT_MS = 3_500;
+const pinnedDnsCache = new Map();
+const pinnedDnsInflight = new Map();
+
 export async function resolvePublicHost(rawHost) {
-  const host = String(rawHost || '').replace(/^\[|\]$/g, '').toLowerCase();
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (isBlockedHostname(host)) return null;
   const v = net.isIP(host);
   if (v === 4 || v === 6) {
     if (isPrivIp(host)) return null;
     return { address: host, family: v };
   }
-  try {
-    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
-    if (!Array.isArray(addrs) || addrs.length === 0) return null;
-    if (!addrs.every((a) => a && a.address && !isPrivIp(a.address))) return null;
-    const pick = addrs.find((a) => a.family === 4) || addrs[0];
-    return { address: pick.address, family: pick.family || net.isIP(pick.address) || 4 };
-  } catch {
-    return null;
-  }
+  const now = Date.now();
+  const cached = pinnedDnsCache.get(host);
+  if (cached && now < cached.exp) return cached.val;
+  const inflight = pinnedDnsInflight.get(host);
+  if (inflight) return inflight;
+  const job = (async () => {
+    let timer = null;
+    try {
+      const lookupP = dns.promises.lookup(host, { all: true, verbatim: true });
+      lookupP.catch(() => {});
+      const addrs = await Promise.race([
+        lookupP,
+        new Promise((_, rej) => {
+          timer = setTimeout(() => rej(new Error('dns_timeout')), PINNED_DNS_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+      if (!Array.isArray(addrs) || addrs.length === 0) {
+        pinnedDnsCache.set(host, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
+        return null;
+      }
+      if (!addrs.every((a) => a && a.address && !isPrivIp(a.address))) {
+        pinnedDnsCache.set(host, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
+        return null;
+      }
+      const pick = addrs.find((a) => a.family === 4) || addrs[0];
+      const val = { address: pick.address, family: pick.family || net.isIP(pick.address) || 4 };
+      pinnedDnsCache.set(host, { val, exp: Date.now() + PINNED_DNS_POS_TTL_MS });
+      while (pinnedDnsCache.size > 512) pinnedDnsCache.delete(pinnedDnsCache.keys().next().value);
+      return val;
+    } catch {
+      pinnedDnsCache.set(host, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
+      while (pinnedDnsCache.size > 512) pinnedDnsCache.delete(pinnedDnsCache.keys().next().value);
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+      pinnedDnsInflight.delete(host);
+    }
+  })();
+  pinnedDnsInflight.set(host, job);
+  return job;
 }
 
 export function makePinnedLookup(pinned) {
