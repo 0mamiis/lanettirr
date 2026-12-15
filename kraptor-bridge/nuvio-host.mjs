@@ -250,7 +250,7 @@ async function nodeFetch(p, ua, ctx) {
 		setDiag(ctx, "nodeFetch", url.hostname);
 		const ctrl = new AbortController();
 		ctx?.activeFetches?.add(ctrl);
-		const t = setTimeout(() => ctrl.abort(), hopTimeoutMs);
+		const t = setTimeout(() => ctrl.abort(new Error("host_timeout")), hopTimeoutMs);
 		const fetchSig = ctx?.signal ? AbortSignal.any([ctrl.signal, ctx.signal]) : ctrl.signal;
 		try {
 			const res = await pinnedFetch(url.toString(), { method: curMethod, headers: curHeaders, body: curBody, redirect: "manual", signal: fetchSig, timeoutMs: hopTimeoutMs, maxBytes: MAX_BODY });
@@ -284,6 +284,36 @@ const META_CACHE_MAX_BYTES = 512 * 1024;
 const META_CACHE_HOSTS = new Set(["api.themoviedb.org", "api.tmdb.org", "v3-cinemeta.strem.io"]);
 const metaFetchCache = new Map();
 const metaFetchInflight = new Map();
+const HOST_DEAD_TTL_MS = 90_000;
+const HOST_DEAD_FAIL_THRESHOLD = 2;
+const hostDeadCache = new Map();
+
+function isHostDeadCached(host) {
+	if (!host || META_CACHE_HOSTS.has(host)) return false;
+	const entry = hostDeadCache.get(host);
+	if (!entry) return false;
+	if (entry.deadUntil && Date.now() < entry.deadUntil) return true;
+	if (entry.deadUntil && Date.now() >= entry.deadUntil) hostDeadCache.delete(host);
+	return false;
+}
+function recordHostDeadFail(host) {
+	if (!host || META_CACHE_HOSTS.has(host)) return;
+	const now = Date.now();
+	const cur = hostDeadCache.get(host) || { fails: 0, deadUntil: 0, at: now };
+	if (now - cur.at > HOST_DEAD_TTL_MS) cur.fails = 0;
+	cur.fails += 1;
+	cur.at = now;
+	if (cur.fails >= HOST_DEAD_FAIL_THRESHOLD) cur.deadUntil = now + HOST_DEAD_TTL_MS;
+	hostDeadCache.set(host, cur);
+	while (hostDeadCache.size > 256) hostDeadCache.delete(hostDeadCache.keys().next().value);
+}
+function clearHostDead(host) {
+	if (host && hostDeadCache.has(host)) hostDeadCache.delete(host);
+}
+function isPureNetworkDeadError(errMsg) {
+	return /^(?:dns_timeout|dns_failed:|host_timeout)/i.test(errMsg)
+		|| /(?:host_timeout|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|The operation was aborted|TimeoutError)/i.test(errMsg);
+}
 
 function getMetaCacheKey(p, parsedUrl) {
 	if (!parsedUrl || !META_CACHE_HOSTS.has(parsedUrl.hostname.toLowerCase())) return "";
@@ -346,11 +376,16 @@ export async function hostFetch(p, ua, ctx) {
 }
 
 async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
+	if (hostKey && isHostDeadCached(hostKey)) {
+		if (ctx?.diag) ctx.diag.lastErr = "host_dead_cached:" + hostKey;
+		throw new Error("host_dead_cached:" + hostKey);
+	}
 
 	if (hostKey && shouldPreferCurl(hostKey)) {
 		try {
 			const cr = await curlFetch(p, ua, ctx);
 			if (cr && cr.status > 0) {
+				clearHostDead(hostKey);
 				if (ctx?.diag) ctx.diag.curlOk++;
 				return cr;
 			}
@@ -358,7 +393,9 @@ async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
 			if (ctx?.signal?.aborted || ctx?.isDone?.() || String(ce?.message || "") === "aborted") throw new Error("aborted");
 			if (/blocked private/.test(String(ce.message))) throw ce;
 			hostPreferCurl.delete(hostKey);
-			if (ctx?.diag) { ctx.diag.curlFails++; ctx.diag.lastErr = String(ce?.message || ce).slice(0, 100); }
+			const cem = String(ce?.message || ce || "");
+			if (isPureNetworkDeadError(cem)) recordHostDeadFail(hostKey);
+			if (ctx?.diag) { ctx.diag.curlFails++; ctx.diag.lastErr = cem.slice(0, 100); }
 		}
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		return nodeFetch(p, ua, { ...ctx, allowCurlFallback: false });
@@ -367,13 +404,18 @@ async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
 	let nodeFailedReason = "";
 	try {
 		const r = await nodeFetch(p, ua, ctx);
+		clearHostDead(hostKey);
 		if (!isCfBlockedResponse(r)) return r;
 		nodeFailedReason = "cf_" + r.status;
 	} catch (e) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.() || String(e?.message || "") === "aborted") throw new Error("aborted");
 		const em = String(e?.message || "");
 		if (/blocked private/.test(em)) throw e;
-		if (/^(?:dns_timeout|dns_failed:)/i.test(em) && hostKey !== "api.tmdb.org") throw e;
+		if (isPureNetworkDeadError(em) && hostKey !== "api.tmdb.org") {
+			recordHostDeadFail(hostKey);
+			if (ctx?.diag) { ctx.diag.nodeFails++; ctx.diag.lastErr = em.slice(0, 100); }
+			throw e;
+		}
 		nodeFailedReason = em.slice(0, 100);
 		if (ctx?.diag) { ctx.diag.nodeFails++; ctx.diag.lastErr = nodeFailedReason; }
 	}
@@ -395,17 +437,22 @@ async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
 	try {
 		const cr = await curlFetch(p, ua, ctx);
 		if (cr && cr.status > 0 && hostKey) {
+			clearHostDead(hostKey);
 			markPreferCurl(hostKey);
 			if (ctx?.diag) ctx.diag.curlOk++;
 		}
 		return cr;
 	} catch (ce) {
+		if (!ctx?.signal?.aborted && !ctx?.isDone?.() && isPureNetworkDeadError(String(ce?.message || ce || ""))) {
+			recordHostDeadFail(hostKey);
+		}
 		if (ctx?.diag) { ctx.diag.curlFails++; ctx.diag.lastErr = String(ce?.message || ce || nodeFailedReason).slice(0, 100); }
 		throw ce;
 	}
 }
 export function clearHostFetchHints() {
 	hostPreferCurl.clear();
+	hostDeadCache.clear();
 }
 async function curlFetch(p, ua, ctx) {
 	let curUrl = new URL(String(p.url));

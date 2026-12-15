@@ -820,3 +820,32 @@ test('rewritePlaylist tags HLS subtitle playlists as sub.m3u8/s.vtt and propagat
   const vidSegSpec = bridge.verifyProxyToken(vidSeg.split('/p/')[1].split('/')[0]);
   assert.deepEqual(vidSegSpec.fb, { ...fb, seg: 1 });
 });
+
+test('extractHtmlRedirectMediaUrl unwraps HubCloud dl.php ?link= targets and rejects unsafe or same-host links', () => {
+  const direct = 'https://video-downloads.googleusercontent.com/ADGPM2test_4k_mkv';
+  const wrapped = 'https://cryptonewz.online/dl.php?link=' + encodeURIComponent(direct);
+  assert.equal(bridge.extractHtmlRedirectMediaUrl(wrapped), direct);
+  assert.equal(bridge.extractHtmlRedirectMediaUrl('https://cryptonewz.online/dl.php?link=https://cryptonewz.online/other.mkv'), null);
+  assert.equal(bridge.extractHtmlRedirectMediaUrl('https://cryptonewz.online/dl.php?link=https://example.com/page.html'), null);
+  assert.equal(bridge.extractHtmlRedirectMediaUrl('https://cryptonewz.online/dl.php?link=javascript:alert(1)'), null);
+});
+
+test('Tier-1 EN providers stay ahead of untried generic providers after 1-2 empty runs and hasHubLangDub preserves original-language EN subs', () => {
+  const p4k = { meta: { id: '4khdhub', name: '4KHDHub' } };
+  const pGeneric = { meta: { id: 'random-untried-site', name: 'RandomUntried' } };
+  bridge.recordProviderPerf('4khdhub', 0, 4200);
+  bridge.recordProviderPerf('4khdhub', 0, 4300);
+  assert.ok(
+    bridge.providerPriorityScore(p4k) < bridge.providerPriorityScore(pGeneric),
+    '4khdhub must remain prioritized over untried generic providers after 2 empty runs'
+  );
+
+  const enWithSub = {
+    name: '2160p · English · RIVO',
+    title: 'The Matrix (1999) 2160p English Sub',
+    _origLang: 'en',
+    _subLangs: ['en'],
+  };
+  assert.equal(bridge.hasHubLangDub(enWithSub, 'en'), true);
+  assert.equal(bridge.hasHubLangDub({ name: '1080p · Turkish Sub · DiziBox', title: 'Turkish Sub', _origLang: 'en', _subLangs: ['tr'] }, 'tr'), false);
+});

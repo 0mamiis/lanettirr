@@ -61,10 +61,13 @@ function detectLowMem() {
 }
 const IS_LOW_MEM = detectLowMem();
 const scrapeCtx = new AsyncLocalStorage();
-const DEFAULT_HTTP_CONC = IS_TERMUX ? 20 : IS_LOW_MEM ? 24 : 48;
-const DEFAULT_PROV_CONC = IS_TERMUX ? 12 : IS_LOW_MEM ? 14 : 36;
-const MAX_SCRAPER_HTTP_CONC = Math.max(2, Math.min(96, parseInt(process.env.MEGA_HTTP_CONC || String(DEFAULT_HTTP_CONC), 10) || DEFAULT_HTTP_CONC));
-const MAX_PROV_CONC = Math.max(2, Math.min(64, parseInt(process.env.MEGA_PROV_CONC || String(DEFAULT_PROV_CONC), 10) || DEFAULT_PROV_CONC));
+const IS_ANDROID_APK_ENV = process.env.IS_ANDROID_APK === '1';
+const DEFAULT_HTTP_CONC = IS_TERMUX ? 24 : IS_LOW_MEM ? 28 : 48;
+const DEFAULT_PROV_CONC = IS_TERMUX ? 14 : IS_LOW_MEM ? 16 : 36;
+const RAW_HTTP_CONC = parseInt(process.env.MEGA_HTTP_CONC || String(DEFAULT_HTTP_CONC), 10) || DEFAULT_HTTP_CONC;
+const RAW_PROV_CONC = parseInt(process.env.MEGA_PROV_CONC || String(DEFAULT_PROV_CONC), 10) || DEFAULT_PROV_CONC;
+const MAX_SCRAPER_HTTP_CONC = Math.max(2, Math.min(96, IS_ANDROID_APK_ENV && RAW_HTTP_CONC <= 16 ? 24 : RAW_HTTP_CONC));
+const MAX_PROV_CONC = Math.max(2, Math.min(64, IS_ANDROID_APK_ENV && RAW_PROV_CONC <= 8 ? 14 : RAW_PROV_CONC));
 const ENABLE_SUPERSEDE = process.env.MEGA_SUPERSEDE === '0' ? false : (process.env.MEGA_SUPERSEDE === '1' || IS_LOW_MEM);
 const DEFAULT_TIMEOUT_SEC = 20;
 // Nuvio istemcisi ~60 sn bekler (47.5 sn'lik yanit gorundu, 63 sn'lik dustu). Uctan uca 50 sn tavan ~10 sn pay birakir;
@@ -72,9 +75,9 @@ const DEFAULT_TIMEOUT_SEC = 20;
 const NUVIO_HARD_CEILING_MS = 50000;
 const NUVIO_MAX_SCRAPE_SEC = 34;
 // Kuyruk doluyken, gecmiste hic kaynak getirmemis bir saglayicinin bir slotu tutabilecegi en uzun sure
-const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 5500 : 6500), 10) || (IS_TERMUX || IS_LOW_MEM ? 5500 : 6500));
-const COLD_PROV_CAP_MS = Math.max(3000, parseInt(process.env.MEGA_COLD_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 9000 : 12000), 10) || (IS_TERMUX || IS_LOW_MEM ? 9000 : 12000));
-const TIER1_COLD_CAP_MS = Math.max(COLD_PROV_CAP_MS, 12500);
+const EMPTY_PROV_CAP_MS = Math.max(2000, parseInt(process.env.MEGA_EMPTY_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 4000 : 5500), 10) || (IS_TERMUX || IS_LOW_MEM ? 4000 : 5500));
+const COLD_PROV_CAP_MS = Math.max(3000, parseInt(process.env.MEGA_COLD_PROV_CAP_MS || String(IS_TERMUX || IS_LOW_MEM ? 6000 : 10000), 10) || (IS_TERMUX || IS_LOW_MEM ? 6000 : 10000));
+const TIER1_COLD_CAP_MS = Math.max(COLD_PROV_CAP_MS, 14000);
 const HIT_PROV_CAP_MS = Math.max(5000, parseInt(process.env.MEGA_HIT_PROV_CAP_MS || "14500", 10) || 14500);
 let activeScraperHttp = 0;
 const scraperHttpQueue = [];
@@ -4448,17 +4451,19 @@ function hasHubLangDub(s, langCode) {
   if (Array.isArray(s?._audioLangs) && s._audioLangs.length > 0) {
     return s._audioLangs.some(x => x === lc || String(x).slice(0, 2) === base);
   }
+  const origBase = String(s?._origLang || "").toLowerCase().slice(0, 2);
+  const isOrigHub = Boolean(origBase && origBase === base);
   const nm = String(s?.name || "") + " " + String(s?.title || "");
   const hasDubHint = /\bDub\b|Dublaj|Dubbed|[ÇC]ift\s*Ses|Dual\s*Audio|Dual\s*Ses|Multi\s*Audio/i.test(nm) || (base === "tr" && /Ses\s*:[^\n•|]*?(?:🇹🇷|t[uü]rk[cç]e|turkish|\btr\b)/iu.test(nm));
-  if (/\bSub\b|Altyaz|Subtitl|Subbed|VOSTFR|Sub\s*Esp|Sub\s*Lat/i.test(nm)
+  if (!isOrigHub && /\bSub\b|Altyaz|Subtitl|Subbed|VOSTFR|Sub\s*Esp|Sub\s*Lat/i.test(nm)
       && !hasDubHint) {
     return false;
   }
-  if (Array.isArray(s?._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)
+  if (!isOrigHub && Array.isArray(s?._subLangs) && s._subLangs.some(x => x === lc || String(x).slice(0, 2) === base)
       && !hasDubHint) {
     return false;
   }
-  if (isSubOnlyForLang(s, langCode)) return false;
+  if (!isOrigHub && isSubOnlyForLang(s, langCode)) return false;
   return true;
 }
 
@@ -5732,6 +5737,22 @@ function parseHintBitrate(text, isTv) {
   }
   return null;
 }
+function extractHtmlRedirectMediaUrl(finalUrl) {
+  try {
+    const u = new URL(String(finalUrl || ""));
+    if (!/^https?:$/i.test(u.protocol)) return null;
+    const pathLow = u.pathname.toLowerCase();
+    const cand = u.searchParams.get("link") || ((/\/(?:dl|download|redirect|go)\b/.test(pathLow)) ? (u.searchParams.get("url") || u.searchParams.get("file")) : null);
+    if (!cand) return null;
+    const target = new URL(String(cand).trim());
+    if (!/^https?:$/i.test(target.protocol)) return null;
+    if (target.hostname.toLowerCase() === u.hostname.toLowerCase()) return null;
+    if (/\.(?:html?|php|aspx?|jsp)$/i.test(target.pathname)) return null;
+    return target.href;
+  } catch {
+    return null;
+  }
+}
 async function probeOneStreamMetric(s, isTv) {
   const u = String(s?.url || "");
   if (!u) return { kbps: null, latencyMs: null };
@@ -5751,6 +5772,7 @@ async function probeOneStreamMetric(s, isTv) {
     let isDead = false;
     let muxIncompatible = false;
     let durationSec = null;
+    let resolvedUrl = null;
     const isHls = isLikelyHlsUrl(u);
     const t0 = Date.now();
     const parseHlsPlaylist = async (rawTxt, baseUrl) => {
@@ -5896,10 +5918,51 @@ async function probeOneStreamMetric(s, isTv) {
         try { await r.body?.cancel(); } catch {}
         const headStr = headBuf ? headBuf.toString("utf8").replace(/^\uFEFF/, "").trimStart() : "";
         if (ok && (ct.includes("text/html") || ct.includes("application/xhtml") || looksLikeHtmlBuf(headBuf))) {
-          isDead = true;
-          ok = false;
-          latencyMs = null;
-          kbps = null;
+          const unwrapUrl = extractHtmlRedirectMediaUrl(probedFinalUrl || r.url || u);
+          let unwrappedOk = false;
+          if (unwrapUrl) {
+            try {
+              const tu = Date.now();
+              let { res: r2, finalUrl: u2 } = await safeFetch(unwrapUrl, { headers: { ...headers, Range: "bytes=0-511" }, signal: AbortSignal.timeout(3200) });
+              let ok2 = r2.ok || r2.status === 206;
+              if (!ok2 && (r2.status === 400 || r2.status === 403 || r2.status === 405 || r2.status === 416 || r2.status === 501)) {
+                try { await r2.body?.cancel(); } catch {}
+                ({ res: r2, finalUrl: u2 } = await safeFetch(unwrapUrl, { headers, signal: AbortSignal.timeout(3200) }));
+                ok2 = r2.ok || r2.status === 206;
+              }
+              const ct2 = ok2 ? String(r2.headers.get("content-type") || "").toLowerCase() : "";
+              let hb2 = null;
+              if (ok2 && r2.body) {
+                try {
+                  const rd2 = r2.body.getReader();
+                  try {
+                    const c2 = await rd2.read();
+                    if (c2 && c2.value && c2.value.length) hb2 = Buffer.from(c2.value.subarray(0, Math.min(512, c2.value.length)));
+                  } finally { try { await rd2.cancel(); } catch {} }
+                } catch {}
+              }
+              try { await r2.body?.cancel(); } catch {}
+              if (ok2 && !ct2.includes("text/html") && !ct2.includes("application/xhtml") && !looksLikeHtmlBuf(hb2)) {
+                unwrappedOk = true;
+                resolvedUrl = u2 || unwrapUrl;
+                latencyMs = Math.max(1, Date.now() - tu);
+                const ctCont2 = containerFromUrlOrType(resolvedUrl, ct2);
+                if (ctCont2) mediaMeta = { container: ctCont2 };
+                let n2 = sizeFromHeaders(r2);
+                if (!n2) { try { n2 = await headSize(resolvedUrl, headers, 1500); } catch {} }
+                if (!kbps && n2 && n2 > 5000000) {
+                  const k2 = Math.round((n2 * 8 / 1000) / (isTv ? 2700 : 6600));
+                  if (k2 >= 150 && k2 <= 120000) kbps = k2;
+                }
+              }
+            } catch {}
+          }
+          if (!unwrappedOk) {
+            isDead = true;
+            ok = false;
+            latencyMs = null;
+            kbps = null;
+          }
         } else if (ok && (headStr.startsWith("#EXTM3U") || /mpegurl/i.test(ct))) {
           needsProxy = true;
           const baseUrl = probedFinalUrl || r.url || u;
@@ -5937,7 +6000,7 @@ async function probeOneStreamMetric(s, isTv) {
     } catch {}
     if (!Number.isFinite(kbps) || kbps <= 0) kbps = null;
     if (latencyMs === null) kbps = null;
-    const v = { kbps, latencyMs, res, audioLangs, subLangs, needsProxy, mediaMeta, isDead, muxIncompatible, durationSec };
+    const v = { kbps, latencyMs, res, audioLangs, subLangs, needsProxy, mediaMeta, isDead, muxIncompatible, durationSec, resolvedUrl };
     streamMetricsCache.set(u, { t: Date.now(), v });
     capMap(streamMetricsCache, 600);
     return v;
@@ -6247,7 +6310,10 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     const uKey = canonicalizeStreamUrl(s.url);
     if (seenUrls.has(uKey)) continue;
     const res = detectResolution(s.name) || detectResolution(s.title);
-    if (res ? !isQualAllowed(res, cfg) : !s._fromTrHub) continue;
+    const isHlsCand = isLikelyHlsUrl(s.url);
+    const hasExplicitLower = res && res !== "720p" && !isQualAllowed(res, cfg);
+    if (hasExplicitLower) continue;
+    if (res === "720p" && !isQualAllowed("720p", cfg) && !isHlsCand && /\b720p\b/i.test((s.name || "") + " " + (s.title || ""))) continue;
     seenUrls.add(uKey);
     filtered.push({ ...s });
   }
@@ -6259,7 +6325,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
     byRes.get(b).push(s);
   }
   const toProbe = [];
-  for (const b of ["2160p", "1440p", "1080p", "720p", "480p", "other"]) {
+  for (const b of ["2160p", "1440p", "1080p", "other", "720p", "480p"]) {
     const bucketList = byRes.get(b) || [];
     const byProv = new Map();
     for (const s of bucketList) {
@@ -6282,7 +6348,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   {
     let metricTimer;
     let phaseClosed = false;
-    const maxProbeCount = cfg?._mixFast ? 10 : (IS_TERMUX ? 16 : IS_LOW_MEM ? 20 : 26);
+    const maxProbeCount = cfg?._mixFast ? 10 : (IS_TERMUX ? 20 : IS_LOW_MEM ? 24 : 30);
     const baseMetricMs = cfg?._mixFast ? 3000 : (IS_TERMUX ? 3400 : 4200);
     const metricBudgetMs = Math.max(1500, Math.min(baseMetricMs, Math.floor((enrichDeadlineAt - Date.now()) * 0.58)));
     try {
@@ -6292,6 +6358,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
           try {
             const m = await probeOneStreamMetric(s, isTv);
             if (phaseClosed) return;
+            if (m.resolvedUrl) s.url = m.resolvedUrl;
             s._kbps = m.kbps;
             s._latencyMs = m.latencyMs;
             if (m.isDead) s._isDead = true;
@@ -6457,6 +6524,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
               const metricJob = needMetric
                 ? probeOneStreamMetric(s, isTv).then(m => {
                     if (phaseClosed || !m) return;
+                    if (m.resolvedUrl) { s.url = m.resolvedUrl; changed = true; }
                     if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; changed = true; }
                     if (m.latencyMs) { s._latencyMs = m.latencyMs; changed = true; }
                     if (m.isDead) { s._isDead = true; changed = true; }
@@ -6538,6 +6606,7 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
           try {
             const m = await probeOneStreamMetric(s, isTv);
             if (phaseClosed) return;
+            if (m.resolvedUrl) { s.url = m.resolvedUrl; updated = true; }
             if (m.kbps && (!s._kbps || s._kbps <= 0)) { s._kbps = m.kbps; updated = true; }
             if (m.latencyMs) { s._latencyMs = m.latencyMs; updated = true; }
             if (m.isDead) { s._isDead = true; updated = true; }
@@ -6932,21 +7001,27 @@ function recordProviderPerf(cbId, hitCount, elapsedMs) {
   providerPerf.set(cbId, cur);
   capMap(providerPerf, 400);
 }
-const COLD_TIER1_EN_RE = /^(?:4khdhub|hdhub4u|moviesdrive|moviesmod|arrowtv|cineruv|showbox|vixsrc|vidlink|videasy|primesrc|movienerds|dahmermovies|catflix|7movies|vidsrc|vidzee)$/i;
-const COLD_PRIORITY_EN_RE = /^(?:uhdmovies|moonflix|movy|vumeto|vidfast|bingr|cinebros|2peckle|ms-aloso|ms-flyflix|ms-candlestream|ms-anicine)$/i;
+const COLD_TIER1_EN_RE = /^(?:4khdhub|arrowtv|rivo|cineruv|movienerds|multimovies|persianstremio|desiflix|zxcstream|vaplayer|streamflix|rive)$/i;
+const COLD_PRIORITY_EN_RE = /^(?:thugtv|purstream|cno|framextv|ds-q62|q62|nuvio-filmmodu|nuvio-faselhd|filmehd|castle|castletv|321movies|dahmermovies|wiosinema-xpass|wiosinema-filmmakinesi|hdhub4u|moviesdrive|uhdmovies)$/i;
 function isColdTier1En(p) {
   const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
   const nm = String(p?.meta?.name || '').toLowerCase().trim();
   return COLD_TIER1_EN_RE.test(cbId) || COLD_TIER1_EN_RE.test(nm);
 }
+function isColdPriorityEn(p) {
+  const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
+  const nm = String(p?.meta?.name || '').toLowerCase().trim();
+  return COLD_PRIORITY_EN_RE.test(cbId) || COLD_PRIORITY_EN_RE.test(nm);
+}
 function providerPriorityScore(p) {
   const cbId = String(p?.meta?.id || p?.meta?.name || '').toLowerCase();
   if (cbId === 'trhub') return -1e9;
   const st = providerPerf.get(cbId);
+  const tier1 = isColdTier1En(p);
+  const prio = !tier1 && isColdPriorityEn(p);
   if (!st || st.runs === 0) {
-    if (isColdTier1En(p)) return -120;
-    const nm = String(p?.meta?.name || '').toLowerCase().trim();
-    if (COLD_PRIORITY_EN_RE.test(cbId) || COLD_PRIORITY_EN_RE.test(nm)) return -40;
+    if (tier1) return -220;
+    if (prio) return -60;
     const ls = scraperLangs(p?.meta);
     if (ls.length > 0 && ls[0] !== 'en') return 30;
     return 0;
@@ -6955,6 +7030,12 @@ function providerPriorityScore(p) {
     const hitRate = st.hits / st.runs;
     const msPenalty = Math.min(20000, st.avgMs || 0) / 20000;
     return -1000 - hitRate * 500 + msPenalty * 100 + Math.min(st.emptyStreak, 10) * 15;
+  }
+  if (tier1 && st.emptyStreak <= 4) {
+    return -180 + st.emptyStreak * 35;
+  }
+  if (prio && st.emptyStreak <= 2) {
+    return -40 + st.emptyStreak * 20;
   }
   return 100 + Math.min(st.emptyStreak, 50) * 20 + Math.min(20000, st.avgMs || 0) / 1000;
 }
@@ -7014,6 +7095,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
 
   let results;
   let startedN = 0;
+  const waveCleanEmpty = [];
   try {
     results = await new Promise((resolveAll) => {
       const out = new Array(activeProviders.length).fill(null).map(() => ({ status: 'rejected', reason: new Error('timeout') }));
@@ -7048,7 +7130,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
       ac.signal.addEventListener('abort', onWaveAbort, { once: true });
       const hardTimer = setTimeout(() => { try { ac.abort(new Error('aborted: timeout')); } catch {} finish(); }, baseTimeoutMs);
       const scrapeDeadlineAt = Date.now() + baseTimeoutMs;
-      const workerConc = (IS_TERMUX && fastMode) ? Math.min(MAX_PROV_CONC, 10) : MAX_PROV_CONC;
+      const workerConc = (IS_TERMUX && fastMode) ? Math.min(MAX_PROV_CONC, 12) : MAX_PROV_CONC;
       let nextIdx = 0;
       const runWorker = async () => {
         while (!settled && !ac.signal.aborted) {
@@ -7074,8 +7156,10 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
           const remainingMs = scrapeDeadlineAt - Date.now();
           let provCapMs = 0;
           if (cbId !== 'trhub' && hasQueued) {
-            if (perf && perf.runs >= 1 && !perf.hits) provCapMs = EMPTY_PROV_CAP_MS;
-            else if (!perf || !perf.hits) provCapMs = isColdTier1En(p) ? TIER1_COLD_CAP_MS : COLD_PROV_CAP_MS;
+            const isT1 = isColdTier1En(p);
+            if (isT1 && (!perf || perf.hits > 0 || perf.emptyStreak < 3)) provCapMs = TIER1_COLD_CAP_MS;
+            else if (perf && perf.runs >= 1 && !perf.hits) provCapMs = EMPTY_PROV_CAP_MS;
+            else if (!perf || !perf.hits) provCapMs = COLD_PROV_CAP_MS;
             else provCapMs = HIT_PROV_CAP_MS;
           }
           let provAc = null, capTimer = null;
@@ -7105,7 +7189,8 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
             const arr = Array.isArray(val) ? val : [];
             if (!ac.signal.aborted) {
               recordProviderSuccess(cbId);
-              recordProviderPerf(cbId, arr.length, Date.now() - t0);
+              if (arr.length > 0) recordProviderPerf(cbId, arr.length, Date.now() - t0);
+              else waveCleanEmpty.push({ cbId, ms: Date.now() - t0 });
             }
             if (!settled) out[idx] = { status: 'fulfilled', value: arr };
           } catch (err) {
@@ -7284,6 +7369,9 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   }
 
   // Stage-2 probing (probeOneStreamMetric / probeAll) resolves HLS resolution in a single fetch.
+  if (streams.length > 0 && waveCleanEmpty.length > 0) {
+    for (const item of waveCleanEmpty) recordProviderPerf(item.cbId, 0, item.ms);
+  }
   console.log(`  → ${streams.length} stream(s) | providers started ${startedN}/${activeProviders.length}\n`);
   if (streams.length === 0 && !isOnlyTrHub && startedN > 0) {
     let okEmpty = 0, capTo = 0, waveTo = 0, errs = 0;
@@ -11281,6 +11369,9 @@ module.exports = {
   rewritePlaylist,
   parseSelfProxyUrl,
   hasHubLangDub,
+  extractHtmlRedirectMediaUrl,
+  providerPriorityScore,
+  recordProviderPerf,
   collectAudioLangCodes,
   buildMergedStreamEntry,
   extractEpisodeTags,
