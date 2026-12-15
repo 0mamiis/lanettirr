@@ -37,6 +37,9 @@
     <a href="https://discord.gg/FSAVeeGHe">
       <img src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord" />
     </a>
+    <a href="https://t.me/+Aa-AmCLUCIo0ZDNk">
+      <img src="https://img.shields.io/badge/Telegram-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram" />
+    </a>
     <a href="https://buymeacoffee.com/lanettirr">
       <img src="https://img.shields.io/badge/Buy_Me_a_Coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" alt="Buy Me a Coffee" />
     </a>
@@ -171,6 +174,7 @@ Add `http://127.0.0.1:17410/saved/manifest.json`
 
 <p>
   <a href="https://discord.gg/FSAVeeGHe"><img src="https://img.shields.io/badge/Discord-discord.gg%2FFSAVeeGHe-5865F2?style=for-the-badge&logo=discord&logoColor=white&labelColor=4338ca" alt="Discord" /></a>
+  <a href="https://t.me/+Aa-AmCLUCIo0ZDNk"><img src="https://img.shields.io/badge/Telegram-Join_Group-26A5E4?style=for-the-badge&logo=telegram&logoColor=white&labelColor=0369a1" alt="Telegram" /></a>
   <a href="https://buymeacoffee.com/lanettirr"><img src="https://img.shields.io/badge/Buy_Me_a_Coffee-lanettirr-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black&labelColor=1e293b" alt="Buy Me a Coffee" /></a>
   <a href="https://github.com/0mamiis/lanettirr/releases/latest"><img src="https://img.shields.io/github/v/release/0mamiis/lanettirr?style=for-the-badge&logo=rocket&logoColor=white&label=Release&color=16a34a&labelColor=14532d" alt="Releases" /></a>
   <a href="https://github.com/0mamiis/lanettirr"><img src="https://img.shields.io/github/stars/0mamiis/lanettirr?style=for-the-badge&logo=github&logoColor=white&color=eab308&labelColor=1e293b" alt="GitHub Stars" /></a>
