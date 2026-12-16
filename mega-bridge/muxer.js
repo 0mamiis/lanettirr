@@ -670,33 +670,108 @@ async function rewriteProcMediaArgs(cmd, args) {
   return out;
 }
 
-const procGate = { running: 0, wait: [] };
-function acquireProcSlot() {
+const procGate = { running: 0, lowRunning: 0, highWait: [], wait: [], lowWait: [] };
+
+function getLowProcLimit(maxProcs) {
+  if (!maxProcs || maxProcs <= 0) return 0;
+  if (isLowMemAndroid()) return 1;
+  return maxProcs >= 2 ? maxProcs - 1 : 1;
+}
+
+function canStartLowProc(lim) {
+  if (!lim || lim <= 0) return true;
+  if (procGate.running >= lim) return false;
+  const maxLow = getLowProcLimit(lim);
+  if (procGate.lowRunning >= maxLow) return false;
+  if (lim >= 2 && (procGate.highWait.length > 0 || procGate.wait.length > 0)) return false;
+  return true;
+}
+
+function drainProcGate() {
+  const lim = getMuxPoolLimits().maxProcs;
+  const startEntry = (entry) => {
+    if (!entry) return false;
+    if (entry.session && entry.session._aborted) {
+      entry.reject(new Error('mux session aborted'));
+      return true;
+    }
+    entry.go();
+    return true;
+  };
+  while (procGate.highWait.length > 0 && (!lim || procGate.running < lim)) {
+    startEntry(procGate.highWait.shift());
+  }
+  while (procGate.wait.length > 0 && (!lim || procGate.running < lim)) {
+    startEntry(procGate.wait.shift());
+  }
+  while (procGate.lowWait.length > 0 && canStartLowProc(lim)) {
+    const entry = procGate.lowWait.shift();
+    if (entry && entry.session && entry.session._aborted) {
+      entry.reject(new Error('mux session aborted'));
+      continue;
+    }
+    if (entry) entry.go();
+  }
+}
+
+function cancelQueuedProcsForSession(session) {
+  if (!session) return 0;
+  let canceled = 0;
+  for (const q of [procGate.highWait, procGate.wait, procGate.lowWait]) {
+    for (let i = q.length - 1; i >= 0; i--) {
+      if (q[i] && q[i].session === session) {
+        const [entry] = q.splice(i, 1);
+        canceled++;
+        try { entry.reject(new Error('mux session aborted')); } catch {}
+      }
+    }
+  }
+  if (canceled > 0) drainProcGate();
+  return canceled;
+}
+
+function acquireProcSlot(opts = {}) {
+  const priority = typeof opts === 'string' ? opts : (opts?.priority || 'normal');
+  const session = typeof opts === 'object' && opts ? (opts.session || null) : null;
+  if (session && session._aborted) return Promise.reject(new Error('mux session aborted'));
   const maxProcs = getMuxPoolLimits().maxProcs;
   if (!maxProcs || maxProcs <= 0) return Promise.resolve(() => {});
-  return new Promise((resolve) => {
+  const isLow = priority === 'low';
+  const isHigh = priority === 'high';
+  return new Promise((resolve, reject) => {
     const go = () => {
+      if (session && session._aborted) {
+        reject(new Error('mux session aborted'));
+        drainProcGate();
+        return;
+      }
       procGate.running++;
+      if (isLow) procGate.lowRunning++;
       let released = false;
       resolve(() => {
         if (released) return;
         released = true;
         procGate.running = Math.max(0, procGate.running - 1);
-        const lim = getMuxPoolLimits().maxProcs;
-        while (procGate.wait.length > 0 && (!lim || procGate.running < lim)) {
-          const next = procGate.wait.shift();
-          if (next) next();
-        }
+        if (isLow) procGate.lowRunning = Math.max(0, procGate.lowRunning - 1);
+        drainProcGate();
       });
     };
-    if (procGate.running < maxProcs) go();
-    else procGate.wait.push(go);
+    if (isLow) {
+      if (canStartLowProc(maxProcs)) go();
+      else procGate.lowWait.push({ go, reject, session });
+    } else if (isHigh) {
+      if (procGate.running < maxProcs) go();
+      else procGate.highWait.push({ go, reject, session });
+    } else {
+      if (procGate.running < maxProcs && procGate.highWait.length === 0) go();
+      else procGate.wait.push({ go, reject, session });
+    }
   });
 }
 
-async function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, expectTs = false, maxBytes = 96 * 1024 * 1024, session = null } = {}) {
+async function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, expectTs = false, maxBytes = 96 * 1024 * 1024, session = null, priority = 'normal' } = {}) {
   if (session && session._aborted) throw new Error('mux session aborted');
-  const releaseProc = await acquireProcSlot();
+  const releaseProc = await acquireProcSlot({ priority, session });
   try {
     if (session && session._aborted) throw new Error('mux session aborted');
     const safeArgs = await rewriteProcMediaArgs(cmd, args);
@@ -751,7 +826,7 @@ async function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = 
         settled = true;
         const buf = Buffer.concat(out);
         if (code !== 0) {
-          reject(new Error(path.basename(cmd) + ' exit ' + code + ': ' + err.slice(-300)));
+          reject(new Error(path.basename(cmd) + ' exit ' + code + ': ' + err.replace(/\/p\/[A-Za-z0-9_-]{32,}\//g, '/p/<tok>/').slice(-300)));
           return;
         }
         if (expectTs && (buf.length < 188 || buf[0] !== 0x47)) {
@@ -784,14 +859,26 @@ function supportsAac6Ch() {
 
 // ---------- Concurrency Pools ----------
 const pools = {
-  v: { running: 0, max: 3, wait: [] },
-  a: { running: 0, max: 4, wait: [] },
-  m: { running: 0, max: 2, wait: [] },
+  v: { running: 0, max: 3, highWait: [], wait: [] },
+  a: { running: 0, max: 4, highWait: [], wait: [] },
+  m: { running: 0, max: 2, highWait: [], wait: [] },
 };
-function acquireSlot(kind) {
+function acquireSlot(kind, priority = 'high') {
   return new Promise((resolve) => {
     const k = pools[kind] ? kind : 'a';
     const pool = pools[k];
+    const isHigh = priority === 'high';
+    const drain = () => {
+      const maxNow = getMuxPoolLimits()[k] || pool.max;
+      while (pool.highWait.length > 0 && pool.running < maxNow) {
+        const next = pool.highWait.shift();
+        if (next) next();
+      }
+      while (pool.wait.length > 0 && pool.running < maxNow) {
+        const next = pool.wait.shift();
+        if (next) next();
+      }
+    };
     const go = () => {
       pool.running++;
       let released = false;
@@ -799,16 +886,17 @@ function acquireSlot(kind) {
         if (released) return;
         released = true;
         pool.running = Math.max(0, pool.running - 1);
-        const maxNow = getMuxPoolLimits()[k] || pool.max;
-        while (pool.wait.length > 0 && pool.running < maxNow) {
-          const next = pool.wait.shift();
-          if (next) next();
-        }
+        drain();
       });
     };
     const maxNow = getMuxPoolLimits()[k] || pool.max;
-    if (pool.running < maxNow) go();
-    else pool.wait.push(go);
+    if (isHigh) {
+      if (pool.running < maxNow) go();
+      else pool.highWait.push(go);
+    } else {
+      if (pool.running < maxNow && pool.highWait.length === 0) go();
+      else pool.wait.push(go);
+    }
   });
 }
 
@@ -913,66 +1001,123 @@ function pcmBufToBands(buf) {
 }
 
 async function decodeHlsSegsFeatures(session, startSec, durSec, audioIdx = 0) {
+  if (session?._aborted || session?._disposed) throw new Error('mux session aborted');
   const hls = session?.hls;
   if (!hls || !hls.passthrough || !Array.isArray(hls.segs) || !hls.segs.length) {
     throw new Error('hls passthrough unavailable');
   }
-  const picked = hls.segs.filter((s) => s.end > startSec && s.start < startSec + durSec);
-  if (!picked.length || picked.length > 14) throw new Error('hls window out of range');
+  const lowMem = isLowMemAndroid();
+  const isHeavyHls = lowMem || (session.info?.height || 0) >= 1440 || (session.info?.bitRate || 0) >= 8000000;
+  let picked = hls.segs.filter((s) => s.end > startSec && s.start < startSec + durSec);
+  const maxSegs = isHeavyHls ? 6 : 14;
+  if (!picked.length) throw new Error('hls window out of range');
+  if (picked.length > maxSegs) {
+    picked = picked.slice(0, maxSegs);
+    const coveredDur = (picked[picked.length - 1].end || 0) - Math.max(startSec, picked[0].start || 0);
+    if (coveredDur < 8) throw new Error('hls window out of range');
+  }
   const mapUrl = picked[0].mapUrl || '';
   if (picked.some((s) => (s.mapUrl || '') !== mapUrl)) throw new Error('hls mixed init map');
   const headers = buildFetchHeaders(session.video.headers);
-  const [initBuf, ...segBufs] = await Promise.all([
-    mapUrl ? getHlsInitBuf(session, mapUrl) : Promise.resolve(null),
-    ...picked.map(async (s) => {
-      const { res: r } = await safeMuxFetch(s.url, { headers, signal: AbortSignal.timeout(22000) });
-      if (!r.ok) throw new Error('hls sync seg HTTP ' + r.status);
-      return Buffer.from(await r.arrayBuffer());
-    }),
-  ]);
+  const maxTotalBytes = lowMem ? 24 * 1024 * 1024 : 64 * 1024 * 1024;
+  let initBuf = null;
+  const segBufs = [];
+  if (isHeavyHls) {
+    initBuf = mapUrl ? await getHlsInitBuf(session, mapUrl) : null;
+    let totalBytes = initBuf ? initBuf.length : 0;
+    for (const s of picked) {
+      if (session?._aborted || session?._disposed) throw new Error('mux session aborted');
+      const remaining = maxTotalBytes - totalBytes;
+      if (remaining < 64 * 1024) throw new Error('hls sync payload too large');
+      const { res: r } = await safeMuxFetch(s.url, { headers, maxBytes: remaining, signal: AbortSignal.timeout(lowMem ? 14000 : 22000) });
+      if (!r.ok) {
+        try { await r.body?.cancel(); } catch {}
+        throw new Error('hls sync seg HTTP ' + r.status);
+      }
+      const b = Buffer.from(await r.arrayBuffer());
+      totalBytes += b.length;
+      if (totalBytes > maxTotalBytes) throw new Error('hls sync payload too large');
+      segBufs.push(b);
+    }
+  } else {
+    const [ib, ...rest] = await Promise.all([
+      mapUrl ? getHlsInitBuf(session, mapUrl) : Promise.resolve(null),
+      ...picked.map(async (s) => {
+        const { res: r } = await safeMuxFetch(s.url, { headers, maxBytes: maxTotalBytes, signal: AbortSignal.timeout(22000) });
+        if (!r.ok) {
+          try { await r.body?.cancel(); } catch {}
+          throw new Error('hls sync seg HTTP ' + r.status);
+        }
+        return Buffer.from(await r.arrayBuffer());
+      }),
+    ]);
+    initBuf = ib;
+    let totalBytes = initBuf ? initBuf.length : 0;
+    for (const b of rest) {
+      totalBytes += b.length;
+      if (totalBytes > maxTotalBytes) throw new Error('hls sync payload too large');
+      segBufs.push(b);
+    }
+  }
+  if (session?._aborted || session?._disposed) throw new Error('mux session aborted');
   const raw = (initBuf && initBuf.length > 0) ? Buffer.concat([initBuf, ...segBufs]) : Buffer.concat(segBufs);
   const trimOff = Math.max(0, startSec - picked[0].start);
+  const availDur = Math.max(5, Math.min(durSec, (picked[picked.length - 1].end || (startSec + durSec)) - startSec));
   const idx = Number.isInteger(audioIdx) && audioIdx >= 0 ? audioIdx : 0;
   const maps = idx > 0 ? ['0:a:' + idx, '0:a:0'] : ['0:a:0'];
   const minBytes = SAMPLE_RATE * 4 * 5;
   let lastErr = 'no data';
   for (const map of maps) {
+    if (session?._aborted || session?._disposed) throw new Error('mux session aborted');
     try {
       const buf = await runProc(FFMPEG, [
         '-hide_banner', '-loglevel', 'error',
         '-i', 'pipe:0',
         '-map', map, '-vn', '-sn', '-dn',
-        '-af', 'atrim=start=' + trimOff.toFixed(4) + ':duration=' + durSec.toFixed(4) + ',asetpts=PTS-STARTPTS',
+        '-af', 'atrim=start=' + trimOff.toFixed(4) + ':duration=' + availDur.toFixed(4) + ',asetpts=PTS-STARTPTS',
         '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 'f32le', '-',
-      ], { timeout: 25000, binary: true, inputBuf: raw });
+      ], { timeout: lowMem ? 18000 : 25000, binary: true, inputBuf: raw, session, priority: 'low' });
       if (buf.length >= minBytes) return pcmBufToBands(buf);
       lastErr = 'too little data (' + buf.length + ')';
-    } catch (e) { lastErr = e.message; }
+    } catch (e) {
+      if (session?._aborted) throw e;
+      lastErr = e.message;
+    }
   }
   throw new Error(lastErr);
 }
 
-async function decodeWithFallbacks(url, headers, startSec, durSec, outArgs, maps, minBytes, timeoutMs, tempo = 1) {
+async function decodeWithFallbacks(url, headers, startSec, durSec, outArgs, maps, minBytes, timeoutMs, tempo = 1, opts = {}) {
+  const session = opts?.session || null;
+  const priority = opts?.priority || 'low';
   let lastErr = 'no data';
   const safeTempo = (Number.isFinite(tempo) && tempo >= 0.5 && tempo <= 2.0) ? tempo : 1;
   const rawStart = Math.max(0, startSec / safeTempo);
   for (const map of maps) {
+    if (session && session._aborted) throw new Error('mux session aborted');
     const seek = ['-ss', rawStart.toFixed(3)];
     const input = buildFfmpegInputArgs(url, headers, seek);
     try {
-      const buf = await runProc(FFMPEG, ['-hide_banner', '-loglevel', 'error', ...input, '-t', durSec.toFixed(3), '-map', map, ...outArgs, '-'], { timeout: timeoutMs, binary: true });
+      const buf = await runProc(FFMPEG, ['-hide_banner', '-loglevel', 'error', ...input, '-t', durSec.toFixed(3), '-map', map, ...outArgs, '-'], { timeout: timeoutMs, binary: true, session, priority });
       if (buf.length >= minBytes) return buf;
       lastErr = 'too little data (' + buf.length + ')';
-    } catch (e) { lastErr = e.message; }
+    } catch (e) {
+      if (session && session._aborted) throw e;
+      lastErr = e.message;
+    }
   }
   throw new Error(lastErr);
 }
 
-async function decodeAudioFeatures(url, headers, startSec, durSec, audioIdx = 0, tempo = 1, seekMeta = null) {
+async function decodeAudioFeatures(url, headers, startSec, durSec, audioIdx = 0, tempo = 1, seekMeta = null, opts = {}) {
+  const session = opts?.session || null;
+  const priority = opts?.priority || 'low';
+  if (session && session._aborted) throw new Error('mux session aborted');
   const idx = Number.isInteger(audioIdx) && audioIdx >= 0 ? audioIdx : 0;
   const maps = idx > 0 ? ['0:a:' + idx, '0:a:0'] : ['0:a:0'];
   const safeTempo = (Number.isFinite(tempo) && tempo >= 0.5 && tempo <= 2.0) ? tempo : 1;
   const atempoVal = 1 / safeTempo;
+  const timeoutMs = isLowMemAndroid() ? 25000 : 45000;
   const useAccurateSeek = Boolean(seekMeta && Number.isFinite(seekMeta.baseStartTime) && !seekMeta.hasDiscontinuity);
   let buf;
   if (useAccurateSeek) {
@@ -989,6 +1134,7 @@ async function decodeAudioFeatures(url, headers, startSec, durSec, audioIdx = 0,
     const minBytes = SAMPLE_RATE * 4 * 5;
     let lastErr = 'no data';
     for (const map of maps) {
+      if (session && session._aborted) throw new Error('mux session aborted');
       const input = buildFfmpegInputArgs(url, headers, ['-ss', coarseStart.toFixed(3)]);
       try {
         const candBuf = await runProc(FFMPEG, [
@@ -998,10 +1144,13 @@ async function decodeAudioFeatures(url, headers, startSec, durSec, audioIdx = 0,
           '-map', map,
           ...outArgs,
           '-',
-        ], { timeout: 45000, binary: true });
+        ], { timeout: timeoutMs, binary: true, session, priority });
         if (candBuf.length >= minBytes) { buf = candBuf; break; }
         lastErr = 'too little data (' + candBuf.length + ')';
-      } catch (e) { lastErr = e.message; }
+      } catch (e) {
+        if (session && session._aborted) throw e;
+        lastErr = e.message;
+      }
     }
     if (!buf) throw new Error(lastErr);
   } else {
@@ -1009,18 +1158,18 @@ async function decodeAudioFeatures(url, headers, startSec, durSec, audioIdx = 0,
     buf = await decodeWithFallbacks(
       url, headers, startSec, durSec,
       ['-vn', '-sn', '-dn', ...afArgs, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 'f32le'],
-      maps, SAMPLE_RATE * 4 * 5, 45000, safeTempo
+      maps, SAMPLE_RATE * 4 * 5, timeoutMs, safeTempo, { session, priority }
     );
   }
   return pcmBufToBands(buf);
 }
 
-async function decodeVideoMotion(url, headers, startSec, durSec) {
+async function decodeVideoMotion(url, headers, startSec, durSec, opts = {}) {
   const W = 24, H = 16, F = W * H;
   const buf = await decodeWithFallbacks(
     url, headers, startSec, durSec,
     ['-an', '-sn', '-dn', '-vf', 'fps=25,scale=' + W + ':' + H + ',format=gray', '-f', 'rawvideo'],
-    ['0:v:0'], F * 25 * 5, 40000
+    ['0:v:0'], F * 25 * 5, 40000, 1, { session: opts?.session || null, priority: opts?.priority || 'low' }
   );
   const nFrames = Math.floor(buf.length / F);
   if (nFrames < 80) throw new Error('short video');
@@ -1259,6 +1408,7 @@ async function pickSiblingSyncRef(session, candidate, resolvedDub) {
     return Boolean(vidLangName && nm.includes(vidLangName));
   });
   if (!hit) return null;
+  if (session?._aborted || session?._disposed) return null;
   try {
     const [rawDur, seekMeta] = await Promise.all([
       runProc(FFPROBE, [
@@ -1267,8 +1417,8 @@ async function pickSiblingSyncRef(session, candidate, resolvedDub) {
         '-show_entries', 'format=duration',
         '-of', 'json',
         hit.url,
-      ], { timeout: 6500 }).catch(() => '{}'),
-      resolveAudioSourceMeta(hit.url, candidate.headers, 0),
+      ], { timeout: 6500, session, priority: 'low' }).catch(() => '{}'),
+      resolveAudioSourceMeta(hit.url, candidate.headers, 0, null, { session, priority: 'low' }),
     ]);
     const sibDur = Number(JSON.parse(rawDur || '{}')?.format?.duration) || 0;
     return { url: hit.url, seekMeta, sibDur };
@@ -1294,7 +1444,10 @@ const PAL_UP_24 = 25 / 24;                     // 1.04166667 (25fps dub vs 24.00
 const PAL_DOWN_NTSC = (24000 / 1001) / 25;     // 0.95904096 (23.976fps dub vs 25fps video)
 const PAL_DOWN_24 = 24 / 25;                   // 0.96000000 (24.000fps dub vs 25fps video)
 
-async function probeDubTiming(dub, resolvedDub) {
+async function probeDubTiming(dub, resolvedDub, opts = {}) {
+  const session = opts?.session || null;
+  const priority = opts?.priority || 'low';
+  if (session && session._aborted) return { dubDuration: 0, dubFps: 0, dubChannels: 0 };
   let dubDuration = 0;
   let dubFps = 0;
   let dubChannels = 0;
@@ -1302,7 +1455,7 @@ async function probeDubTiming(dub, resolvedDub) {
   const masterFr = (resolvedDub && Number.isFinite(resolvedDub.masterFrameRate) && resolvedDub.masterFrameRate > 0)
     ? resolvedDub.masterFrameRate
     : 0;
-  const needVidProbe = !masterFr && Boolean(resolvedDub && resolvedDub.lowestVideoVariantUrl && resolvedDub.lowestVideoVariantUrl !== target);
+  const needVidProbe = !masterFr && !isLowMemAndroid() && Boolean(resolvedDub && resolvedDub.lowestVideoVariantUrl && resolvedDub.lowestVideoVariantUrl !== target);
   const [mainProbe, vidProbe] = await Promise.all([
     (async () => {
       try {
@@ -1312,7 +1465,7 @@ async function probeDubTiming(dub, resolvedDub) {
           '-show_entries', 'format=duration:stream=codec_type,r_frame_rate,avg_frame_rate,channels',
           '-of', 'json',
           target,
-        ], { timeout: 9000 });
+        ], { timeout: 9000, session, priority });
         return JSON.parse(raw || '{}');
       } catch { return null; }
     })(),
@@ -1324,7 +1477,7 @@ async function probeDubTiming(dub, resolvedDub) {
           '-show_entries', 'stream=codec_type,r_frame_rate,avg_frame_rate',
           '-of', 'json',
           resolvedDub.lowestVideoVariantUrl,
-        ], { timeout: 7500 });
+        ], { timeout: 7500, session, priority });
         return JSON.parse(rawVid || '{}');
       } catch { return null; }
     })() : Promise.resolve(null),
@@ -1384,13 +1537,21 @@ async function measureDubOffset(session, dub, candidate = dub) {
     || (session.info?.height || 0) >= 1440
     || (isLikelyHlsInput(origAudUrl) && (session.info?.height || 0) >= 1080)
   );
-  const origWinLen = dur < 400 ? Math.max(16, Math.floor(dur * 0.15)) : (heavyVideoSource ? 18 : 26);
+  if (session?._aborted || session?._disposed) {
+    return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
+  }
+  const lowMem = isLowMemAndroid();
+  const origWinLen = lowMem
+    ? (dur < 400 ? Math.max(14, Math.floor(dur * 0.14)) : (heavyVideoSource ? 14 : 20))
+    : (dur < 400 ? Math.max(16, Math.floor(dur * 0.15)) : (heavyVideoSource ? 18 : 26));
   const starts = dur < 900
     ? [Math.max(28, Math.floor(dur * 0.14)), Math.max(70, Math.floor(dur * 0.48))]
-    : (dur >= 1100 ? [75, 340, 720] : [65, 420]);
+    : (lowMem ? [75, 420] : (dur >= 1100 ? [75, 340, 720] : [65, 420]));
   const maxLagSec = 24;
   const resolvedDub = await resolveDubInputUrl(candidate).catch(() => ({ url: candidate.url, audioOnly: false, aidx: null }));
-  // Pick exact numeric audio track index for original video (prefer matching video langCode or eng)
+  if (session?._aborted || session?._disposed) {
+    return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
+  }
   let origAudIdx = 0;
   if (!hasSepOrigAud && Array.isArray(session.info?.audios) && session.info.audios.length > 1) {
     const wantOrig = iso3(session.video.langCode);
@@ -1399,14 +1560,29 @@ async function measureDubOffset(session, dub, candidate = dub) {
   }
   const dubAudIdx = resolvedDub.aidx !== null ? resolvedDub.aidx : 0;
   const origAudHeaders = (hasSepOrigAud && session.info?.audios?.[0]?.headers) || session.video.headers;
-  const [timing, origSeekMeta, dubSeekMeta, rawSiblingRef] = await Promise.all([
-    probeDubTiming(candidate, resolvedDub).catch(() => ({ dubDuration: 0, dubFps: 0, dubChannels: 0 })),
-    hasSepOrigAud
-      ? resolveAudioSourceMeta(origAudUrl, origAudHeaders, 0)
-      : Promise.resolve({ baseStartTime: Number.isFinite(session.info?.startTime) ? session.info.startTime : 0, hasDiscontinuity: false }),
-    resolveAudioSourceMeta(resolvedDub.url, candidate.headers, dubAudIdx, resolvedDub.hasDiscontinuity),
-    pickSiblingSyncRef(session, candidate, resolvedDub),
-  ]);
+  const syncRunOpts = { session, priority: 'low' };
+  let timing, origSeekMeta, dubSeekMeta, rawSiblingRef;
+  if (lowMem) {
+    timing = await probeDubTiming(candidate, resolvedDub, syncRunOpts).catch(() => ({ dubDuration: 0, dubFps: 0, dubChannels: 0 }));
+    if (session?._aborted || session?._disposed) return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
+    origSeekMeta = hasSepOrigAud
+      ? await resolveAudioSourceMeta(origAudUrl, origAudHeaders, 0, null, syncRunOpts)
+      : { baseStartTime: Number.isFinite(session.info?.startTime) ? session.info.startTime : 0, hasDiscontinuity: false };
+    dubSeekMeta = await resolveAudioSourceMeta(resolvedDub.url, candidate.headers, dubAudIdx, resolvedDub.hasDiscontinuity, syncRunOpts);
+    rawSiblingRef = await pickSiblingSyncRef(session, candidate, resolvedDub);
+  } else {
+    [timing, origSeekMeta, dubSeekMeta, rawSiblingRef] = await Promise.all([
+      probeDubTiming(candidate, resolvedDub, syncRunOpts).catch(() => ({ dubDuration: 0, dubFps: 0, dubChannels: 0 })),
+      hasSepOrigAud
+        ? resolveAudioSourceMeta(origAudUrl, origAudHeaders, 0, null, syncRunOpts)
+        : Promise.resolve({ baseStartTime: Number.isFinite(session.info?.startTime) ? session.info.startTime : 0, hasDiscontinuity: false }),
+      resolveAudioSourceMeta(resolvedDub.url, candidate.headers, dubAudIdx, resolvedDub.hasDiscontinuity, syncRunOpts),
+      pickSiblingSyncRef(session, candidate, resolvedDub),
+    ]);
+  }
+  if (session?._aborted || session?._disposed) {
+    return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
+  }
   const siblingRef = (rawSiblingRef && !(timing.dubDuration > 30 && rawSiblingRef.sibDur > 30 && Math.abs(rawSiblingRef.sibDur - timing.dubDuration) > 3.5))
     ? rawSiblingRef
     : null;
@@ -1422,9 +1598,12 @@ async function measureDubOffset(session, dub, candidate = dub) {
       const origVidUrl = session.video.mediaUrl || session.video.url;
       const p = (kind === 'a'
         ? (canUseFastHlsSlice
-            ? decodeHlsSegsFeatures(session, win, wLen, origAudIdx).catch(() => decodeAudioFeatures(origAudUrl, origAudHeaders, win, wLen, origAudIdx, 1.0, origSeekMeta))
-            : decodeAudioFeatures(origAudUrl, origAudHeaders, win, wLen, hasSepOrigAud ? 0 : origAudIdx, 1.0, origSeekMeta))
-        : decodeVideoMotion(origVidUrl, session.video.headers, win, wLen)
+            ? decodeHlsSegsFeatures(session, win, wLen, origAudIdx).catch((e) => {
+                if (session?._aborted || (lowMem && /payload too large/i.test(String(e?.message || '')))) throw e;
+                return decodeAudioFeatures(origAudUrl, origAudHeaders, win, wLen, origAudIdx, 1.0, origSeekMeta, syncRunOpts);
+              })
+            : decodeAudioFeatures(origAudUrl, origAudHeaders, win, wLen, hasSepOrigAud ? 0 : origAudIdx, 1.0, origSeekMeta, syncRunOpts))
+        : decodeVideoMotion(origVidUrl, session.video.headers, win, wLen, syncRunOpts)
       ).catch((err) => {
         if (session._syncCache && session._syncCache.get(k) === p) session._syncCache.delete(k);
         throw err;
@@ -1435,24 +1614,35 @@ async function measureDubOffset(session, dub, candidate = dub) {
   };
 
   const decodeDubSyncWindow = async (dubStart, dubDur, tempo) => {
+    if (session?._aborted || session?._disposed) throw new Error('mux session aborted');
     if (siblingRef?.url) {
       try {
-        return await decodeAudioFeatures(siblingRef.url, candidate.headers, dubStart, dubDur, 0, tempo, siblingRef.seekMeta);
-      } catch {}
+        return await decodeAudioFeatures(siblingRef.url, candidate.headers, dubStart, dubDur, 0, tempo, siblingRef.seekMeta, syncRunOpts);
+      } catch (e) {
+        if (session?._aborted) throw e;
+      }
     }
-    return decodeAudioFeatures(resolvedDub.url, candidate.headers, dubStart, dubDur, dubAudIdx, tempo, dubSeekMeta);
+    return decodeAudioFeatures(resolvedDub.url, candidate.headers, dubStart, dubDur, dubAudIdx, tempo, dubSeekMeta, syncRunOpts);
   };
 
   const probeWindowAtTempo = async (rawWin, tempo) => {
+    if (session?._aborted || session?._disposed) throw new Error('mux session aborted');
     const maxStart = Math.max(28, dur - origWinLen - 12);
     const win = Math.max(26, Math.min(Math.round(rawWin), maxStart));
     const padBefore = Math.min(maxLagSec, win);
     const dubStart = Math.max(0, win - padBefore);
     const dubDur = origWinLen + padBefore + maxLagSec;
-    const [oa, da] = await Promise.all([
-      origFeat('a', win, origWinLen),
-      decodeDubSyncWindow(dubStart, dubDur, tempo),
-    ]);
+    let oa, da;
+    if (lowMem) {
+      oa = await origFeat('a', win, origWinLen);
+      if (session?._aborted || session?._disposed) throw new Error('mux session aborted');
+      da = await decodeDubSyncWindow(dubStart, dubDur, tempo);
+    } else {
+      [oa, da] = await Promise.all([
+        origFeat('a', win, origWinLen),
+        decodeDubSyncWindow(dubStart, dubDur, tempo),
+      ]);
+    }
     const corr = correlateAsymmetric(oa, da, win, dubStart, maxLagSec, FRAME_SEC);
     return { method: 'audio', win, t: Math.round(win + origWinLen * 0.5), ...corr };
   };
@@ -1463,8 +1653,11 @@ async function measureDubOffset(session, dub, candidate = dub) {
     return probeWindowAtTempo(startWin, useTempo);
   };
 
-  const allowVideoMotion = !resolvedDub.audioOnly && (session.info?.height || 1080) <= 1080;
-  const maxTemposToTry = hasProvenFpsRatio ? 2 : 3;
+  const allowVideoMotion = !lowMem && !resolvedDub.audioOnly && (session.info?.height || 1080) <= 1080;
+  const primaryGapSec = timing.dubDuration > 60 ? Math.abs(dur - timing.dubDuration * primary) : 0;
+  const maxTemposToTry = lowMem
+    ? (hasProvenFpsRatio || primaryGapSec > 35 ? 2 : 1)
+    : (hasProvenFpsRatio ? 2 : 3);
   let bestPrimaryFallback = null;
   let bestDeferredVerdict = null;
   const considerFallback = (r, tempo) => {
@@ -1474,16 +1667,37 @@ async function measureDubOffset(session, dub, candidate = dub) {
     if (!bestPrimaryFallback || r.z > bestPrimaryFallback.z) bestPrimaryFallback = r;
   };
   for (let ti = 0; ti < Math.min(tempos.length, maxTemposToTry); ti++) {
+    if (session?._aborted || session?._disposed) {
+      return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
+    }
     const tempo = tempos[ti];
     const requireMultiWindow = !hasProvenFpsRatio && Math.abs(tempo - 1.0) > 0.001;
     const durationGapSec = timing.dubDuration > 60 ? Math.abs(dur - timing.dubDuration * tempo) : 0;
     const results = [];
-    const settled = await Promise.allSettled(starts.map((win) => probeWindowAtTempo(win, tempo)));
-    for (const r of settled) {
-      if (r.status === 'fulfilled') {
-        results.push(r.value);
-        considerFallback(r.value, tempo);
+    if (lowMem) {
+      for (const win of starts) {
+        if (session?._aborted || session?._disposed) {
+          return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
+        }
+        try {
+          const val = await probeWindowAtTempo(win, tempo);
+          results.push(val);
+          considerFallback(val, tempo);
+        } catch (e) {
+          if (session?._aborted) return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
+        }
       }
+    } else {
+      const settled = await Promise.allSettled(starts.map((win) => probeWindowAtTempo(win, tempo)));
+      for (const r of settled) {
+        if (r.status === 'fulfilled') {
+          results.push(r.value);
+          considerFallback(r.value, tempo);
+        }
+      }
+    }
+    if (session?._aborted || session?._disposed) {
+      return { ok: false, delayMs: 0, tempo: 1.0, reason: 'aborted' };
     }
     let verdict = evaluateSyncWindows(results, { requireMultiWindow, hasProvenFpsRatio, durationGapSec });
     if (verdict.ok) {
@@ -1504,10 +1718,11 @@ async function measureDubOffset(session, dub, candidate = dub) {
     if (allowVideoMotion && Math.abs(tempo - 1.0) < 0.001) {
       const motionWinLen = 40;
       for (const win of starts) {
+        if (session?._aborted || session?._disposed) break;
         try {
           const vidCorr = correlateSeries(
             await origFeat('v', win, motionWinLen),
-            await decodeVideoMotion(candidate.url, candidate.headers, win, motionWinLen),
+            await decodeVideoMotion(candidate.url, candidate.headers, win, motionWinLen, syncRunOpts),
             maxLagSec,
             VIDEO_FRAME_SEC
           );
@@ -1710,7 +1925,7 @@ async function tryParseUpstreamHls(url, rawHeaders) {
 }
 
 // ---------- FFprobe Video & Dub Inspection ----------
-async function probeMedia(url, rawHeaders) {
+async function probeMedia(url, rawHeaders, opts = {}) {
   const args = [
     '-v', 'error',
     ...buildFfprobeHeaderArgs(url, rawHeaders),
@@ -1718,7 +1933,11 @@ async function probeMedia(url, rawHeaders) {
     '-of', 'json',
     url,
   ];
-  const raw = await runProc(FFPROBE, args, { timeout: isLocalTorStreamUrl(url) ? 40000 : 35000 });
+  const raw = await runProc(FFPROBE, args, {
+    timeout: isLocalTorStreamUrl(url) ? 40000 : 35000,
+    session: opts?.session || null,
+    priority: opts?.priority || 'high',
+  });
   const j = JSON.parse(raw || '{}');
   const streams = Array.isArray(j.streams) ? j.streams : [];
   const videoStreams = streams.filter((s) => s.codec_type === 'video');
@@ -1774,7 +1993,7 @@ const MAX_AUDIO_META_CACHE = 256;
 const audioSourceMetaCache = new Map();
 const TRANSIENT_PROBE_RETRY_MS = 15000;
 
-function resolveAudioSourceMeta(url, headers, aidx = 0, knownDiscontinuity = null) {
+function resolveAudioSourceMeta(url, headers, aidx = 0, knownDiscontinuity = null, opts = {}) {
   const u = String(url || '');
   const idx = Number.isInteger(aidx) && aidx >= 0 ? aidx : 0;
   if (!u) return Promise.resolve({ baseStartTime: null, hasDiscontinuity: false });
@@ -1785,6 +2004,9 @@ function resolveAudioSourceMeta(url, headers, aidx = 0, knownDiscontinuity = nul
     const oldestKey = audioSourceMetaCache.keys().next().value;
     if (oldestKey !== undefined) audioSourceMetaCache.delete(oldestKey);
   }
+  const session = opts?.session || null;
+  const priority = opts?.priority || 'normal';
+  let abortedProbe = false;
   const entry = { expiresAt: 0, promise: null };
   entry.promise = (async () => {
     const probeStartPromise = (async () => {
@@ -1795,7 +2017,7 @@ function resolveAudioSourceMeta(url, headers, aidx = 0, knownDiscontinuity = nul
           '-show_entries', 'stream=codec_type,start_time:format=start_time',
           '-of', 'json',
           u,
-        ], { timeout: 10000 });
+        ], { timeout: 10000, session, priority });
         const j = JSON.parse(raw || '{}');
         const streams = Array.isArray(j.streams) ? j.streams : [];
         const audios = streams.filter((s) => s.codec_type === 'audio');
@@ -1804,6 +2026,7 @@ function resolveAudioSourceMeta(url, headers, aidx = 0, knownDiscontinuity = nul
         if (streamStart !== null) return streamStart;
         return parseSignedStartTime(j.format?.start_time);
       } catch {
+        if (session && session._aborted) abortedProbe = true;
         return null;
       }
     })();
@@ -1825,7 +2048,9 @@ function resolveAudioSourceMeta(url, headers, aidx = 0, knownDiscontinuity = nul
       return false;
     })();
     const [baseStartTime, hasDiscontinuity] = await Promise.all([probeStartPromise, discPromise]);
-    if (baseStartTime === null) {
+    if (abortedProbe) {
+      if (audioSourceMetaCache.get(key) === entry) audioSourceMetaCache.delete(key);
+    } else if (baseStartTime === null) {
       entry.expiresAt = Date.now() + TRANSIENT_PROBE_RETRY_MS;
     }
     return { baseStartTime, hasDiscontinuity };
@@ -2003,7 +2228,7 @@ async function resolveDubInputUrl(cand) {
 const MAX_DUB_AIDX_CACHE = 256;
 const dubAudioIndexCache = new Map();
 
-async function resolveDubAudioIndex(dub) {
+async function resolveDubAudioIndex(dub, opts = {}) {
   const u = String(dub?.url || '');
   const langKey = String(dub?.langCode || '').toLowerCase();
   if (!u) return 0;
@@ -2014,6 +2239,8 @@ async function resolveDubAudioIndex(dub) {
     const oldestKey = dubAudioIndexCache.keys().next().value;
     if (oldestKey !== undefined) dubAudioIndexCache.delete(oldestKey);
   }
+  const session = opts?.session || null;
+  const priority = opts?.priority || 'high';
   const entry = { expiresAt: 0, promise: null };
   entry.promise = (async () => {
     try {
@@ -2025,7 +2252,7 @@ async function resolveDubAudioIndex(dub) {
         '-of', 'json',
         u,
       ];
-      const raw = await runProc(FFPROBE, args, { timeout: 8000 });
+      const raw = await runProc(FFPROBE, args, { timeout: 8000, session, priority });
       const j = JSON.parse(raw || '{}');
       const arr = Array.isArray(j.streams) ? j.streams : [];
       if (arr.length <= 1) return 0;
@@ -2039,7 +2266,11 @@ async function resolveDubAudioIndex(dub) {
       });
       return idx >= 0 ? idx : 0;
     } catch {
-      entry.expiresAt = Date.now() + TRANSIENT_PROBE_RETRY_MS;
+      if (session && session._aborted) {
+        if (dubAudioIndexCache.get(key) === entry) dubAudioIndexCache.delete(key);
+      } else {
+        entry.expiresAt = Date.now() + TRANSIENT_PROBE_RETRY_MS;
+      }
       return 0;
     }
   })();
@@ -2147,7 +2378,7 @@ function makeSilenceSegment(tsOffsetSec, durSec, channels = 2) {
     '-output_ts_offset', tsOffsetSec.toFixed(3),
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
-  ], { timeout: 15000, binary: true, expectTs: true });
+  ], { timeout: 15000, binary: true, expectTs: true, priority: 'high' });
   silentCache.set(key, p);
   p.catch(() => {
     if (silentCache.get(key) === p) silentCache.delete(key);
@@ -2159,7 +2390,7 @@ function makeSilenceSegment(tsOffsetSec, durSec, channels = 2) {
   return p;
 }
 
-function cachedBuild(file, kind, fn) {
+function cachedBuild(file, kind, fn, priority = 'high') {
   if (pendingSegs.has(file)) return pendingSegs.get(file);
   const readValidCached = async () => {
     try {
@@ -2176,7 +2407,7 @@ function cachedBuild(file, kind, fn) {
   const p = (async () => {
     const fastHit = await readValidCached();
     if (fastHit) return fastHit;
-    const release = await acquireSlot(kind);
+    const release = await acquireSlot(kind, priority);
     try {
       const hitAfterSlot = await readValidCached();
       if (hitAfterSlot) return hitAfterSlot;
@@ -2249,7 +2480,7 @@ async function probeLocalSegment(filePath) {
     '-v', 'error', '-show_entries',
     'format=start_time,duration:stream=codec_type,codec_name,start_time,duration',
     '-of', 'json', filePath,
-  ], { timeout: 6000, maxBytes: 1024 * 1024 });
+  ], { timeout: 6000, maxBytes: 1024 * 1024, priority: 'high' });
   const j = JSON.parse(raw || '{}');
   const v = (Array.isArray(j.streams) ? j.streams : []).find((s) => s.codec_type === 'video');
   if (!v) throw new Error('segment has no video stream');
@@ -2261,13 +2492,13 @@ async function probeLocalSegment(filePath) {
   return { start, end: start + dur, dur, codec: normalizeCodec(v.codec_name) };
 }
 
-async function probeAudioChannelCount(url, headers, audioIndex = 0) {
+async function probeAudioChannelCount(url, headers, audioIndex = 0, opts = {}) {
   try {
     const raw = await runProc(FFPROBE, [
       '-v', 'error', ...buildFfprobeHeaderArgs(url, headers),
       '-select_streams', 'a:' + audioIndex, '-show_entries', 'stream=channels',
       '-of', 'default=noprint_wrappers=1:nokey=1', url,
-    ], { timeout: 8000, maxBytes: 1024 * 1024 });
+    ], { timeout: 8000, maxBytes: 1024 * 1024, session: opts?.session || null, priority: opts?.priority || 'high' });
     return Number(String(raw).trim().split(/\s+/)[0]) || 0;
   } catch { return 0; }
 }
@@ -2332,6 +2563,7 @@ function abortMuxSession(session, reason = 'aborted') {
   session._aborted = true;
   session._abortGen = (session._abortGen || 0) + 1;
   stopRollingWorker(session);
+  cancelQueuedProcsForSession(session);
   if (session._activeProcs instanceof Set) {
     for (const p of [...session._activeProcs]) {
       try { p.kill('SIGKILL'); } catch {}
@@ -2731,7 +2963,7 @@ async function buildSingleVideoSegmentCopy(session, n) {
     '-copyts',
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
-  ], { timeout: 25000, binary: true, expectTs: true, session });
+  ], { timeout: 25000, binary: true, expectTs: true, session, priority: 'high' });
   const temp = segFile(session, 'v' + n + '.validate-' + process.pid + '-' + Date.now() + '.ts');
   try {
     fs.writeFileSync(temp, buf);
@@ -2768,7 +3000,7 @@ async function buildVideoSegmentFallbackTranscode(session, n) {
     '-output_ts_offset', tsOff.toFixed(3),
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
-  ], { timeout: 120000, binary: true, expectTs: true, session });
+  ], { timeout: 120000, binary: true, expectTs: true, session, priority: 'high' });
 }
 
 async function validateSequentialCachedVideo(session, n, file) {
@@ -2800,15 +3032,18 @@ async function buildVideoSegmentRequest(session, n, opts = {}) {
   if (!session.hls) await validateSequentialCachedVideo(session, n, file);
 
   if (session.hls) {
-    // Prefetch next HLS segments (cap to 1 on low-mem Android TV)
-    const hlsPrefetch = isLowMemAndroid() ? 1 : 2;
-    for (let k = 1; k <= hlsPrefetch; k++) {
-      if (n + k < segCount(session)) {
-        const pf = segFile(session, 'v' + (n + k) + '.ts');
-        if (!fs.existsSync(pf)) fetchHlsVideoSegment(session, n + k).catch(() => {});
+    const reqPriority = opts.warmup ? 'normal' : 'high';
+    const curBuf = await fetchHlsVideoSegment(session, n, { priority: reqPriority });
+    if (!opts.warmup && !session._aborted && curBuf && curBuf.length > 0) {
+      const hlsPrefetch = isLowMemAndroid() ? 1 : 2;
+      for (let k = 1; k <= hlsPrefetch; k++) {
+        if (n + k < segCount(session)) {
+          const pf = segFile(session, 'v' + (n + k) + '.ts');
+          if (!fs.existsSync(pf)) fetchHlsVideoSegment(session, n + k, { priority: 'normal' }).catch(() => {});
+        }
       }
     }
-    return fetchHlsVideoSegment(session, n);
+    return curBuf;
   }
 
   // Direct MP4/MKV: prefer lossless -c:v copy rolling worker for H.264/HEVC
@@ -2850,7 +3085,13 @@ async function getVideoSegment(session, n, opts = {}) {
   const promise = buildVideoSegmentRequest(session, n, opts);
   const wrapped = promise.then(
     (buf) => {
-      if (!opts.warmup && buf && buf.length > 0) session._lastVideoServedOkAt = Date.now();
+      if (!opts.warmup && buf && buf.length > 0) {
+        const wasFirst = !session._lastVideoServedOkAt;
+        session._lastVideoServedOkAt = Date.now();
+        if (wasFirst && isLowMemAndroid() && !session._syncStarted && !session._aborted && !session._disposed) {
+          setTimeout(() => { if (!session._disposed && !session._aborted) startAllSyncMeasurements(session); }, 400).unref?.();
+        }
+      }
       return buf;
     },
     async (err) => {
@@ -2943,10 +3184,11 @@ function buildFmp4ToTsArgs(vcodec, hlsCodecs = '', encArgs = null) {
   ];
 }
 
-function fetchHlsVideoSegment(session, n) {
+function fetchHlsVideoSegment(session, n, { priority = 'high' } = {}) {
   const win = segWindow(session, n);
   const file = segFile(session, 'v' + n + '.ts');
   return cachedBuild(file, 'v', async () => {
+    if (session?._aborted) throw new Error('mux session aborted');
     const headers = buildFetchHeaders(session.video.headers);
     const mapUrl = win.hlsItem?.mapUrl || '';
     const initBuf = mapUrl ? await getHlsInitBuf(session, mapUrl) : null;
@@ -2987,6 +3229,7 @@ function fetchHlsVideoSegment(session, n) {
         inputBuf: Buffer.concat([initBuf, raw]),
         expectTs: true,
         session,
+        priority,
       });
     }
     if (session.hls.separateAudio.length > 0) {
@@ -3003,12 +3246,12 @@ function fetchHlsVideoSegment(session, n) {
         '-c:v', 'copy', '-copyts',
         '-muxdelay', '0', '-muxpreload', '0',
         '-f', 'mpegts', 'pipe:1',
-      ], { timeout: 25000, binary: true, inputBuf: raw, expectTs: true, session });
+      ], { timeout: 25000, binary: true, inputBuf: raw, expectTs: true, session, priority });
     } catch {
       if (!isMpegTsBuffer(raw)) throw new Error('upstream HLS segment is not MPEG-TS');
       return raw;
     }
-  });
+  }, priority);
 }
 
 // ---------- Original Audio Extraction ----------
@@ -3133,7 +3376,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
         '-map', '0:a:' + effectiveTrackIdx + '?', '-vn', '-sn', '-dn',
         '-c:a', 'aac', '-b:a', bitrate, '-ac', String(channels), '-ar', '48000',
         '-copyts', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
-      ], { timeout: 30000, binary: true, inputBuf: raw, expectTs: true, session });
+      ], { timeout: 30000, binary: true, inputBuf: raw, expectTs: true, session, priority: 'high' });
     }
     const sepAud = session.info?.audios && session.info.audios[effectiveTrackIdx];
     const audSrcUrl = (sepAud && sepAud.url) ? sepAud.url : (session.video.mediaUrl || session.video.url);
@@ -3170,7 +3413,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
               '-c:a', 'aac', '-b:a', bitrate, '-ac', String(channels), '-ar', '48000',
               '-output_ts_offset', tsOff.toFixed(3),
               '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
-            ], { timeout: 25000, binary: true, inputBuf: raw, expectTs: true, session });
+            ], { timeout: 25000, binary: true, inputBuf: raw, expectTs: true, session, priority: 'high' });
             if (fastBuf && fastBuf.length >= (isLast ? 512 : 4096)) return fastBuf;
           }
         }
@@ -3181,7 +3424,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
     let baseStartTime = Number.isFinite(session.info?.startTime) ? session.info.startTime : 0;
     let hasDiscontinuity = false;
     if (sepAud && sepAud.url) {
-      const meta = await resolveAudioSourceMeta(audSrcUrl, audHeaders, 0);
+      const meta = await resolveAudioSourceMeta(audSrcUrl, audHeaders, 0, null, { session, priority: 'high' });
       baseStartTime = meta.baseStartTime;
       hasDiscontinuity = Boolean(meta.hasDiscontinuity);
     }
@@ -3201,7 +3444,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
         '-af', af,
         '-output_ts_offset', tsOff.toFixed(3),
         '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
-      ], { timeout: 30000, binary: true, expectTs: true, session });
+      ], { timeout: 30000, binary: true, expectTs: true, session, priority: 'high' });
     }
     const input = buildFfmpegInputArgs(audSrcUrl, audHeaders, ['-ss', win.start.toFixed(3)]);
     const fallbackAf = [
@@ -3216,7 +3459,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
       '-af', fallbackAf,
       '-output_ts_offset', tsOff.toFixed(3),
       '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
-    ], { timeout: 30000, binary: true, expectTs: true, session });
+    ], { timeout: 30000, binary: true, expectTs: true, session, priority: 'high' });
   };
   return cachedBuild(file, 'a', async () => {
     const st = resolveOrigState();
@@ -3372,16 +3615,21 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
         markFakeDub(state.url, state.langCode || dub.langCode);
         console.log('[MUX-FAKE-DUB]', session.id, state.provider || dub.provider, '(' + (state.langCode || dub.langCode) + ') matches original video audio (peaks=' + peaksStr + ')');
       }
+      if (session._aborted || session._disposed) {
+        return { delayMs: state._delayMs, tempo: state._tempo };
+      }
       const shouldTrySyncFallback = !candidate && Array.isArray(dub.fallbacks) && dub.fallbacks.length > 0 && !dub._triedSyncFallbacks
         && (r.identicalToOrig || (!r.ok && /no correlation|duration mismatch/i.test(String(r.reason || ''))));
       if (shouldTrySyncFallback) {
         dub._triedSyncFallbacks = true;
-        const maxFb = Math.min(r.identicalToOrig ? 3 : 2, dub.fallbacks.length);
+        const maxFb = Math.min(isLowMemAndroid() ? (r.identicalToOrig ? 2 : 1) : (r.identicalToOrig ? 3 : 2), dub.fallbacks.length);
         for (let fi = 0; fi < maxFb; fi++) {
+          if (session._aborted || session._disposed) break;
           const fbCand = dub.fallbacks[fi];
           if (!fbCand || !fbCand.url || (Number(fbCand._deadUntil) || 0) > Date.now()) continue;
           try {
             const fbR = await measureDubOffset(session, dub, fbCand);
+            if (session._aborted || session._disposed) break;
             fbCand._syncResult = fbR;
             fbCand._syncDone = true;
             fbCand._delayMs = fbR.ok ? fbR.delayMs : 0;
@@ -3576,14 +3824,14 @@ function schedulePiecewiseAnchorWarmup(session, cand) {
   })().catch(() => {});
 }
 
-async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo = 1.0, channels = 2, isLast = false, timeoutMs = 20000, session = null) {
+async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo = 1.0, channels = 2, isLast = false, timeoutMs = 20000, session = null, priority = 'high') {
   if (shiftSec >= win.end - 0.005) {
     return makeSilenceSegment(tsOff, win.dur, channels);
   }
   const resolved = await resolveDubInputUrl(cand);
   const targetUrl = resolved.url || cand.url;
-  const aidx = resolved.aidx !== null ? resolved.aidx : await resolveDubAudioIndex(targetUrl === cand.url ? cand : { ...cand, url: targetUrl });
-  const sourceMeta = await resolveAudioSourceMeta(targetUrl, cand.headers, aidx, resolved.hasDiscontinuity);
+  const aidx = resolved.aidx !== null ? resolved.aidx : await resolveDubAudioIndex(targetUrl === cand.url ? cand : { ...cand, url: targetUrl }, { session, priority });
+  const sourceMeta = await resolveAudioSourceMeta(targetUrl, cand.headers, aidx, resolved.hasDiscontinuity, { session, priority });
   const baseStartTime = sourceMeta.baseStartTime;
   const hasDiscontinuity = Boolean(sourceMeta.hasDiscontinuity);
   const safeTempo = (Number.isFinite(tempo) && tempo >= 0.5 && tempo <= 2.0) ? tempo : 1.0;
@@ -3627,7 +3875,7 @@ async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo 
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
   ];
-  const buf = await runProc(FFMPEG, ffArgs, { timeout: timeoutMs, binary: true, expectTs: true, session });
+  const buf = await runProc(FFMPEG, ffArgs, { timeout: timeoutMs, binary: true, expectTs: true, session, priority });
   if (!isLast && (!buf || buf.length < 4096)) {
     throw new Error('dub audio truncated (' + (buf ? buf.length : 0) + 'B)');
   }
@@ -3712,10 +3960,14 @@ async function getDubAudioSegment(session, dubIdx, n) {
   if (startupProbe) {
     return { buf: await makeSilenceSegment(tsOff, win.dur, dub._outChannels || 2), noStore: true };
   }
-  const primarySync = startSyncMeasurement(session, dubIdx, activeInfo.cand === dub ? null : activeInfo.cand);
-  const primaryTimeout = isDefault ? 18000 : 4500;
-  if (!activeInfo.cand._syncDone) {
-    await Promise.race([primarySync, new Promise((resolve) => setTimeout(resolve, primaryTimeout))]);
+  const lowMem = isLowMemAndroid();
+  const coldStartNoSyncWait = lowMem && n <= 1 && !activeInfo.cand._syncDone && !session._lastVideoServedOkAt;
+  if (!coldStartNoSyncWait) {
+    const primarySync = startSyncMeasurement(session, dubIdx, activeInfo.cand === dub ? null : activeInfo.cand);
+    const primaryTimeout = lowMem ? (isDefault ? 3500 : 2000) : (isDefault ? 18000 : 4500);
+    if (!activeInfo.cand._syncDone) {
+      await Promise.race([primarySync, new Promise((resolve) => setTimeout(resolve, primaryTimeout))]);
+    }
   }
   activeInfo = pickActiveCand();
   const activeCandForCache = activeInfo.cand;
@@ -3734,7 +3986,8 @@ async function getDubAudioSegment(session, dubIdx, n) {
   if (activeSyncDone && fs.existsSync(file) && fs.statSync(file).size > 0) {
     if (isMpegTsFile(file)) {
       session._lastDubServedOkAt = Date.now();
-      for (let k = 1; k <= 2; k++) if (n + k < segCount(session)) prefetchDubSegment(session, dubIdx, n + k);
+      const dubPrefetch = lowMem ? 1 : 2;
+      for (let k = 1; k <= dubPrefetch; k++) if (n + k < segCount(session)) prefetchDubSegment(session, dubIdx, n + k);
       return fs.readFileSync(file);
     }
     try { fs.unlinkSync(file); } catch {}
@@ -3748,9 +4001,11 @@ async function getDubAudioSegment(session, dubIdx, n) {
     for (let k = 0; k < ordered.length; k++) {
       const { ci, cand } = ordered[k];
       if (!cand || !cand.url) continue;
-      const syncPromise = startSyncMeasurement(session, dubIdx, cand === dub ? null : cand);
-      if (!cand._syncDone && cand !== dub) {
-        await Promise.race([syncPromise, new Promise((resolve) => setTimeout(resolve, isDefault ? 6000 : 3500))]);
+      if (!coldStartNoSyncWait) {
+        const syncPromise = startSyncMeasurement(session, dubIdx, cand === dub ? null : cand);
+        if (!cand._syncDone && cand !== dub) {
+          await Promise.race([syncPromise, new Promise((resolve) => setTimeout(resolve, lowMem ? 2000 : (isDefault ? 6000 : 3500)))]);
+        }
       }
       const syncSettled = !!cand._syncDone;
       const delayMs = syncSettled ? await resolveSegmentDelayMs(session, cand, segCenterSec, true) : 0;
@@ -3759,7 +4014,7 @@ async function getDubAudioSegment(session, dubIdx, n) {
       const hasMoreFallbacks = k + 1 < ordered.length && !ordered[k + 1].cooled;
       const segTimeoutMs = hasMoreFallbacks ? 10000 : (isDefault ? 20000 : 14000);
       try {
-        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, tempo, channels, isLast, segTimeoutMs, session);
+        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, tempo, channels, isLast, segTimeoutMs, session, 'high');
         if (!isMpegTsBuffer(buf)) throw new Error('invalid MPEG-TS dub segment');
         cand._failCount = 0;
         cand._deadUntil = 0;
@@ -3808,7 +4063,8 @@ async function getDubAudioSegment(session, dubIdx, n) {
     const result = await cachedBuild(file, 'a', buildFn);
     if (result?.noStore) return result;
     if (result && !result.noStore) session._lastDubServedOkAt = Date.now();
-    for (let k = 1; k <= 2; k++) if (n + k < segCount(session)) prefetchDubSegment(session, dubIdx, n + k);
+    const dubPrefetch = lowMem ? 1 : 2;
+    for (let k = 1; k <= dubPrefetch; k++) if (n + k < segCount(session)) prefetchDubSegment(session, dubIdx, n + k);
     return result;
   } catch (err) {
     if (session._aborted) throw err;
@@ -3843,7 +4099,7 @@ function prefetchDubSegment(session, dubIdx, n) {
         const delayMs = await resolveSegmentDelayMs(session, cand, segCenterSec, true);
         if (session._aborted) throw new Error('mux session aborted');
         const hasMoreFallbacks = k + 1 < ordered.length && !ordered[k + 1].cooled;
-        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast, hasMoreFallbacks ? 10000 : 16000, session);
+        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast, hasMoreFallbacks ? 10000 : 16000, session, 'normal');
         if (buf && buf.length > 512) {
           cand._failCount = 0;
           cand._deadUntil = 0;
@@ -3860,7 +4116,7 @@ function prefetchDubSegment(session, dubIdx, n) {
       }
     }
     throw new Error('no synchronized dub candidate available for prefetch');
-  }).catch(() => {});
+  }, 'normal').catch(() => {});
 }
 
 // ---------- Playlist Generation ----------
@@ -4229,7 +4485,7 @@ async function ensureSessionInitialized(session, opts = {}) {
           '-show_entries', 'format=duration:stream=codec_type,channels',
           '-of', 'json',
           targetUrl,
-        ], { timeout: 6000, maxBytes: 1024 * 1024, session });
+        ], { timeout: 6000, maxBytes: 1024 * 1024, session, priority: 'high' });
         const j = JSON.parse(raw || '{}');
         const fDur = Number(j?.format?.duration) || 0;
         if (fDur > 60) durVal = fDur;
@@ -4309,7 +4565,7 @@ async function ensureSessionInitialized(session, opts = {}) {
           const varTimeoutMs = vi === 0 ? 10000 : 8000;
           let vt;
           const vpr = await Promise.race([
-            probeMedia(v.url, cand.headers).catch(() => null),
+            probeMedia(v.url, cand.headers, { session, priority: 'high' }).catch(() => null),
             new Promise((resolve) => { vt = setTimeout(() => resolve(null), varTimeoutMs); }),
           ]).finally(() => { if (vt) clearTimeout(vt); });
           const vc = normalizeCodec(vpr?.vcodec || '');
@@ -4336,7 +4592,7 @@ async function ensureSessionInitialized(session, opts = {}) {
         }
       } else {
         const probeUrl = (hp && hp.bestVideoUrl) ? hp.bestVideoUrl : cand.url;
-        pr = await probeMedia(probeUrl, cand.headers).catch(() => null);
+        pr = await probeMedia(probeUrl, cand.headers, { session, priority: 'high' }).catch(() => null);
       }
       const okHls = Boolean(hp && hp.passthrough && Array.isArray(hp.segs) && hp.segs.length > 0);
       const duration = Number(pr?.duration) || Number(hp?.duration) || 0;
@@ -4465,7 +4721,7 @@ async function ensureSessionInitialized(session, opts = {}) {
             '-show_entries', 'format=start_time:stream=codec_type,start_time,r_frame_rate,avg_frame_rate',
             '-of', 'json',
             seg0Url,
-          ], { timeout: 8000 });
+          ], { timeout: 8000, session, priority: 'high' });
         } else if (hlsParsed.segs[0].mapUrl) {
           session.hls = hlsParsed;
           const hdrs = { ...buildFetchHeaders(session.video.headers), Range: 'bytes=0-262143' };
@@ -4483,7 +4739,7 @@ async function ensureSessionInitialized(session, opts = {}) {
               '-show_entries', 'format=start_time:stream=codec_type,start_time,r_frame_rate,avg_frame_rate',
               '-of', 'json',
               '-',
-            ], { timeout: 5000, inputBuf: Buffer.concat([initBuf, segHead]) });
+            ], { timeout: 5000, inputBuf: Buffer.concat([initBuf, segHead]), session, priority: 'high' });
           }
         }
         const j0 = JSON.parse(raw0 || '{}');
@@ -4541,7 +4797,7 @@ async function ensureSessionInitialized(session, opts = {}) {
           return;
         }
         const resolved = await resolveDubInputUrl(dub);
-        const channels = await probeAudioChannelCount(resolved.url || dub.url, dub.headers, resolved.aidx || 0);
+        const channels = await probeAudioChannelCount(resolved.url || dub.url, dub.headers, resolved.aidx || 0, { session, priority: 'high' });
         dub._outChannels = session._supportsAac6Ch && channels >= 6 ? 6 : 2;
       } catch { dub._outChannels = 2; }
     }));
@@ -4846,12 +5102,12 @@ async function handleMuxRequest(req, res, muxId, fileName) {
   session._activeReqs = (session._activeReqs || 0) + 1;
   if (Date.now() - (session._metaPersistAt || 0) > 30000) persistSessionsMeta();
   try {
+    if (fileName === 'master.m3u8' && method !== 'HEAD' && isLowMemAndroid()) {
+      abortStaleMuxSessions({ excludeId: session.id, idleMs: 0 });
+    }
     await ensureSessionInitialized(session);
     if (fileName === 'master.m3u8') {
       if (method !== 'HEAD') {
-        if (isLowMemAndroid()) {
-          abortStaleMuxSessions({ excludeId: session.id, idleMs: 0 });
-        }
         if (Array.isArray(session.videoFallbacks) && session.videoFallbacks.length > 0 && Date.now() - (session._lastVideoVerifiedAt || 0) > 45000) {
           const healthy = await isCurrentSessionVideoHealthy(session);
           if (!healthy) await tryFailoverSessionVideo(session, 'master health recheck failed');
@@ -4865,8 +5121,10 @@ async function handleMuxRequest(req, res, muxId, fileName) {
           if (session.defaultDubIndex >= 0) getDubAudioSegment(session, session.defaultDubIndex, 0).catch(() => {});
           else getOrigAudioSegment(session, getDefaultOrigAudioIndex(session), 0).catch(() => {});
         }
-        if (!session.hls && !(session.info?.audios?.[0]?.url)) {
-          setTimeout(() => { if (!session._disposed) startAllSyncMeasurements(session); }, 900).unref?.();
+        if (isLowMemAndroid()) {
+          setTimeout(() => { if (!session._disposed && !session._aborted) startAllSyncMeasurements(session); }, 3500).unref?.();
+        } else if (!session.hls && !(session.info?.audios?.[0]?.url)) {
+          setTimeout(() => { if (!session._disposed && !session._aborted) startAllSyncMeasurements(session); }, 900).unref?.();
         } else {
           startAllSyncMeasurements(session);
         }
@@ -5124,6 +5382,8 @@ module.exports = {
   abortStaleMuxSessions,
   getMuxPoolLimits,
   getMuxCacheLimits,
+  acquireProcSlot,
+  _procGate: procGate,
   killAllMuxProcesses,
   seedDirectReadableCache,
   checkDirectCandidateReadable,

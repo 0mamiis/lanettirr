@@ -17,6 +17,8 @@ const {
   abortStaleMuxSessions,
   getMuxPoolLimits,
   getMuxCacheLimits,
+  acquireProcSlot,
+  _procGate,
   killAllMuxProcesses,
   seedDirectReadableCache,
   checkDirectCandidateReadable,
@@ -757,4 +759,88 @@ test('PERF-8: audiosync ffmpegPath/ffprobePath memoize directory scans and inval
     }
     await fs.promises.rm(tmpBase, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+test('v3.2.0: procGate reserves playback headroom for high-priority segments on 32-bit Android TV and cancels aborted waiters', async () => {
+  const keys = ['IS_ANDROID_APK', 'IS_LOW_MEM', 'IS_TERMUX', 'MUX_FORCE_32BIT', 'MUX_MAX_PROCS'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const releases = [];
+  try {
+    process.env.IS_LOW_MEM = '1';
+    process.env.MUX_FORCE_32BIT = '1';
+    delete process.env.MUX_MAX_PROCS;
+    assert.deepEqual(getMuxPoolLimits(), { v: 1, a: 1, m: 1, maxProcs: 2 });
+
+    const order = [];
+    const relLow1 = await acquireProcSlot({ priority: 'low' });
+    releases.push(relLow1);
+    assert.equal(_procGate.running, 1);
+    assert.equal(_procGate.lowRunning, 1);
+
+    let low2Started = false;
+    const low2Session = { id: 'sess-low-abort', _aborted: false, _activeProcs: new Set() };
+    const low2Promise = acquireProcSlot({ priority: 'low', session: low2Session }).then((rel) => {
+      low2Started = true;
+      order.push('low2');
+      releases.push(rel);
+      return rel;
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(low2Started, false, 'second low-priority sync proc must not starve playback slot on 32-bit TV');
+    assert.equal(_procGate.running, 1);
+
+    const relHigh1 = await acquireProcSlot({ priority: 'high' });
+    releases.push(relHigh1);
+    order.push('high1');
+    assert.equal(_procGate.running, 2);
+
+    const normPromise = acquireProcSlot({ priority: 'normal' }).then((rel) => {
+      order.push('normal1');
+      releases.push(rel);
+      return rel;
+    });
+    const high2Promise = acquireProcSlot({ priority: 'high' }).then((rel) => {
+      order.push('high2');
+      releases.push(rel);
+      return rel;
+    });
+
+    abortMuxSession(low2Session, 'superseded');
+    await assert.rejects(low2Promise, /mux session aborted/);
+
+    relHigh1();
+    const relHigh2 = await high2Promise;
+    assert.equal(order[1], 'high2');
+
+    relHigh2();
+    const relNorm1 = await normPromise;
+    assert.equal(order[2], 'normal1');
+
+    relNorm1();
+    relLow1();
+    assert.equal(_procGate.running, 0);
+    assert.equal(_procGate.lowRunning, 0);
+  } finally {
+    for (const rel of releases) {
+      try { rel(); } catch {}
+    }
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});
+
+test('v3.2.0: muxer avoids HLS/dub prefetch priority inversion, aborts stale sessions before init, and skips 18s cold-start sync block on low-mem TV', () => {
+  const src = fs.readFileSync(path.resolve('mega-bridge/muxer.js'), 'utf8');
+  assert.ok(/if \(session\.hls\) \{\r?\n\s+const reqPriority/.test(src), 'buildVideoSegmentRequest must fetch current HLS segment before prefetching');
+  assert.ok(src.includes("fetchHlsVideoSegment(session, n + k, { priority: 'normal' })"), 'HLS prefetch must use normal priority');
+  assert.ok(src.includes("extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast, hasMoreFallbacks ? 10000 : 16000, session, 'normal')"), 'dub prefetch must use normal priority');
+  assert.ok(src.includes('const coldStartNoSyncWait = lowMem && n <= 1 && !activeInfo.cand._syncDone && !session._lastVideoServedOkAt;'), 'low-mem cold start must skip blocking sync wait');
+  assert.ok(src.includes('hls sync payload too large'), 'heavy HLS sync must enforce byte cap');
+  assert.ok(src.includes('cancelQueuedProcsForSession(session)'), 'abortMuxSession must cancel queued proc waiters');
+  assert.ok(src.includes('/p/<tok>/'), 'runProc error output must redact long /p/ base64 tokens');
+  const abortIdx = src.indexOf("if (fileName === 'master.m3u8' && method !== 'HEAD' && isLowMemAndroid())");
+  const initIdx = src.indexOf('await ensureSessionInitialized(session);', abortIdx);
+  assert.ok(abortIdx !== -1 && initIdx > abortIdx, 'low-mem master.m3u8 must abort stale sessions before ensureSessionInitialized');
 });
