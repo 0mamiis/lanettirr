@@ -21,6 +21,7 @@ import java.util.Enumeration;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class LanettirrService extends Service {
     public static final String ACTION_START = "com.lanettirr.app.START";
@@ -141,11 +142,14 @@ public final class LanettirrService extends Service {
     });
 
     private NodeProcessManager nodeManager;
-    private CsHostNativeServer csHost;
+    private volatile CsHostNativeServer csHost;
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+    private final Object lifecycleStateLock = new Object();
+    private final AtomicLong lifecycleGen = new AtomicLong(0);
     private volatile boolean started = false;
     private volatile boolean otaInProgress = false;
+    private volatile boolean destroyed = false;
 
     @Override
     public void onCreate() {
@@ -170,18 +174,23 @@ public final class LanettirrService extends Service {
             return START_NOT_STICKY;
         }
 
-        startForegroundCompat("Başlatılıyor...");
+        if (!startForegroundCompat("Başlatılıyor...")) {
+            return START_NOT_STICKY;
+        }
 
         if (ACTION_OTA_UPDATE.equals(action)) {
             final String reqVer = intent != null ? intent.getStringExtra(EXTRA_TARGET_VERSION) : null;
             lifecyclePool.execute(() -> performOtaUpdateInternal(reqVer));
         } else if (ACTION_RESTART.equals(action)) {
             lifecyclePool.execute(() -> {
+                if (destroyed) return;
                 stopAllInternal();
+                if (destroyed) return;
                 startAllInternal();
             });
         } else {
             lifecyclePool.execute(() -> {
+                if (destroyed) return;
                 if (!started) startAllInternal();
                 else publishState("RUNNING", null);
             });
@@ -190,12 +199,13 @@ public final class LanettirrService extends Service {
     }
 
     private void performOtaUpdateInternal(String requestedVersion) {
-        if (otaInProgress) return;
+        if (destroyed || otaInProgress) return;
         otaInProgress = true;
         java.io.File bundleFile = null;
         try {
             nodeManager.writeUpdateStatus(true, "check", 8, "Güncelleme kontrol ediliyor...", false, null, requestedVersion);
             ApkUpdater.UpdateInfo info = ApkUpdater.checkForUpdateSync(this);
+            if (destroyed) return;
             if (info.error != null) {
                 nodeManager.writeUpdateStatus(false, "error", 0, "", false, info.error, requestedVersion);
                 return;
@@ -209,16 +219,23 @@ public final class LanettirrService extends Service {
             bundleFile = ApkUpdater.downloadAndVerifyBundleSync(this, info, (pct, stg, txt) ->
                 nodeManager.writeUpdateStatus(true, stg, pct, txt, false, null, targetVer)
             );
+            if (destroyed) return;
             nodeManager.writeUpdateStatus(true, "extract", 78, "Dosyalar uygulanıyor...", false, null, targetVer);
             stopAllInternal();
+            if (destroyed) return;
             nodeManager.applyOtaBundle(bundleFile, targetVer);
+            if (destroyed) return;
             nodeManager.writeUpdateStatus(true, "restart", 90, "Servisler yeniden başlatılıyor...", false, null, targetVer);
             startAllInternal();
+            if (destroyed) return;
             if (!nodeManager.isMegaReady()) {
                 LogBuffer.add("updater", "OTA restart failed; rolling back to built-in bundle!");
                 stopAllInternal();
+                if (destroyed) return;
                 nodeManager.rollbackToBuiltinBundle();
+                if (destroyed) return;
                 startAllInternal();
+                if (destroyed) return;
                 nodeManager.writeUpdateStatus(false, "error", 0, "", false, "OTA başlatılamadı, eski sürüme dönüldü", targetVer);
                 return;
             }
@@ -227,6 +244,7 @@ public final class LanettirrService extends Service {
         } catch (Throwable t) {
             String err = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
             LogBuffer.add("updater", "OTA failed: " + err);
+            if (destroyed) return;
             if (!started) {
                 try { nodeManager.rollbackToBuiltinBundle(); startAllInternal(); } catch (Throwable ignored) {}
             }
@@ -234,103 +252,194 @@ public final class LanettirrService extends Service {
         } finally {
             if (bundleFile != null && bundleFile.exists()) bundleFile.delete();
             otaInProgress = false;
-        }
-    }
-
-    private void startAllInternal() {
-        if (started) return;
-        started = true;
-        acquireLocks();
-        LogBuffer.add("service", "Starting Lanettirr stack...");
-        publishState("EXTRACTING", null);
-
-        try {
-            nodeManager.ensureExtracted(() -> publishState(nodeManager.isExtracting() ? "EXTRACTING" : "STARTING", null));
-
-            // Yalnizca Nuvio'nun baglandigi 17410 sabit; dolu ise Lanettirr buyuk ihtimalle baska bir yerde zaten calisiyor.
-            int busyPort = nodeManager.findBusyPort(NodeProcessManager.MEGA_PORT);
-            if (busyPort > 0) {
-                String msg = "Port :" + busyPort + " kullanımda. Lanettirr başka bir yerde zaten çalışıyor olabilir (Termux sürümü ya da eski bir oturum). "
-                    + "Termux kullanıyorsanız 'lanettirr-stop' yazın; kullanmıyorsanız uygulamayı Durdur ile kapatıp tekrar Başlat'a basın, düzelmezse cihazı yeniden başlatın.";
-                LogBuffer.add("service", "PORT_CONFLICT: " + msg);
-                started = false;
-                releaseLocks();
-                publishState("ERROR", msg);
-                if (!otaInProgress) {
-                    try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
-                    stopSelf();
-                }
-                return;
-            }
-            // Ic portlardan biri baska bir uygulamada ise (or. Google TV'de AirPlay alicisi :7000) bos bir porta gec
-            String moved = nodeManager.resolveInternalPorts();
-            if (!moved.isEmpty()) LogBuffer.add("service", "Dolu port atlandi, yeni portlar: " + moved);
-
-            publishState("STARTING", null);
-            csHost = new CsHostNativeServer(this, nodeManager.getAppRootDir(), NodeProcessManager.getBbPort(), nodeManager.getCsHostToken());
-            try {
-                csHost.start();
-                LogBuffer.add("cs-host", "Native ART CS host started on :" + NodeProcessManager.getBbPort());
-            } catch (Throwable e) {
-                LogBuffer.add("cs-host", "WARN: CS host failed: " + e.getMessage());
-            }
-            publishState("STARTING", null);
-
-            nodeManager.startAll(() -> publishState(nodeManager.isMegaReady() ? "RUNNING" : "STARTING", nodeManager.getLastError()));
-
-            if (nodeManager.isMegaReady()) {
-                publishState("RUNNING", null);
-                LogBuffer.add("service", "Lanettirr ready at http://127.0.0.1:17410/configure");
-            } else {
-                String err = nodeManager.getLastError();
-                if (err == null) err = "Servisler başlatılamadı";
-                cleanupFailedStart();
-                publishState("ERROR", err);
-                if (!otaInProgress) {
-                    try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
-                    stopSelf();
-                }
-            }
-        } catch (Throwable e) {
-            LogBuffer.add("service", "ERROR: " + e.getMessage());
-            cleanupFailedStart();
-            publishState("ERROR", e.getMessage());
-            if (!otaInProgress) {
-                try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+            if (!destroyed && !started) {
+                try {
+                    if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE);
+                    else stopForeground(true);
+                } catch (Throwable ignored) {}
                 stopSelf();
             }
         }
     }
 
+    private boolean isStartAborted(long gen) {
+        return destroyed || lifecycleGen.get() != gen || Thread.currentThread().isInterrupted();
+    }
+
+    private void stopCsHostLocked() {
+        CsHostNativeServer cs;
+        synchronized (lifecycleStateLock) {
+            cs = csHost;
+            csHost = null;
+        }
+        if (cs != null) {
+            try {
+                cs.stop();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private void startAllInternal() {
+        final long myGen;
+        synchronized (lifecycleStateLock) {
+            if (destroyed || started) return;
+            started = true;
+            myGen = lifecycleGen.incrementAndGet();
+        }
+        acquireLocks();
+        LogBuffer.add("service", "Starting Lanettirr stack...");
+        if (!isStartAborted(myGen)) {
+            publishState("EXTRACTING", null);
+        }
+
+        CsHostNativeServer localCsHost = null;
+        try {
+            if (isStartAborted(myGen)) {
+                cleanupFailedStart();
+                return;
+            }
+            nodeManager.ensureExtracted(() -> {
+                if (!isStartAborted(myGen)) {
+                    publishState(nodeManager.isExtracting() ? "EXTRACTING" : "STARTING", null);
+                }
+            });
+            if (isStartAborted(myGen)) {
+                cleanupFailedStart();
+                return;
+            }
+
+            // Yalnizca Nuvio'nun baglandigi 17410 sabit; dolu ise Lanettirr buyuk ihtimalle baska bir yerde zaten calisiyor.
+            int busyPort = nodeManager.findBusyPort(NodeProcessManager.MEGA_PORT);
+            if (isStartAborted(myGen)) {
+                cleanupFailedStart();
+                return;
+            }
+            if (busyPort > 0) {
+                String msg = "Port :" + busyPort + " kullanımda. Lanettirr başka bir yerde zaten çalışıyor olabilir (Termux sürümü ya da eski bir oturum). "
+                    + "Termux kullanıyorsanız 'lanettirr-stop' yazın; kullanmıyorsanız uygulamayı Durdur ile kapatıp tekrar Başlat'a basın, düzelmezse cihazı yeniden başlatın.";
+                LogBuffer.add("service", "PORT_CONFLICT: " + msg);
+                synchronized (lifecycleStateLock) {
+                    started = false;
+                }
+                releaseLocks();
+                if (!isStartAborted(myGen)) {
+                    publishState("ERROR", msg);
+                    if (!otaInProgress) {
+                        try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                        stopSelf();
+                    }
+                }
+                return;
+            }
+            // Ic portlardan biri baska bir uygulamada ise (or. Google TV'de AirPlay alicisi :7000) bos bir porta gec
+            String moved = nodeManager.resolveInternalPorts();
+            if (isStartAborted(myGen)) {
+                cleanupFailedStart();
+                return;
+            }
+            if (!moved.isEmpty()) LogBuffer.add("service", "Dolu port atlandi, yeni portlar: " + moved);
+
+            if (!isStartAborted(myGen)) {
+                publishState("STARTING", null);
+            }
+            synchronized (lifecycleStateLock) {
+                if (isStartAborted(myGen)) {
+                    return;
+                }
+                localCsHost = new CsHostNativeServer(this, nodeManager.getAppRootDir(), NodeProcessManager.getBbPort(), nodeManager.getCsHostToken());
+                csHost = localCsHost;
+            }
+            try {
+                localCsHost.start();
+                LogBuffer.add("cs-host", "Native ART CS host started on :" + NodeProcessManager.getBbPort());
+            } catch (Throwable e) {
+                LogBuffer.add("cs-host", "WARN: CS host failed: " + e.getMessage());
+            }
+            if (isStartAborted(myGen)) {
+                try { localCsHost.stop(); } catch (Throwable ignored) {}
+                cleanupFailedStart();
+                return;
+            }
+            publishState("STARTING", null);
+
+            nodeManager.startAll(() -> {
+                if (!isStartAborted(myGen)) {
+                    publishState(nodeManager.isMegaReady() ? "RUNNING" : "STARTING", nodeManager.getLastError());
+                }
+            });
+            if (isStartAborted(myGen)) {
+                try { localCsHost.stop(); } catch (Throwable ignored) {}
+                cleanupFailedStart();
+                return;
+            }
+
+            if (nodeManager.isMegaReady()) {
+                if (!isStartAborted(myGen)) {
+                    publishState("RUNNING", null);
+                    LogBuffer.add("service", "Lanettirr ready at http://127.0.0.1:17410/configure");
+                }
+            } else {
+                String err = nodeManager.getLastError();
+                if (err == null) err = "Servisler başlatılamadı";
+                cleanupFailedStart();
+                if (!isStartAborted(myGen)) {
+                    publishState("ERROR", err);
+                    if (!otaInProgress) {
+                        try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                        stopSelf();
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            LogBuffer.add("service", "ERROR: " + e.getMessage());
+            cleanupFailedStart();
+            if (!isStartAborted(myGen)) {
+                publishState("ERROR", e.getMessage());
+                if (!otaInProgress) {
+                    try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
+                    stopSelf();
+                }
+            }
+        } finally {
+            if (isStartAborted(myGen)) {
+                if (localCsHost != null) {
+                    try { localCsHost.stop(); } catch (Throwable ignored) {}
+                }
+                cleanupFailedStart();
+            }
+        }
+    }
+
     private void cleanupFailedStart() {
-        started = false;
+        synchronized (lifecycleStateLock) {
+            started = false;
+        }
         try {
             if (nodeManager != null) nodeManager.stopAll();
         } catch (Throwable ignored) {}
-        try {
-            if (csHost != null) {
-                csHost.stop();
-                csHost = null;
-            }
-        } catch (Throwable ignored) {}
+        stopCsHostLocked();
         releaseLocks();
     }
 
     private void stopAllInternal() {
-        started = false;
-        publishState("STOPPING", null);
+        boolean wasDestroyed;
+        synchronized (lifecycleStateLock) {
+            started = false;
+            lifecycleGen.incrementAndGet();
+            wasDestroyed = destroyed;
+        }
+        if (!wasDestroyed) {
+            publishState("STOPPING", null);
+        }
         LogBuffer.add("service", "Stopping Lanettirr stack...");
         try {
             if (nodeManager != null) nodeManager.stopAll();
         } catch (Throwable ignored) {}
-        try {
-            if (csHost != null) {
-                csHost.stop();
-                csHost = null;
-            }
-        } catch (Throwable ignored) {}
+        stopCsHostLocked();
         releaseLocks();
-        publishState("STOPPED", null);
+        if (!destroyed) {
+            publishState("STOPPED", null);
+        }
     }
 
     private void publishState(String phase, String error) {
@@ -411,7 +520,7 @@ public final class LanettirrService extends Service {
         return b.build();
     }
 
-    private void startForegroundCompat(String text) {
+    private boolean startForegroundCompat(String text) {
         Notification n = buildNotification(text);
         try {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -419,24 +528,23 @@ public final class LanettirrService extends Service {
             } else {
                 startForeground(NOTIF_ID, n);
             }
+            return true;
         } catch (Throwable e) {
-            LogBuffer.add("service", "startForeground warning: " + e.getMessage());
-            if (Build.VERSION.SDK_INT >= 34) {
-                stopSelf();
-            } else {
-                startForeground(NOTIF_ID, n);
-            }
+            LogBuffer.add("service", "startForeground failed: " + e.getMessage());
+            try { stopSelf(); } catch (Throwable ignored) {}
+            return false;
         }
     }
 
     private void updateNotification(String text) {
+        if (destroyed) return;
         try {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.notify(NOTIF_ID, buildNotification(text));
         } catch (Throwable ignored) {}
     }
 
-    private void acquireLocks() {
+    private synchronized void acquireLocks() {
         try {
             PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
             if (pm != null && (wakeLock == null || !wakeLock.isHeld())) {
@@ -458,7 +566,7 @@ public final class LanettirrService extends Service {
         } catch (Throwable ignored) {}
     }
 
-    private void releaseLocks() {
+    private synchronized void releaseLocks() {
         try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Throwable ignored) {}
         wakeLock = null;
         try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Throwable ignored) {}
@@ -492,8 +600,22 @@ public final class LanettirrService extends Service {
 
     @Override
     public void onDestroy() {
-        stopAllInternal();
+        synchronized (lifecycleStateLock) {
+            destroyed = true;
+            started = false;
+            lifecycleGen.incrementAndGet();
+        }
+        if (nodeManager != null) {
+            nodeManager.markDestroyed();
+        }
         lifecyclePool.shutdownNow();
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIF_ID);
+        } catch (Throwable ignored) {}
+        Thread teardown = new Thread(this::stopAllInternal, "lanettirr-teardown");
+        teardown.setDaemon(true);
+        teardown.start();
         super.onDestroy();
     }
 

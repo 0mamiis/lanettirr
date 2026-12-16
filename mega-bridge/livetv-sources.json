@@ -95,7 +95,7 @@
       "lang": "tr",
       "name": "TV8.5",
       "category": "Entertainment",
-      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tv8_5.png",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/tv85.png",
       "streams": [
         {
           "url": "https://tv8.daioncdn.net/tv8bucuk/tv8bucuk.m3u8?app=tv8bucuk_web&ce=3",
@@ -633,7 +633,7 @@
       "lang": "tr",
       "name": "teve2",
       "category": "Entertainment",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c8/Teve2_logo.svg/512px-Teve2_logo.svg.png",
+      "logo": "https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/turkey/teve2-tr.png",
       "streams": [
         {
           "url": "https://live.duhnet.tv/S2/HLS_LIVE/teve2np/playlist.m3u8",
@@ -651,7 +651,7 @@
       "lang": "tr",
       "name": "A Para",
       "category": "Business",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/bf/A_Para_logo.svg/512px-A_Para_logo.svg.png",
+      "logo": "https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/turkey/a-para-tr.png",
       "streams": [
         {
           "url": "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/apara/apara.m3u8",
@@ -665,7 +665,7 @@
       "lang": "tr",
       "name": "Flash Haber TV",
       "category": "News",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/3/3e/Flash_Haber_TV_logo.svg/512px-Flash_Haber_TV_logo.svg.png",
+      "logo": "https://raw.githubusercontent.com/falsisdev/anthology/main/assets/canli/flashhaber.png",
       "streams": [
         {
           "url": "https://b01c02nl.mediatriple.net/videoonlylive/mtyycglqauzjhlive/broadcast_67c053c48829f.smil/playlist.m3u8",
@@ -749,7 +749,7 @@
       "lang": "en",
       "name": "DW English",
       "category": "News",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/75/Deutsche_Welle_symbol_2012.svg/512px-Deutsche_Welle_symbol_2012.svg.png",
+      "logo": "https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/international/dw-english-int.png",
       "streams": [
         {
           "url": "https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8",
@@ -7549,19 +7549,6 @@
         {
           "url": "https://webtv.topwebhost.gr:3302/stream/play.m3u8",
           "label": "Real Music TV Official"
-        }
-      ]
-    },
-    {
-      "id": "el_sat7turk",
-      "lang": "el",
-      "name": "Sat 7 Turk",
-      "category": "General",
-      "logo": "https://i.imgur.com/cKQIK4i.png",
-      "streams": [
-        {
-          "url": "https://live.artidijitalmedya.com/artidijital_sat7turk/sat7turk/playlist.m3u8",
-          "label": "Sat 7 Turk Official"
         }
       ]
     },

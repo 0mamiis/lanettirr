@@ -30,6 +30,9 @@ const IS_LOW_MEM = (() => {
 	}
 	return memBytes > 0 && memBytes <= 4.5 * 1024 * 1024 * 1024;
 })();
+const IS_32BIT = process.env.NU_FORCE_32BIT === "1"
+	? true
+	: (process.env.NU_FORCE_32BIT === "0" ? false : (process.arch === "arm" || process.arch === "ia32"));
 
 function parseIPv6(ip) {
 	let s = String(ip || "").replace(/^\[|\]$/g, "").toLowerCase().split("%")[0];
@@ -192,8 +195,10 @@ function readFileCapped(filePath, maxBytes) {
 	}
 }
 
-const NODE_FETCH_TIMEOUT_MS = Math.max(2500, parseInt(process.env.NU_NODE_FETCH_MS || String(IS_LOW_MEM ? 5000 : 7500), 10) || (IS_LOW_MEM ? 5000 : 7500));
-const CURL_FETCH_TIMEOUT_MS = Math.max(3000, parseInt(process.env.NU_CURL_FETCH_MS || String(IS_LOW_MEM ? 6500 : 9000), 10) || (IS_LOW_MEM ? 6500 : 9000));
+const DEFAULT_NODE_FETCH_MS = (IS_LOW_MEM && IS_32BIT) ? 4000 : IS_LOW_MEM ? 5000 : 7500;
+const DEFAULT_CURL_FETCH_MS = (IS_LOW_MEM && IS_32BIT) ? 5500 : IS_LOW_MEM ? 6500 : 9000;
+const NODE_FETCH_TIMEOUT_MS = Math.max(2500, parseInt(process.env.NU_NODE_FETCH_MS || String(DEFAULT_NODE_FETCH_MS), 10) || DEFAULT_NODE_FETCH_MS);
+const CURL_FETCH_TIMEOUT_MS = Math.max(3000, parseInt(process.env.NU_CURL_FETCH_MS || String(DEFAULT_CURL_FETCH_MS), 10) || DEFAULT_CURL_FETCH_MS);
 const PREFER_CURL_TTL_MS = 10 * 60 * 1000;
 const hostPreferCurl = new Map();
 
@@ -266,6 +271,11 @@ async function nodeFetch(p, ua, ctx) {
 			const buf = typeof res.arrayBuffer === "function" ? Buffer.from(await res.arrayBuffer()) : await readBodyCapped(res, MAX_BODY);
 			const h = {}; for (const [k, v] of res.headers.entries()) { h[k.toLowerCase()] = v; }
 			return { returnValue: true, ok: res.status >= 200 && res.status < 300, status: res.status, statusText: res.statusText || "", url: url.toString(), headers: h, body: buf.toString("utf8"), bodyBase64: buf.toString("base64") };
+		} catch (err) {
+			if (ctrl.signal.aborted && !(ctx?.signal?.aborted || ctx?.isDone?.())) {
+				throw new Error("host_timeout");
+			}
+			throw err;
 		} finally {
 			clearTimeout(t);
 			ctx?.activeFetches?.delete(ctrl);
@@ -284,35 +294,41 @@ const META_CACHE_MAX_BYTES = 512 * 1024;
 const META_CACHE_HOSTS = new Set(["api.themoviedb.org", "api.tmdb.org", "v3-cinemeta.strem.io"]);
 const metaFetchCache = new Map();
 const metaFetchInflight = new Map();
-const HOST_DEAD_TTL_MS = 90_000;
+const HOST_DEAD_TTL_MS = Math.max(10_000, parseInt(process.env.NU_HOST_DEAD_TTL_MS || String(4 * 60 * 1000), 10) || (4 * 60 * 1000));
 const HOST_DEAD_FAIL_THRESHOLD = 2;
 const hostDeadCache = new Map();
 
-function isHostDeadCached(host) {
-	if (!host || META_CACHE_HOSTS.has(host)) return false;
-	const entry = hostDeadCache.get(host);
+export function isHostDeadCached(host) {
+	const k = String(host || "").toLowerCase();
+	if (!k || META_CACHE_HOSTS.has(k)) return false;
+	const entry = hostDeadCache.get(k);
 	if (!entry) return false;
 	if (entry.deadUntil && Date.now() < entry.deadUntil) return true;
-	if (entry.deadUntil && Date.now() >= entry.deadUntil) hostDeadCache.delete(host);
+	if (entry.deadUntil && Date.now() >= entry.deadUntil) hostDeadCache.delete(k);
 	return false;
 }
-function recordHostDeadFail(host) {
-	if (!host || META_CACHE_HOSTS.has(host)) return;
+export function recordHostDeadFail(host, immediate = false) {
+	const k = String(host || "").toLowerCase();
+	if (!k || META_CACHE_HOSTS.has(k)) return;
 	const now = Date.now();
-	const cur = hostDeadCache.get(host) || { fails: 0, deadUntil: 0, at: now };
+	const cur = hostDeadCache.get(k) || { fails: 0, deadUntil: 0, at: now };
 	if (now - cur.at > HOST_DEAD_TTL_MS) cur.fails = 0;
-	cur.fails += 1;
+	cur.fails = immediate ? Math.max(cur.fails + 1, HOST_DEAD_FAIL_THRESHOLD) : (cur.fails + 1);
 	cur.at = now;
 	if (cur.fails >= HOST_DEAD_FAIL_THRESHOLD) cur.deadUntil = now + HOST_DEAD_TTL_MS;
-	hostDeadCache.set(host, cur);
+	hostDeadCache.set(k, cur);
 	while (hostDeadCache.size > 256) hostDeadCache.delete(hostDeadCache.keys().next().value);
 }
 function clearHostDead(host) {
-	if (host && hostDeadCache.has(host)) hostDeadCache.delete(host);
+	const k = String(host || "").toLowerCase();
+	if (k && hostDeadCache.has(k)) hostDeadCache.delete(k);
 }
-function isPureNetworkDeadError(errMsg) {
-	return /^(?:dns_timeout|dns_failed:|host_timeout)/i.test(errMsg)
-		|| /(?:host_timeout|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|The operation was aborted|TimeoutError)/i.test(errMsg);
+export function isPureNetworkDeadError(errOrMsg) {
+	const errMsg = typeof errOrMsg === "string"
+		? errOrMsg
+		: [errOrMsg?.message, errOrMsg?.code, errOrMsg?.name, errOrMsg?.cause?.message, errOrMsg?.cause?.code].filter(Boolean).join(" ");
+	return /^(?:dns_timeout|dns_failed:|host_timeout|curl_timeout)/i.test(errMsg)
+		|| /(?:host_timeout|dns_timeout|curl_timeout|request timeout|timed out|ETIMEDOUT|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|The operation was aborted|TimeoutError)/i.test(errMsg);
 }
 
 function getMetaCacheKey(p, parsedUrl) {
@@ -394,11 +410,20 @@ async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
 			if (/blocked private/.test(String(ce.message))) throw ce;
 			hostPreferCurl.delete(hostKey);
 			const cem = String(ce?.message || ce || "");
-			if (isPureNetworkDeadError(cem)) recordHostDeadFail(hostKey);
+			if (isPureNetworkDeadError(ce)) recordHostDeadFail(hostKey);
 			if (ctx?.diag) { ctx.diag.curlFails++; ctx.diag.lastErr = cem.slice(0, 100); }
 		}
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
-		return nodeFetch(p, ua, { ...ctx, allowCurlFallback: false });
+		try {
+			const nr = await nodeFetch(p, ua, { ...ctx, allowCurlFallback: false });
+			if (nr && nr.status > 0) clearHostDead(hostKey);
+			return nr;
+		} catch (ne) {
+			if (!ctx?.signal?.aborted && !ctx?.isDone?.() && isPureNetworkDeadError(ne) && hostKey !== "api.tmdb.org") {
+				recordHostDeadFail(hostKey, true);
+			}
+			throw ne;
+		}
 	}
 
 	let nodeFailedReason = "";
@@ -411,7 +436,7 @@ async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.() || String(e?.message || "") === "aborted") throw new Error("aborted");
 		const em = String(e?.message || "");
 		if (/blocked private/.test(em)) throw e;
-		if (isPureNetworkDeadError(em) && hostKey !== "api.tmdb.org") {
+		if (isPureNetworkDeadError(e) && hostKey !== "api.tmdb.org") {
 			recordHostDeadFail(hostKey);
 			if (ctx?.diag) { ctx.diag.nodeFails++; ctx.diag.lastErr = em.slice(0, 100); }
 			throw e;
@@ -443,8 +468,8 @@ async function hostFetchUncached(p, ua, parsedUrl, hostKey, ctx) {
 		}
 		return cr;
 	} catch (ce) {
-		if (!ctx?.signal?.aborted && !ctx?.isDone?.() && isPureNetworkDeadError(String(ce?.message || ce || ""))) {
-			recordHostDeadFail(hostKey);
+		if (!ctx?.signal?.aborted && !ctx?.isDone?.() && isPureNetworkDeadError(ce) && hostKey !== "api.tmdb.org") {
+			recordHostDeadFail(hostKey, Boolean(nodeFailedReason && !/^cf_/.test(nodeFailedReason)));
 		}
 		if (ctx?.diag) { ctx.diag.curlFails++; ctx.diag.lastErr = String(ce?.message || ce || nodeFailedReason).slice(0, 100); }
 		throw ce;
@@ -507,7 +532,17 @@ async function curlFetch(p, ua, ctx) {
 					if (settled) return;
 					settled = true;
 					if (ctx?.signal?.aborted || ctx?.isDone?.()) return reject(new Error("aborted"));
-					return stdout ? resolve(stdout) : reject(err || new Error("curl failed"));
+					const rawOut = String(stdout || "");
+					if (err) {
+						const statusZero = /^000\|/.test(rawOut) || !rawOut.trim();
+						if (statusZero) {
+							if (err.killed || err.code === 28 || /timed out|timeout/i.test(String(err.message || ""))) {
+								return reject(new Error("host_timeout"));
+							}
+							return reject(err);
+						}
+					}
+					return rawOut ? resolve(rawOut) : reject(err || new Error("curl failed"));
 				});
 				ctx?.activeProcs?.add(cp);
 				cp.once("exit", () => { ctx?.activeProcs?.delete(cp); cleanupSig(); });
@@ -536,6 +571,7 @@ async function curlFetch(p, ua, ctx) {
 		const m = String(wout).match(/^(\d+)\|([\s\S]*)$/);
 		const status = m ? Number(m[1]) : 0;
 		const redir = m ? m[2].trim() : "";
+		if (status === 0) throw new Error("host_timeout");
 		if (status >= 300 && status < 400 && redir) {
 			const nextUrl = new URL(redir, curUrl);
 			if (!/^https?:$/.test(nextUrl.protocol)) throw new Error("bad redirect");
@@ -560,46 +596,65 @@ const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 
 const TIMER_SHIM = "(function(){ var g = globalThis; if (typeof g.setTimeout === 'undefined') { g.setTimeout = function(fn, ms){ if (typeof fn === 'function' && (ms || 0) <= 60) { Promise.resolve().then(function(){ try { fn(); } catch (e) {} }); } return 0; }; g.clearTimeout = function(){}; g.setInterval = function(){ return 0; }; g.clearInterval = function(){}; } if (typeof g.queueMicrotask === 'undefined') g.queueMicrotask = function(fn){ Promise.resolve().then(fn); }; })();\n";
 
-const WORKER_POOL_MAX = IS_LOW_MEM ? 6 : 8;
-const WORKER_MAX_USES = IS_LOW_MEM ? 16 : 24;
-const WORKER_IDLE_MS = IS_LOW_MEM ? 5 * 60 * 1000 : 10 * 60 * 1000;
-const MAX_COLD_BOOTS = IS_LOW_MEM ? 2 : 4;
-const idleWorkers = [];
-let activeColdBoots = 0;
-const coldBootWaiters = [];
-let poolShutdownGen = 0;
+const DEFAULT_MAX_WORKERS = (IS_LOW_MEM && IS_32BIT) ? 5 : IS_LOW_MEM ? 8 : 16;
+const MAX_ACTIVE_WORKERS = Math.max(2, Math.min(24, parseInt(process.env.NU_MAX_WORKERS || String(DEFAULT_MAX_WORKERS), 10) || DEFAULT_MAX_WORKERS));
+const WORKER_POOL_MAX = Math.min(MAX_ACTIVE_WORKERS, (IS_LOW_MEM && IS_32BIT) ? 2 : IS_LOW_MEM ? 6 : 8);
+const WORKER_MAX_USES = IS_LOW_MEM ? 24 : 32;
+const WORKER_IDLE_MS = (IS_LOW_MEM && IS_32BIT) ? 90 * 1000 : IS_LOW_MEM ? 8 * 60 * 1000 : 12 * 60 * 1000;
+const MAX_COLD_BOOTS = (IS_LOW_MEM && IS_32BIT) ? 1 : IS_LOW_MEM ? 2 : 4;
+const CANCEL_DRAIN_MS = 600;
 
-function acquireColdBootSlot(signal) {
-	if (idleWorkers.length > 0) return Promise.resolve({ skipped: true });
-	if (activeColdBoots < MAX_COLD_BOOTS) {
-		activeColdBoots++;
-		return Promise.resolve({ skipped: false });
-	}
-	return new Promise((resolve, reject) => {
-		if (signal?.aborted) return reject(new Error("aborted"));
-		const cleanup = () => { if (signal) { try { signal.removeEventListener("abort", waiter.onAbort); } catch {} } };
-		const waiter = {
-			resolve: (v) => { cleanup(); resolve(v); },
-			reject: (e) => { cleanup(); reject(e); },
-			onAbort: () => {
-				const i = coldBootWaiters.indexOf(waiter);
-				if (i !== -1) coldBootWaiters.splice(i, 1);
-				reject(new Error("aborted"));
-			},
+const idleWorkers = [];
+const workerWaiters = [];
+const drainingWorkers = new Set();
+let activeWorkers = 0;
+let activeColdBoots = 0;
+let poolShutdownGen = 0;
+let execSeq = 0;
+let statsSpawned = 0;
+let statsReused = 0;
+let statsCancelledReused = 0;
+let statsTerminated = 0;
+let statsDirectHandoffs = 0;
+let cachedWorkerScripts = null;
+
+function getPreloadedWorkerScripts() {
+	if (!cachedWorkerScripts) {
+		cachedWorkerScripts = {
+			pluginWorkerCode: fs.readFileSync(path.join(dir, "plugin-worker.js"), "utf8"),
+			quickjsCode: fs.readFileSync(path.join(dir, "libs", "quickjs-emscripten.global.js"), "utf8"),
 		};
-		if (signal) signal.addEventListener("abort", waiter.onAbort, { once: true });
-		coldBootWaiters.push(waiter);
-	});
+	}
+	return cachedWorkerScripts;
 }
 
-function releaseColdBootSlot() {
-	activeColdBoots = Math.max(0, activeColdBoots - 1);
-	while (coldBootWaiters.length > 0 && (activeColdBoots < MAX_COLD_BOOTS || idleWorkers.length > 0)) {
-		const w = coldBootWaiters.shift();
-		const hasIdle = idleWorkers.length > 0;
-		if (!hasIdle) activeColdBoots++;
-		try { w.resolve({ skipped: hasIdle }); } catch {}
-	}
+export function getWorkerPoolStats() {
+	const resourceLimits = (IS_LOW_MEM && IS_32BIT)
+		? { maxOldGenerationSizeMb: 40, maxYoungGenerationSizeMb: 12 }
+		: IS_LOW_MEM
+			? { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16 }
+			: { maxOldGenerationSizeMb: 256 };
+	return {
+		maxActiveWorkers: MAX_ACTIVE_WORKERS,
+		workerPoolMax: WORKER_POOL_MAX,
+		maxColdBoots: MAX_COLD_BOOTS,
+		workerIdleMs: WORKER_IDLE_MS,
+		nodeFetchTimeoutMs: NODE_FETCH_TIMEOUT_MS,
+		curlFetchTimeoutMs: CURL_FETCH_TIMEOUT_MS,
+		hostDeadTtlMs: HOST_DEAD_TTL_MS,
+		resourceLimits,
+		activeWorkers,
+		idleWorkers: idleWorkers.length,
+		activeColdBoots,
+		waiters: workerWaiters.length,
+		draining: drainingWorkers.size,
+		spawned: statsSpawned,
+		reused: statsReused,
+		cancelledReused: statsCancelledReused,
+		terminated: statsTerminated,
+		directHandoffs: statsDirectHandoffs,
+		preloadedScripts: Boolean(cachedWorkerScripts),
+	};
 }
 
 function dropIdleWorker(entry, terminate = true) {
@@ -609,28 +664,48 @@ function dropIdleWorker(entry, terminate = true) {
 	if (entry.idleTimer) { clearTimeout(entry.idleTimer); entry.idleTimer = null; }
 	if (entry.onIdleError) { entry.w.off("error", entry.onIdleError); entry.onIdleError = null; }
 	if (entry.onIdleExit) { entry.w.off("exit", entry.onIdleExit); entry.onIdleExit = null; }
-	if (terminate) entry.w.terminate().catch(() => {});
+	if (terminate) {
+		statsTerminated++;
+		entry.w.terminate().catch(() => {});
+	}
 }
 
-function acquireWorker() {
+function popIdleWorker() {
 	while (idleWorkers.length > 0) {
 		const entry = idleWorkers.pop();
 		dropIdleWorker(entry, false);
 		try { entry.w.ref(); } catch {}
-		return { entry, reused: true };
+		statsReused++;
+		return entry;
 	}
-	const resourceLimits = IS_LOW_MEM
-		? { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16 }
-		: { maxOldGenerationSizeMb: 256 };
-	const w = new Worker(path.join(dir, "nvwrk.mjs"), { resourceLimits });
-	return { entry: { w, uses: 0, idleTimer: null, onIdleError: null, onIdleExit: null }, reused: false };
+	return null;
 }
 
-function releaseWorker(entry, canReuse) {
-	if (!entry || !entry.w) return;
-	if (!canReuse || entry.uses >= WORKER_MAX_USES || idleWorkers.length >= WORKER_POOL_MAX) {
-		entry.w.terminate().catch(() => {});
-		return;
+function spawnNewWorker() {
+	const resourceLimits = (IS_LOW_MEM && IS_32BIT)
+		? { maxOldGenerationSizeMb: 40, maxYoungGenerationSizeMb: 12 }
+		: IS_LOW_MEM
+			? { maxOldGenerationSizeMb: 48, maxYoungGenerationSizeMb: 16 }
+			: { maxOldGenerationSizeMb: 256 };
+	const scripts = getPreloadedWorkerScripts();
+	const w = new Worker(path.join(dir, "nvwrk.mjs"), {
+		resourceLimits,
+		workerData: {
+			pluginWorkerCode: scripts.pluginWorkerCode,
+			quickjsCode: scripts.quickjsCode,
+		},
+	});
+	statsSpawned++;
+	return { w, uses: 0, ready: false, gen: poolShutdownGen, idleTimer: null, onIdleError: null, onIdleExit: null };
+}
+
+function parkIdleWorker(entry) {
+	if (!entry || !entry.w || !entry.ready || entry.gen !== poolShutdownGen || entry.uses >= WORKER_MAX_USES || idleWorkers.length >= WORKER_POOL_MAX) {
+		if (entry && entry.w) {
+			statsTerminated++;
+			entry.w.terminate().catch(() => {});
+		}
+		return false;
 	}
 	entry.onIdleError = () => dropIdleWorker(entry, true);
 	entry.onIdleExit = () => dropIdleWorker(entry, false);
@@ -640,104 +715,262 @@ function releaseWorker(entry, canReuse) {
 	entry.idleTimer.unref?.();
 	try { entry.w.unref(); } catch {}
 	idleWorkers.push(entry);
-	if (coldBootWaiters.length > 0) {
-		const w = coldBootWaiters.shift();
-		try { w.resolve({ skipped: true }); } catch {}
+	return true;
+}
+
+function tryDispatchWaiters() {
+	while (workerWaiters.length > 0) {
+		if (idleWorkers.length > 0 && activeWorkers < MAX_ACTIVE_WORKERS) {
+			const waiter = workerWaiters.shift();
+			const entry = popIdleWorker();
+			if (!entry) {
+				workerWaiters.unshift(waiter);
+				break;
+			}
+			activeWorkers++;
+			waiter.resolve({ entry, reused: true, holdsColdSlot: false });
+			continue;
+		}
+		if (activeWorkers < MAX_ACTIVE_WORKERS && activeColdBoots < MAX_COLD_BOOTS) {
+			const waiter = workerWaiters.shift();
+			activeWorkers++;
+			activeColdBoots++;
+			const entry = spawnNewWorker();
+			waiter.resolve({ entry, reused: false, holdsColdSlot: true });
+			continue;
+		}
+		break;
 	}
+}
+
+function acquireWorkerSlot(signal, diag) {
+	if (signal?.aborted) return Promise.reject(new Error("aborted"));
+	// Atomic synchronous reservation — prevents TOCTOU storms where N callers all see idleWorkers > 0.
+	if (idleWorkers.length > 0 && activeWorkers < MAX_ACTIVE_WORKERS) {
+		const entry = popIdleWorker();
+		if (entry) {
+			activeWorkers++;
+			return Promise.resolve({ entry, reused: true, holdsColdSlot: false });
+		}
+	}
+	if (activeWorkers < MAX_ACTIVE_WORKERS && activeColdBoots < MAX_COLD_BOOTS) {
+		activeWorkers++;
+		activeColdBoots++;
+		const entry = spawnNewWorker();
+		return Promise.resolve({ entry, reused: false, holdsColdSlot: true });
+	}
+	if (diag && typeof diag === "object") { diag.stage = "queue"; diag.host = ""; }
+	return new Promise((resolve, reject) => {
+		const cleanup = () => { if (signal) { try { signal.removeEventListener("abort", waiter.onAbort); } catch {} } };
+		const waiter = {
+			signal,
+			resolve: (v) => { cleanup(); resolve(v); },
+			reject: (e) => { cleanup(); reject(e); },
+			onAbort: () => {
+				const i = workerWaiters.indexOf(waiter);
+				if (i !== -1) workerWaiters.splice(i, 1);
+				cleanup();
+				reject(new Error("aborted"));
+			},
+		};
+		if (signal) signal.addEventListener("abort", waiter.onAbort, { once: true });
+		workerWaiters.push(waiter);
+	});
+}
+
+function handoffToWaiter(entry) {
+	if (!entry || !entry.w || !entry.ready || entry.gen !== poolShutdownGen || entry.uses >= WORKER_MAX_USES) return false;
+	while (workerWaiters.length > 0) {
+		const waiter = workerWaiters.shift();
+		if (waiter.signal?.aborted) {
+			try { waiter.reject(new Error("aborted")); } catch {}
+			continue;
+		}
+		try { entry.w.ref(); } catch {}
+		statsReused++;
+		statsDirectHandoffs++;
+		waiter.resolve({ entry, reused: true, holdsColdSlot: false });
+		return true;
+	}
+	return false;
+}
+
+function releaseActiveWorker(entry, canReuse, drainExecId = null) {
+	if (!entry || !entry.w) {
+		activeWorkers = Math.max(0, activeWorkers - 1);
+		tryDispatchWaiters();
+		return;
+	}
+	if (entry.gen !== poolShutdownGen) {
+		statsTerminated++;
+		entry.w.terminate().catch(() => {});
+		activeWorkers = Math.max(0, activeWorkers - 1);
+		tryDispatchWaiters();
+		return;
+	}
+	const gen = entry.gen;
+	if (canReuse && entry.ready && entry.uses < WORKER_MAX_USES) {
+		if (handoffToWaiter(entry)) {
+			tryDispatchWaiters();
+			return;
+		}
+		if (idleWorkers.length < WORKER_POOL_MAX) {
+			activeWorkers = Math.max(0, activeWorkers - 1);
+			parkIdleWorker(entry);
+			tryDispatchWaiters();
+			return;
+		}
+	}
+	// If aborted/timed-out after boot while worker is alive, ask QuickJS to cancel cleanly so we keep the warm WASM worker.
+	if (!canReuse && drainExecId && entry.ready && entry.uses < WORKER_MAX_USES && (workerWaiters.length > 0 || idleWorkers.length < WORKER_POOL_MAX)) {
+		const w = entry.w;
+		let settled = false;
+		const drainHandle = { entry, stop: null };
+		const finishDrain = (ok) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(drainTimer);
+			drainingWorkers.delete(drainHandle);
+			w.off("message", onDrainMsg);
+			w.off("error", onDrainFail);
+			w.off("exit", onDrainFail);
+			if (ok && gen === poolShutdownGen) {
+				if (handoffToWaiter(entry)) {
+					statsCancelledReused++;
+					tryDispatchWaiters();
+					return;
+				}
+				activeWorkers = Math.max(0, activeWorkers - 1);
+				if (parkIdleWorker(entry)) {
+					statsCancelledReused++;
+				}
+				tryDispatchWaiters();
+				return;
+			}
+			activeWorkers = Math.max(0, activeWorkers - 1);
+			statsTerminated++;
+			w.terminate().catch(() => {});
+			tryDispatchWaiters();
+		};
+		const onDrainMsg = (m) => {
+			if (m && m.type === "cancelled" && (!m.executionId || m.executionId === drainExecId)) finishDrain(true);
+		};
+		const onDrainFail = () => finishDrain(false);
+		drainHandle.stop = () => finishDrain(false);
+		drainingWorkers.add(drainHandle);
+		w.on("message", onDrainMsg);
+		w.on("error", onDrainFail);
+		w.on("exit", onDrainFail);
+		const drainTimer = setTimeout(() => finishDrain(false), CANCEL_DRAIN_MS);
+		drainTimer.unref?.();
+		try { w.postMessage({ type: "cancelExecution", executionId: drainExecId }); } catch { finishDrain(false); }
+		return;
+	}
+	statsTerminated++;
+	entry.w.terminate().catch(() => {});
+	activeWorkers = Math.max(0, activeWorkers - 1);
+	tryDispatchWaiters();
+}
+
+export function trimIdleWorkers(keep = 0) {
+	const target = Math.max(0, Math.floor(Number(keep) || 0));
+	let trimmed = 0;
+	while (idleWorkers.length > target) {
+		dropIdleWorker(idleWorkers[idleWorkers.length - 1], true);
+		trimmed++;
+	}
+	return trimmed;
 }
 
 export function shutdownWorkerPool() {
 	poolShutdownGen++;
 	while (idleWorkers.length > 0) dropIdleWorker(idleWorkers[idleWorkers.length - 1], true);
-	while (coldBootWaiters.length > 0) {
-		const w = coldBootWaiters.shift();
+	while (workerWaiters.length > 0) {
+		const w = workerWaiters.shift();
 		try { w.reject(new Error("aborted")); } catch {}
 	}
+	for (const d of Array.from(drainingWorkers)) { try { d.stop(); } catch {} }
+	drainingWorkers.clear();
+	activeColdBoots = 0;
 	dnsCache.clear();
 	metaFetchCache.clear();
 }
 
-export async function warmWorkerPool(targetCount = (IS_LOW_MEM ? 2 : 3)) {
+export async function warmWorkerPool(targetCount = ((IS_LOW_MEM && IS_32BIT) ? 2 : IS_LOW_MEM ? 2 : 3)) {
 	const want = Math.max(0, Math.min(WORKER_POOL_MAX, Number(targetCount) || 0));
 	const gen = poolShutdownGen;
-	const warmed = [];
-	try {
-		for (let i = 0; i < want; i++) {
-			if (gen !== poolShutdownGen) break;
-			if (idleWorkers.length + warmed.length >= want) break;
-			const entry = await new Promise((resolve) => {
-				const { entry: e } = acquireWorker();
-				let settled = false;
-				const done = (ok) => {
-					if (settled) return;
-					settled = true;
-					clearTimeout(tm);
-					e.w.off("message", onMsg);
-					e.w.off("error", onErr);
-					e.w.off("exit", onExit);
-					if (!ok || gen !== poolShutdownGen) {
-						try { e.w.terminate().catch(() => {}); } catch {}
-						resolve(null);
-						return;
-					}
-					resolve(e);
-				};
-				const onErr = () => done(false);
-				const onExit = () => done(false);
-				const onMsg = (m) => {
-					if (m?.type === "ready") {
-						e.w.postMessage({
-							type: "execute",
-							executionId: "warm_" + Date.now(),
-							code: TIMER_SHIM + "async function getStreams(){ return []; } module.exports = { getStreams };",
-							filename: "warmup.js",
-							scraperId: "__warmup__",
-							settings: {},
-							profileId: "",
-							repositoryId: "",
-							tmdbApiKey: "",
-							args: { tmdbId: "0", mediaType: "movie", season: null, episode: null },
-							quota: { maxCodeBytes: 1024 * 1024, maxFetchBytes: MAX_BODY, maxResultsPerScraper: 10, maxResults: 10, providerTimeoutMs: 12000, maxDocuments: 2, maxDomElements: 1000, memoryLimitBytes: (IS_LOW_MEM ? 32 : 64) * 1024 * 1024, maxConcurrent: 2, globalTimeoutMs: 12000 },
-							timeoutMs: 12000,
-							deadline: Date.now() + 12000,
-						});
-					} else if (m?.type === "result") {
-						done(true);
-					} else if (m?.type === "error") {
-						done(false);
-					}
-				};
-				const tm = setTimeout(() => done(false), 15000);
-				tm.unref?.();
-				e.w.on("error", onErr);
-				e.w.on("exit", onExit);
-				e.w.on("message", onMsg);
-			});
-			if (entry) warmed.push(entry);
+	let warmedCount = 0;
+	for (let i = 0; i < want; i++) {
+		if (gen !== poolShutdownGen) break;
+		if (idleWorkers.length + activeWorkers >= want) break;
+		const entry = await new Promise((resolve) => {
+			const e = spawnNewWorker();
+			let settled = false;
+			const done = (ok) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(tm);
+				e.w.off("message", onMsg);
+				e.w.off("error", onErr);
+				e.w.off("exit", onExit);
+				if (!ok || gen !== poolShutdownGen) {
+					statsTerminated++;
+					try { e.w.terminate().catch(() => {}); } catch {}
+					resolve(null);
+					return;
+				}
+				e.ready = true;
+				resolve(e);
+			};
+			const onErr = () => done(false);
+			const onExit = () => done(false);
+			const onMsg = (m) => {
+				if (m?.type === "ready") done(true);
+				else if (m?.type === "error") done(false);
+			};
+			const tm = setTimeout(() => done(false), 25000);
+			tm.unref?.();
+			e.w.on("error", onErr);
+			e.w.on("exit", onExit);
+			e.w.on("message", onMsg);
+		});
+		if (entry && gen === poolShutdownGen) {
+			// Release immediately into idleWorkers so concurrent searches can use it right away.
+			if (parkIdleWorker(entry)) {
+				warmedCount++;
+				tryDispatchWaiters();
+			}
 		}
-	} finally {
-		for (const e of warmed) releaseWorker(e, gen === poolShutdownGen);
 	}
-	return warmed.length;
+	return warmedCount;
 }
 
 export async function runScraper({ code, filename = "plugin.js", scraperId = "plugin", args, settings = {}, tmdbApiKey = "", timeoutMs = 25000, signal, diag: externalDiag = null }) {
-	if (signal?.aborted) throw Object.assign(new Error("aborted"), { logs: [] });
-	const coldGate = await acquireColdBootSlot(signal);
-	let holdsColdSlot = !coldGate.skipped;
+	const diag = (externalDiag && typeof externalDiag === "object")
+		? Object.assign(externalDiag, { stage: "init", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" })
+		: { stage: "init", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" };
+	if (signal?.aborted) throw Object.assign(new Error("aborted"), { logs: [], diag: { ...diag } });
+	let slot;
+	try {
+		slot = await acquireWorkerSlot(signal, diag);
+	} catch (e) {
+		throw Object.assign(e instanceof Error ? e : new Error(String(e || "aborted")), { logs: [], diag: { ...diag } });
+	}
+	const { entry, reused } = slot;
+	let holdsColdSlot = slot.holdsColdSlot;
 	const freeColdSlot = () => {
 		if (!holdsColdSlot) return;
 		holdsColdSlot = false;
-		releaseColdBootSlot();
+		activeColdBoots = Math.max(0, activeColdBoots - 1);
+		tryDispatchWaiters();
 	};
 	if (signal?.aborted) {
 		freeColdSlot();
-		throw Object.assign(new Error("aborted"), { logs: [] });
+		releaseActiveWorker(entry, reused, null);
+		throw Object.assign(new Error("aborted"), { logs: [], diag: { ...diag } });
 	}
 	return new Promise((resolve, reject) => {
 		code = TIMER_SHIM + code;
-		const { entry, reused } = acquireWorker();
-		if (reused) freeColdSlot();
 		const w = entry.w;
 		const logs = [];
 		const activeFetches = new Set();
@@ -749,26 +982,33 @@ export async function runScraper({ code, filename = "plugin.js", scraperId = "pl
 		let inFlightFetches = 0;
 		let totalFetches = 0;
 		let done = false;
+		let executeSent = false;
+		let workerCrashed = false;
+		const myExecId = "x" + Date.now() + "_" + (++execSeq);
 		const deadlineAt = Date.now() + timeoutMs;
-		const diag = (externalDiag && typeof externalDiag === "object") ? Object.assign(externalDiag, { stage: reused ? "eval" : "boot", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" }) : { stage: reused ? "eval" : "boot", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" };
+		diag.stage = reused ? "eval" : "boot";
+		diag.host = "";
 		const fetchCtx = { signal, activeFetches, activeProcs, isDone: () => done, deadlineAt, diag };
 		let t = null;
 		const onAbort = () => finish(new Error("aborted"));
 		const sendExecute = () => {
+			entry.ready = true;
+			freeColdSlot();
+			executeSent = true;
 			diag.stage = "eval";
-			w.postMessage({ type: "execute", executionId: "x" + Date.now(), code, filename, scraperId, settings, profileId: "", repositoryId: "", tmdbApiKey,
+			diag.host = "";
+			w.postMessage({ type: "execute", executionId: myExecId, code, filename, scraperId, settings, profileId: "", repositoryId: "", tmdbApiKey,
 				args: { tmdbId: String(args.tmdbId), mediaType: args.mediaType, season: args.season ?? null, episode: args.episode ?? null },
 				quota: { maxCodeBytes: 5 * 1024 * 1024, maxFetchBytes: MAX_BODY, maxResultsPerScraper: 150, maxResults: 150, providerTimeoutMs: timeoutMs, maxDocuments: 8, maxDomElements: 10000, memoryLimitBytes: (IS_LOW_MEM ? 32 : 64) * 1024 * 1024, maxConcurrent: 10, globalTimeoutMs: timeoutMs },
 				timeoutMs, deadline: deadlineAt });
 		};
-		const onError = (e) => finish(e);
-		const onExit = (exitCode) => { if (!done) finish(new Error("worker exited (" + exitCode + ")")); };
+		const onError = (e) => { workerCrashed = true; finish(e); };
+		const onExit = (exitCode) => { workerCrashed = true; if (!done) finish(new Error("worker exited (" + exitCode + ")")); };
 		const onMessage = async (m) => {
 			if (done) return;
 			if (m.type === "ready") {
 				sendExecute();
 			} else if (m.type === "fetch") {
-				freeColdSlot();
 				const rid = m.requestId;
 				if (inFlightFetches >= MAX_CONCURRENT_FETCHES || totalFetches >= MAX_TOTAL_FETCHES) {
 					if (!done) w.postMessage({ type: "fetchResult", requestId: rid, error: "fetch quota exceeded" });
@@ -800,7 +1040,7 @@ export async function runScraper({ code, filename = "plugin.js", scraperId = "pl
 			else if (m.type === "result") finish(null, Array.isArray(m.results) ? m.results : []);
 			else if (m.type === "error") finish(new Error(String(m.error || "plugin error")));
 		};
-		const cleanup = (canReuse) => {
+		const cleanup = (canReuse, drainExecId) => {
 			freeColdSlot();
 			if (t) { clearTimeout(t); t = null; }
 			if (signal) { try { signal.removeEventListener("abort", onAbort); } catch {} }
@@ -814,13 +1054,14 @@ export async function runScraper({ code, filename = "plugin.js", scraperId = "pl
 			for (const cp of activeProcs) { try { cp.kill("SIGKILL"); } catch {} }
 			activeProcs.clear();
 			entry.uses++;
-			releaseWorker(entry, canReuse);
+			releaseActiveWorker(entry, canReuse, drainExecId);
 		};
 		const finish = (err, val) => {
 			if (done) return;
 			done = true;
-			const canReuse = !err && !(signal && signal.aborted) && requestControllers.size === 0 && activeFetches.size === 0 && activeProcs.size === 0;
-			cleanup(canReuse);
+			const canReuse = !err && !workerCrashed && !(signal && signal.aborted) && requestControllers.size === 0 && activeFetches.size === 0 && activeProcs.size === 0;
+			const drainExecId = (!canReuse && !workerCrashed && executeSent && entry.ready) ? myExecId : null;
+			cleanup(canReuse, drainExecId);
 			err ? reject(Object.assign(err, { logs, diag: { ...diag } })) : resolve({ results: val, logs, diag: { ...diag } });
 		};
 		if (signal) {
@@ -834,4 +1075,3 @@ export async function runScraper({ code, filename = "plugin.js", scraperId = "pl
 		if (reused) sendExecute();
 	});
 }
-

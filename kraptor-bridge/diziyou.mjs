@@ -1,7 +1,7 @@
 // DiziYou port (from Feroxx/Kekik-cloudstream). Series provider with direct storage m3u8 (no extractor).
 import { safeCurlBuffer } from "./safe-curl.mjs";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
-export const MAIN = "https://www.diziyou.one";
+export const MAIN = "https://www.diziyou.love";
 
 async function req(url, referer) {
 	const r = await safeCurlBuffer(url, {

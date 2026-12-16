@@ -119,35 +119,67 @@ async function resolveSafeSyncSource(raw, maxRedirects = 5) {
   return null;
 }
 
+const _binCache = new Map();
+function binEnvKey() {
+  return [
+    process.env.FFMPEG_PATH || '',
+    process.env.FFPROBE_PATH || '',
+    process.env.PATH || '',
+    process.env.LOCALAPPDATA || '',
+  ].join('\0');
+}
+function cacheBin(key, val) {
+  if (_binCache.size >= 32) _binCache.clear();
+  _binCache.set(key, val);
+  return val;
+}
 function resolveBin(name) {
+  const key = 'bin:' + name + '\0' + binEnvKey();
+  if (_binCache.has(key)) return _binCache.get(key);
+  let resolved = name;
   const la = process.env.LOCALAPPDATA;
   if (la) {
     const link = path.join(la, 'Microsoft', 'WinGet', 'Links', name + '.exe');
-    if (fs.existsSync(link)) return link;
-    const pkgs = path.join(la, 'Microsoft', 'WinGet', 'Packages');
-    try {
-      for (const pkg of fs.readdirSync(pkgs)) {
-        if (!pkg.startsWith('Gyan.FFmpeg')) continue;
-        const pkgDir = path.join(pkgs, pkg);
-        for (const sub of fs.readdirSync(pkgDir)) {
-          const bin = path.join(pkgDir, sub, 'bin', name + '.exe');
-          if (fs.existsSync(bin)) return bin;
+    if (fs.existsSync(link)) {
+      resolved = link;
+    } else {
+      const pkgs = path.join(la, 'Microsoft', 'WinGet', 'Packages');
+      try {
+        outer: for (const pkg of fs.readdirSync(pkgs)) {
+          if (!pkg.startsWith('Gyan.FFmpeg')) continue;
+          const pkgDir = path.join(pkgs, pkg);
+          for (const sub of fs.readdirSync(pkgDir)) {
+            const bin = path.join(pkgDir, sub, 'bin', name + '.exe');
+            if (fs.existsSync(bin)) {
+              resolved = bin;
+              break outer;
+            }
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
   }
-  return name;
+  return cacheBin(key, resolved);
 }
 export function ffmpegPath() {
-  if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
-  return resolveBin('ffmpeg');
+  const key = 'ffmpeg\0' + binEnvKey();
+  if (_binCache.has(key)) return _binCache.get(key);
+  const resolved = process.env.FFMPEG_PATH ? process.env.FFMPEG_PATH : resolveBin('ffmpeg');
+  return cacheBin(key, resolved);
 }
 export function ffprobePath() {
-  if (process.env.FFPROBE_PATH) return process.env.FFPROBE_PATH;
-  const ff = ffmpegPath();
-  const sib = ff.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1');
-  if (sib !== ff && (sib === 'ffprobe' || fs.existsSync(sib))) return sib;
-  return resolveBin('ffprobe');
+  const key = 'ffprobe\0' + binEnvKey();
+  if (_binCache.has(key)) return _binCache.get(key);
+  let resolved;
+  if (process.env.FFPROBE_PATH) {
+    resolved = process.env.FFPROBE_PATH;
+  } else {
+    const ff = ffmpegPath();
+    const sib = ff.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1');
+    if (sib !== ff && (sib === 'ffprobe' || fs.existsSync(sib))) resolved = sib;
+    else resolved = resolveBin('ffprobe');
+  }
+  return cacheBin(key, resolved);
 }
 
 export const FRAME_SEC = 0.02;          // audio feature step

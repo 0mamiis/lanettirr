@@ -112,7 +112,16 @@ export function makeServeTl(getAgg, log) {
       } else s = await TL.session({ hash, idx, extraTrackers: extra, maxDubs: st.torrentlio.maxDubs ?? 8, dubsProvider });
       const sendR = (buf, ct, extra = {}) => {
         if (res.headersSent || res.writableEnded) return;
-        const h = { 'content-type': ct, 'access-control-allow-origin': '*', 'accept-ranges': 'bytes', ...extra };
+        const cacheControl = buf?.noStore
+          ? 'no-store'
+          : (typeof buf?.cacheControl === 'string' && buf.cacheControl ? buf.cacheControl : null);
+        const h = {
+          'content-type': ct,
+          'access-control-allow-origin': '*',
+          'accept-ranges': 'bytes',
+          ...(cacheControl ? { 'cache-control': cacheControl } : {}),
+          ...extra,
+        };
         const rm = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
         const total = buf.length;
         if (rm && total) {

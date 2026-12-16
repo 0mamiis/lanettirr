@@ -402,9 +402,11 @@ async function main() {
       try {
         const ir = await fetch('https://www.youtube.com/youtubei/v1/player?key=' + encodeURIComponent(apiKey) + '&prettyPrint=false', {
           method: 'POST',
+          signal: AbortSignal.timeout(timeoutMs),
           headers: { 'Content-Type': 'application/json', 'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip', 'X-YouTube-Client-Name': '3', 'X-YouTube-Client-Version': '20.10.38' },
           body: JSON.stringify({ videoId: vid, context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'tr', gl: 'TR' } } })
         });
+        if (!ir.ok) return { ok: false, reason: 'YT_API_' + ir.status };
         const ij = await ir.json();
         const hls = ij && ij.streamingData && ij.streamingData.hlsManifestUrl;
         if (!hls) return { ok: false, reason: 'YT_NO_HLS' };
@@ -437,11 +439,11 @@ async function main() {
   }
 
   const ltvFirst = await runPool(streams, 8, async (s) => ({ ...s, ...(await verifyHlsDeep(s.url, 12000)) }));
+  const ltvFailed = ltvFirst.filter((item) => !item.ok);
+  const ltvRetries = await runPool(ltvFailed, 6, async (item) => ({ item, retry: await verifyHlsDeep(item.url, 20000) }));
   const ltvBad = [];
   let ltvRetriedOk = 0;
-  for (const item of ltvFirst) {
-    if (item.ok) continue;
-    const retry = await verifyHlsDeep(item.url, 20000);
+  for (const { item, retry } of ltvRetries) {
     if (retry.ok) ltvRetriedOk++;
     else ltvBad.push({ ...item, reason: retry.reason });
   }
@@ -457,10 +459,10 @@ async function main() {
     const r = await fetchT(p.url, 12000);
     return { ...p, ok: r.ok && r.text.includes('#EXTM3U'), reason: r.ok ? 'NOT_M3U' : String(r.status || r.err) };
   });
+  const plFailed = plFirst.filter((item) => !item.ok);
+  const plRetries = await runPool(plFailed, 6, async (item) => ({ item, r: await fetchT(item.url, 15000) }));
   const plBad = [];
-  for (const item of plFirst) {
-    if (item.ok) continue;
-    const r = await fetchT(item.url, 15000);
+  for (const { item, r } of plRetries) {
     if (r.ok && r.text.includes('#EXTM3U')) continue;
     plBad.push({ ...item, reason: r.ok ? 'NOT_M3U' : String(r.status || r.err) });
   }
@@ -569,7 +571,7 @@ async function main() {
     }
   }
 
-  if (STRICT && issues.length > 0) process.exit(1);
+  process.exit(STRICT && issues.length > 0 ? 1 : 0);
 }
 
 main().catch((err) => {

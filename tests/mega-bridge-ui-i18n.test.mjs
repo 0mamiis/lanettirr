@@ -104,3 +104,29 @@ test('configure HTML startup initializes top-level bindings referenced by applyU
     assert.doesNotMatch(mainScript.slice(initCallIdx), lateLexical, id + ' must not be lexically declared after initial applyUiLang() call');
   }
 });
+
+test('BUG-10: configure HTML renders CS3 custom catalog toggle controls and has zero dangling static getElementById references', async () => {
+  const fs = await import('node:fs/promises');
+  const langCatalog = require('../mega-bridge/lang-repos.json');
+  const fullHtml = renderConfigureHtml(
+    'http://127.0.0.1:17410',
+    { langs: ['en', 'tr'] },
+    langCatalog,
+    { repos: [] },
+    { uiLang: 'tr' }
+  );
+  assert.match(fullHtml, /id="crCs3OptRow"/);
+  assert.match(fullHtml, /id="crCustomCatChk"/);
+  assert.match(fullHtml, /data-i18n="crCatOpt"/);
+  assert.match(fullHtml, /data-i18n="crCatHint"/);
+
+  const uiSrc = await fs.readFile(new URL('../mega-bridge/configure-ui.js', import.meta.url), 'utf8');
+  for (const retiredId of ['catAddonBox', 'catAddonTitleEl', 'catAddonUrl', 'catAddonCopy', 'mixStatusBadge']) {
+    assert.doesNotMatch(uiSrc, new RegExp('getElementById\\(["\']' + retiredId + '["\']\\)'));
+  }
+  const dynamicIds = new Set(['langEmptyMsg']);
+  const staticIds = [...new Set([...uiSrc.matchAll(/document\.getElementById\(["']([^"']+)["']\)/g)].map(m => m[1]))]
+    .filter(id => !dynamicIds.has(id));
+  const missing = staticIds.filter(id => !fullHtml.includes('id="' + id + '"'));
+  assert.deepEqual(missing, [], 'all static getElementById targets must exist in rendered HTML');
+});

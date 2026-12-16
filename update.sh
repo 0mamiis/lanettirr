@@ -2,8 +2,10 @@
 set -euo pipefail
 
 run_update() {
-REPO="${LANETTIRR_UPDATE_REPO:-0mamiis/lanettirr}"
+DEFAULT_REPO="0mamiis/lanettirr"
+REPO="${LANETTIRR_UPDATE_REPO:-$DEFAULT_REPO}"
 BRANCH="${LANETTIRR_UPDATE_BRANCH:-main}"
+EXPECTED_SHA256="${LANETTIRR_UPDATE_SHA256:-}"
 FROM_UI=0
 NO_RESTART=0
 SKIP_NPM=0
@@ -34,6 +36,9 @@ while [ $# -gt 0 ]; do
     --target-version)
       if [ $# -lt 2 ]; then echo "[ERROR] Missing value for --target-version" >&2; return 2; fi
       TARGET_VER="$2"; shift 2 ;;
+    --sha256)
+      if [ $# -lt 2 ]; then echo "[ERROR] Missing value for --sha256" >&2; return 2; fi
+      EXPECTED_SHA256="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
@@ -42,9 +47,20 @@ if ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
   echo "[ERROR] Invalid --repo format: $REPO" >&2
   return 2
 fi
+if [ "$FROM_UI" -eq 1 ] && [ "$REPO" != "$DEFAULT_REPO" ]; then
+  echo "[ERROR] Non-default --repo is not allowed with --from-ui: $REPO" >&2
+  return 2
+fi
 if ! printf '%s' "$BRANCH" | grep -Eq '^[A-Za-z0-9._/-]+$' || [ "${BRANCH#-}" != "$BRANCH" ] || printf '%s' "$BRANCH" | grep -Fq '..'; then
   echo "[ERROR] Invalid --branch format: $BRANCH" >&2
   return 2
+fi
+if [ -n "$EXPECTED_SHA256" ]; then
+  EXPECTED_SHA256="$(printf '%s' "$EXPECTED_SHA256" | tr 'A-F' 'a-f' | tr -d ' \t\r\n')"
+  if ! printf '%s' "$EXPECTED_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "[ERROR] Invalid --sha256 format (expected 64 hex chars)" >&2
+    return 2
+  fi
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -131,7 +147,12 @@ say "=== Lanettirr Guncelleyici ==="
 write_status true "starting" 5 "Starting update..." false ""
 
 if command -v curl >/dev/null 2>&1; then
-  RV="$(curl -fsSL --max-time 10 "https://raw.githubusercontent.com/${REPO}/${BRANCH}/VERSION?t=$(date +%s 2>/dev/null || echo 1)" 2>/dev/null | tr -d '\r\n ' | sed 's/^v//' || true)"
+  VER_URL="https://raw.githubusercontent.com/${REPO}/${BRANCH}/VERSION?t=$(date +%s 2>/dev/null || echo 1)"
+  case "$VER_URL" in
+    https://*) ;;
+    *) echo "[ERROR] Non-HTTPS update URL rejected: $VER_URL" >&2; return 2 ;;
+  esac
+  RV="$(curl --proto '=https' --tlsv1.2 -fsSL --max-time 10 "$VER_URL" 2>/dev/null | tr -d '\r\n ' | sed 's/^v//' || true)"
   if [ -n "$RV" ]; then TARGET_VER="$RV"; fi
 fi
 
@@ -152,6 +173,12 @@ hash_file() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'; return 0; fi
   wc -c < "$1"
 }
+sha256_file() {
+  if [ ! -f "$1" ]; then return 1; fi
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}' | tr 'A-F' 'a-f'; return 0; fi
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}' | tr 'A-F' 'a-f'; return 0; fi
+  return 1
+}
 
 TR_PKG_B="$(hash_file "$ROOT/trhub/package.json")"
 TR_LCK_B="$(hash_file "$ROOT/trhub/package-lock.json")"
@@ -160,7 +187,7 @@ if [ ! -d "$MB_DIR" ] && [ -f "$ROOT/index.js" ]; then MB_DIR="$ROOT"; fi
 MB_PKG_B="$(hash_file "$MB_DIR/package.json")"
 MB_LCK_B="$(hash_file "$MB_DIR/package-lock.json")"
 
-if [ -d "$ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+if [ -z "$EXPECTED_SHA256" ] && [ -d "$ROOT/.git" ] && command -v git >/dev/null 2>&1; then
   say "[2/5] Git uzerinden son surum cekiliyor..."
   write_status true "download" 35 "Fetching latest version via Git..." false ""
   git -C "$ROOT" fetch --depth 1 origin -- "$BRANCH"
@@ -178,10 +205,43 @@ else
   else
     TAR_URL="https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
   fi
+  case "$TAR_URL" in
+    https://*) ;;
+    *)
+      echo "[ERROR] Non-HTTPS download URL rejected: $TAR_URL" >&2
+      exit 2
+      ;;
+  esac
   TAR_PATH="$TMP_WORK/repo.tar.gz"
   EXT_DIR="$TMP_WORK/extract"
   mkdir -p "$EXT_DIR"
-  curl -fsSL --retry 3 --retry-delay 2 -o "$TAR_PATH" "$TAR_URL"
+  curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$TAR_PATH" "$TAR_URL"
+  if [ -z "$EXPECTED_SHA256" ]; then
+    SHA_URL="${TAR_URL}.sha256"
+    case "$SHA_URL" in
+      https://*)
+        COMP_SHA="$(curl --proto '=https' --tlsv1.2 -fsSL --max-time 5 "$SHA_URL" 2>/dev/null | awk 'NR==1 {print $1}' | tr 'A-F' 'a-f' | tr -d '\r\n ' || true)"
+        if printf '%s' "$COMP_SHA" | grep -Eq '^[0-9a-f]{64}$'; then
+          EXPECTED_SHA256="$COMP_SHA"
+        fi
+        ;;
+    esac
+  fi
+  if [ -n "$EXPECTED_SHA256" ]; then
+    ACTUAL_SHA256="$(sha256_file "$TAR_PATH" || true)"
+    if ! printf '%s' "$ACTUAL_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+      ERR_WRITTEN=1
+      write_status false "error" "$LAST_PCT" "SHA-256 verification unavailable" true "Neither sha256sum nor shasum is available to verify download checksum"
+      echo "[HATA] SHA-256 dogrulamasi icin sha256sum veya shasum bulunamadi" >&2
+      exit 1
+    fi
+    if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+      ERR_WRITTEN=1
+      write_status false "error" "$LAST_PCT" "SHA-256 checksum mismatch" true "Downloaded archive SHA-256 mismatch (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})"
+      echo "[HATA] Indirilen arsiv SHA-256 dogrulamasi basarisiz (beklenen: ${EXPECTED_SHA256}, bulunan: ${ACTUAL_SHA256})" >&2
+      exit 1
+    fi
+  fi
   say "[3/5] Dosyalar cikariliyor ve uygulaniyor..."
   write_status true "extract" 55 "Extracting and applying files..." false ""
   if tar -tzf "$TAR_PATH" | grep -Eq '(^/|^\.\./|/\.\./|/\.\.$)'; then

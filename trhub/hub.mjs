@@ -126,6 +126,61 @@ function writeFileAtomicSync(file, data) {
     throw e;
   }
 }
+async function writeFileAtomicAsync(file, data) {
+  const dir = path.dirname(file);
+  const tmp = path.join(dir, '.' + path.basename(file) + '.' + process.pid + '.' + Date.now() + '.' + Math.random().toString(36).slice(2) + '.tmp');
+  await fs.promises.writeFile(tmp, data);
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await fs.promises.rename(tmp, file);
+        return;
+      } catch (e) {
+        if (e && (e.code === 'EPERM' || e.code === 'EBUSY' || e.code === 'EACCES')) {
+          if (attempt < 2) {
+            await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+            continue;
+          }
+          await fs.promises.copyFile(tmp, file);
+          await fs.promises.unlink(tmp).catch(() => {});
+          return;
+        }
+        throw e;
+      }
+    }
+  } catch (e) {
+    await fs.promises.unlink(tmp).catch(() => {});
+    throw e;
+  }
+}
+function makeDebouncedJsonWriter(file, map, maxEntries = 500, delayMs = 2000) {
+  let timer = null;
+  let writing = false;
+  let dirty = false;
+  const flush = async () => {
+    if (writing) { dirty = true; return; }
+    writing = true;
+    try {
+      do {
+        dirty = false;
+        capMap(map, maxEntries);
+        const payload = JSON.stringify(Object.fromEntries(map));
+        await writeFileAtomicAsync(file, payload);
+      } while (dirty);
+    } catch {} finally {
+      writing = false;
+    }
+  };
+  return () => {
+    dirty = true;
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      flush().catch(() => {});
+    }, delayMs);
+    timer.unref?.();
+  };
+}
 
 // ---------- meta ----------
 const TRHUB_PREFETCH = process.env.TRHUB_PREFETCH === '1';
@@ -268,15 +323,7 @@ const providerOf = (s) => { const parts = String(s.name || '').split(' · '); re
 
 const PROV_FILE = path.join(HERE, 'provstat.json');
 const provStat = new Map((() => { try { return Object.entries(JSON.parse(fs.readFileSync(PROV_FILE, 'utf8'))); } catch { return []; } })());
-let provSaveTimer = null;
-const provSave = () => {
-  if (provSaveTimer) return;
-  provSaveTimer = setTimeout(() => {
-    provSaveTimer = null;
-    try { capMap(provStat, 500); writeFileAtomicSync(PROV_FILE, JSON.stringify(Object.fromEntries(provStat))); } catch {}
-  }, 2000);
-  provSaveTimer.unref?.();
-};
+const provSave = makeDebouncedJsonWriter(PROV_FILE, provStat, 500, 2000);
 const provSkip = (n) => { const x = provStat.get(n); if (!x) return false; if (x.until > Date.now()) return true; return (x.runs || 0) >= 6 && !(x.hits) && Date.now() - (x.last0 || 0) < 24 * 3600e3; };   // 6 farkli bolumde hic kaynak getirmeyen: 1 gun atla
 // Bilinen yuksek verimli TR dublaj / cift-ses / 4K-1080p saglayicilari: film ve dizi icin ayri oncelik.
 const PRIORITY_TR_MOVIE_PROVIDERS = new Map([
@@ -397,7 +444,7 @@ function dedupe(items) {
 // ---------- hiz olcumu: her saglayicinin ilk ~600 KB videosu kac ms'de geliyor ----------
 const SPEED_FILE = path.join(HERE, 'speed.json');
 const speed = new Map((() => { try { return Object.entries(JSON.parse(fs.readFileSync(SPEED_FILE, 'utf8'))); } catch { return []; } })());
-const speedSave = () => { try { capMap(speed, 500); writeFileAtomicSync(SPEED_FILE, JSON.stringify(Object.fromEntries(speed))); } catch {} };
+const speedSave = makeDebouncedJsonWriter(SPEED_FILE, speed, 500, 2000);
 function isPriv4Probe(ip) {
   const p = String(ip || '').split('.').map((n) => parseInt(n, 10));
   if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
@@ -612,18 +659,22 @@ async function collect(type, id, st, kinds = 'all', maxWait = LIST_WAIT, hardWai
   const slots = kindList.map((k) => getCollectRun(type, id, st, k, hard));
   const pending = slots.filter((s) => !s.cached && s.run);
   if (pending.length) {
-    const t0 = Date.now();
     // Cagiran sert sure verdiyse (kopru her zaman verir) o kadar beklenir; vermediyse eskisi gibi LIST_WAIT kadar.
     // Tarama her iki durumda da arka planda kendi suresiyle tamamlanip onbellege yazilir.
     const waitLimit = Number.isFinite(Number(hardWait)) && Number(hardWait) > 0 ? hard : soft;
-    // Tum saglayicilar bitene ya da sert sure dolana kadar bekle. Eskiden "yumusak sure + 10 kaynak" ya da
-    // "devam eden taramaya katildim + 3 sn" kosulunda erken donuluyordu; tarama arka planda surse de
-    // ilk yanit (ve kopru onbellegi) yarim listeyle kaliyordu. Yalnizca on-yukleme (maxWait<=3000) erken doner.
-    while (pending.some((s) => !s.run.fin)) {
-      const el = Date.now() - t0;
-      if (el >= waitLimit) break;
-      if (soft <= 3000 && el >= soft) break;
-      await new Promise((r) => setTimeout(r, 250));
+    const effectiveWait = soft <= 3000 ? Math.min(waitLimit, soft) : waitLimit;
+    if (pending.some((s) => !s.run.fin)) {
+      let waitTimer = null;
+      const allDone = Promise.all(pending.map((s) => s.run.done || Promise.resolve()));
+      const timerPromise = new Promise((resolve) => {
+        waitTimer = setTimeout(resolve, effectiveWait);
+        waitTimer.unref?.();
+      });
+      try {
+        await Promise.race([allDone, timerPromise]);
+      } finally {
+        if (waitTimer) clearTimeout(waitTimer);
+      }
     }
   }
   const partial = pending.some((s) => !s.run.fin || s.run.aborted);

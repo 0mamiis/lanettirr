@@ -131,7 +131,9 @@ function resolveGenreId(mediaType, genreName) {
 function createTrCatalogManager(opts = {}) {
   const tmdbKeys = (Array.isArray(opts.tmdbKeys) ? opts.tmdbKeys : []).filter(Boolean);
   const catalogCache = new Map();
+  const catalogInflight = new Map();
   const imdbCache = new Map();
+  const imdbInflight = new Map();
   const metaCache = new Map();
   const META_TTL_MS = 2 * 60 * 60 * 1000;
   const page1IdsByRow = new Map();
@@ -161,12 +163,19 @@ function createTrCatalogManager(opts = {}) {
     const ck = tmdbType + ":" + tmdbId;
     const hit = imdbCache.get(ck);
     if (hit && Date.now() - hit.t < (hit.ttl || IMDB_TTL_MS)) return hit.v;
-    const j = await tmdbFetchJson("/" + tmdbType + "/" + tmdbId + "/external_ids", {}, "en-US");
-    if (!j) return null;
-    const imdb = (j && typeof j.imdb_id === "string" && /^tt\d+$/.test(j.imdb_id)) ? j.imdb_id : null;
-    if (imdbCache.size > 2000) imdbCache.delete(imdbCache.keys().next().value);
-    imdbCache.set(ck, { t: Date.now(), ttl: imdb ? IMDB_TTL_MS : NEGATIVE_TTL_MS, v: imdb });
-    return imdb;
+    if (imdbInflight.has(ck)) return imdbInflight.get(ck);
+    const prom = (async () => {
+      const j = await tmdbFetchJson("/" + tmdbType + "/" + tmdbId + "/external_ids", {}, "en-US");
+      if (!j) return null;
+      const imdb = (j && typeof j.imdb_id === "string" && /^tt\d+$/.test(j.imdb_id)) ? j.imdb_id : null;
+      if (imdbCache.size > 2000) imdbCache.delete(imdbCache.keys().next().value);
+      imdbCache.set(ck, { t: Date.now(), ttl: imdb ? IMDB_TTL_MS : NEGATIVE_TTL_MS, v: imdb });
+      return imdb;
+    })().finally(() => {
+      imdbInflight.delete(ck);
+    });
+    imdbInflight.set(ck, prom);
+    return prom;
   }
 
   function getHubMeta(langs) {
@@ -333,92 +342,102 @@ function createTrCatalogManager(opts = {}) {
       return offsetInPage ? { metas: hit.data.metas.slice(offsetInPage) } : hit.data;
     }
 
-    let data = null;
-    if (search) {
-      data = await tmdbFetchJson("/search/" + tmdbType, { query: search, page: String(page), include_adult: "false" }, loc.tmdbLang);
-    } else if (match.item.useTrending && !genre) {
-      data = await tmdbFetchJson("/trending/" + tmdbType + "/week", { page: String(page), include_adult: "false" }, loc.tmdbLang);
-    } else {
-      const baseParams = (mediaType === "series" && match.item.seriesParams) ? match.item.seriesParams : match.item.params;
-      const params = Object.assign({ page: String(page), include_adult: "false" }, baseParams);
-      if (mediaType === "movie") {
-        params["primary_release_date.lte"] = todayYmd();
-        if (match.item.isNewReleases) params["primary_release_date.gte"] = daysAgoYmd(120);
-      } else {
-        params["first_air_date.lte"] = todayYmd();
-        if (match.item.isNewReleases) params["first_air_date.gte"] = daysAgoYmd(150);
-        if (!params.without_genres) params.without_genres = "10763,10767";
-      }
-      const gid = resolveGenreId(mediaType, genre);
-      if (gid) params.with_genres = String(gid);
-      data = await tmdbFetchJson("/discover/" + tmdbType, params, loc.tmdbLang);
-      if ((!data || !Array.isArray(data.results) || data.results.length < 5) && mediaType === "series" && match.item.seriesParams) {
-        const fbParams = Object.assign({ page: String(page), include_adult: "false", "first_air_date.lte": todayYmd(), without_genres: "10763,10767" }, match.item.params);
-        if (gid) fbParams.with_genres = String(gid);
-        const fbData = await tmdbFetchJson("/discover/" + tmdbType, fbParams, loc.tmdbLang);
-        if (fbData && Array.isArray(fbData.results) && fbData.results.length > ((data && data.results && data.results.length) || 0)) {
-          data = fbData;
-        }
-      }
-    }
-
-    if (!data || !Array.isArray(data.results)) {
-      return { metas: [] };
-    }
-
-    let rawList = Array.isArray(data && data.results) ? data.results.slice(0, 20) : [];
-    if (!search && !genre && page === 1) {
-      const rowIdx = ROW_ORDER.indexOf(match.item.key);
-      const priorIds = new Set();
-      if (rowIdx > 0) {
-        for (let i = 0; i < rowIdx; i++) {
-          const prevKey = loc.langKey + "|" + mediaType + "|" + ROW_ORDER[i];
-          const prev = page1IdsByRow.get(prevKey);
-          if (prev && Date.now() - prev.t < CATALOG_TTL_MS) {
-            for (const tid of prev.ids) priorIds.add(tid);
+    let prom = catalogInflight.get(cacheKey);
+    if (!prom) {
+      prom = (async () => {
+        let data = null;
+        if (search) {
+          data = await tmdbFetchJson("/search/" + tmdbType, { query: search, page: String(page), include_adult: "false" }, loc.tmdbLang);
+        } else if (match.item.useTrending && !genre) {
+          data = await tmdbFetchJson("/trending/" + tmdbType + "/week", { page: String(page), include_adult: "false" }, loc.tmdbLang);
+        } else {
+          const baseParams = (mediaType === "series" && match.item.seriesParams) ? match.item.seriesParams : match.item.params;
+          const params = Object.assign({ page: String(page), include_adult: "false" }, baseParams);
+          if (mediaType === "movie") {
+            params["primary_release_date.lte"] = todayYmd();
+            if (match.item.isNewReleases) params["primary_release_date.gte"] = daysAgoYmd(120);
+          } else {
+            params["first_air_date.lte"] = todayYmd();
+            if (match.item.isNewReleases) params["first_air_date.gte"] = daysAgoYmd(150);
+            if (!params.without_genres) params.without_genres = "10763,10767";
+          }
+          const gid = resolveGenreId(mediaType, genre);
+          if (gid) params.with_genres = String(gid);
+          data = await tmdbFetchJson("/discover/" + tmdbType, params, loc.tmdbLang);
+          if ((!data || !Array.isArray(data.results) || data.results.length < 5) && mediaType === "series" && match.item.seriesParams) {
+            const fbParams = Object.assign({ page: String(page), include_adult: "false", "first_air_date.lte": todayYmd(), without_genres: "10763,10767" }, match.item.params);
+            if (gid) fbParams.with_genres = String(gid);
+            const fbData = await tmdbFetchJson("/discover/" + tmdbType, fbParams, loc.tmdbLang);
+            if (fbData && Array.isArray(fbData.results) && fbData.results.length > ((data && data.results && data.results.length) || 0)) {
+              data = fbData;
+            }
           }
         }
-      }
-      if (priorIds.size) {
-        const filtered = rawList.filter(it => it && it.id && !priorIds.has(it.id));
-        if (filtered.length >= 6) rawList = filtered;
-      }
-      page1IdsByRow.set(loc.langKey + "|" + mediaType + "|" + match.item.key, {
-        t: Date.now(),
-        ids: new Set(rawList.map(it => it && it.id).filter(Boolean))
+
+        if (!data || !Array.isArray(data.results)) {
+          return { metas: [] };
+        }
+
+        let rawList = Array.isArray(data && data.results) ? data.results.slice(0, 20) : [];
+        if (!search && !genre && page === 1) {
+          const rowIdx = ROW_ORDER.indexOf(match.item.key);
+          const priorIds = new Set();
+          if (rowIdx > 0) {
+            for (let i = 0; i < rowIdx; i++) {
+              const prevKey = loc.langKey + "|" + mediaType + "|" + ROW_ORDER[i];
+              const prev = page1IdsByRow.get(prevKey);
+              if (prev && Date.now() - prev.t < CATALOG_TTL_MS) {
+                for (const tid of prev.ids) priorIds.add(tid);
+              }
+            }
+          }
+          if (priorIds.size) {
+            const filtered = rawList.filter(it => it && it.id && !priorIds.has(it.id));
+            if (filtered.length >= 6) rawList = filtered;
+          }
+          page1IdsByRow.set(loc.langKey + "|" + mediaType + "|" + match.item.key, {
+            t: Date.now(),
+            ids: new Set(rawList.map(it => it && it.id).filter(Boolean))
+          });
+          if (page1IdsByRow.size > 200) {
+            page1IdsByRow.delete(page1IdsByRow.keys().next().value);
+          }
+        }
+        const metas = new Array(rawList.length);
+        let cursor = 0;
+        const workers = Array.from({ length: Math.min(6, rawList.length) }, async () => {
+          while (cursor < rawList.length) {
+            const idx = cursor++;
+            const it = rawList[idx];
+            if (!it || !it.id) continue;
+            const imdb = await resolveImdbId(tmdbType, it.id);
+            const title = it.title || it.name || it.original_title || it.original_name || "Unknown";
+            const rel = String(it.release_date || it.first_air_date || "");
+            const year = rel.length >= 4 ? rel.slice(0, 4) : "";
+            metas[idx] = {
+              id: imdb || ("tmdb:" + it.id),
+              tmdbId: it.id,
+              type: mediaType,
+              name: title,
+              poster: it.poster_path ? (TMDB_IMG + it.poster_path) : undefined,
+              background: it.backdrop_path ? (TMDB_BG + it.backdrop_path) : undefined,
+              description: it.overview || "",
+              releaseInfo: year,
+              imdbRating: it.vote_average ? Number(it.vote_average).toFixed(1) : undefined
+            };
+          }
+        });
+        await Promise.all(workers);
+        const out = { metas: metas.filter(Boolean) };
+        if (catalogCache.size > 150) catalogCache.delete(catalogCache.keys().next().value);
+        catalogCache.set(cacheKey, { t: Date.now(), ttl: CATALOG_TTL_MS, data: out });
+        return out;
+      })().finally(() => {
+        catalogInflight.delete(cacheKey);
       });
-      if (page1IdsByRow.size > 200) {
-        page1IdsByRow.delete(page1IdsByRow.keys().next().value);
-      }
+      catalogInflight.set(cacheKey, prom);
     }
-    const metas = new Array(rawList.length);
-    let cursor = 0;
-    const workers = Array.from({ length: Math.min(6, rawList.length) }, async () => {
-      while (cursor < rawList.length) {
-        const idx = cursor++;
-        const it = rawList[idx];
-        if (!it || !it.id) continue;
-        const imdb = await resolveImdbId(tmdbType, it.id);
-        const title = it.title || it.name || it.original_title || it.original_name || "Unknown";
-        const rel = String(it.release_date || it.first_air_date || "");
-        const year = rel.length >= 4 ? rel.slice(0, 4) : "";
-        metas[idx] = {
-          id: imdb || ("tmdb:" + it.id),
-         tmdbId: it.id,
-          type: mediaType,
-          name: title,
-          poster: it.poster_path ? (TMDB_IMG + it.poster_path) : undefined,
-          background: it.backdrop_path ? (TMDB_BG + it.backdrop_path) : undefined,
-          description: it.overview || "",
-          releaseInfo: year,
-          imdbRating: it.vote_average ? Number(it.vote_average).toFixed(1) : undefined
-        };
-      }
-    });
-    await Promise.all(workers);
-    const out = { metas: metas.filter(Boolean) };
-    if (catalogCache.size > 150) catalogCache.delete(catalogCache.keys().next().value);
-    catalogCache.set(cacheKey, { t: Date.now(), ttl: CATALOG_TTL_MS, data: out });
+    const out = await prom;
     return offsetInPage ? { metas: out.metas.slice(offsetInPage) } : out;
   }
 
@@ -567,6 +586,7 @@ function createTrCatalogManager(opts = {}) {
   return {
     DEFAULT_TR_CATALOG_KEYS,
     resolveLocale,
+    resolveImdbId,
     getHubMeta,
     getCatalogDefs,
     getCatalogMetas,

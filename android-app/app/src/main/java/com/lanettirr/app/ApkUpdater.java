@@ -282,7 +282,7 @@ public final class ApkUpdater {
             boolean otaAvailable = bundleUrl != null && bundleShaUrl != null && !latest.isEmpty()
                 && compareSemver(latest, runningVer) > 0 && apkMeetsMin;
             boolean apkRequired = apkUrl != null && !latest.isEmpty()
-                && compareSemver(latest, installedApk) > 0 && (!apkMeetsMin || bundleUrl == null);
+                && compareSemver(latest, installedApk) > 0 && (!apkMeetsMin || bundleUrl == null || bundleShaUrl == null);
             LogBuffer.add("updater", "Check: apk=v" + installedApk + " running=v" + runningVer + " latest=v" + latest
                 + " ota=" + otaAvailable + " apkReq=" + apkRequired);
             return new UpdateInfo(runningVer, latest, apkRequired, apkUrl, shaUrl, apkSize, htmlUrl, null,

@@ -161,6 +161,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private LinearLayout tvWebBar;
     private Button btnTvBackDashboard;
     private Button btnTvCursorToggle;
+    private Button btnTvWebReload;
     private TvCursorOverlay tvCursorOverlay;
     private ScrollView tvDashboard;
     private TextView tvStatusPill;
@@ -368,11 +369,19 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                 return true;
             }
             View focused = getCurrentFocus();
-            boolean focusInTopBar = focused != null && tvWebBar != null && isDescendantOf(focused, tvWebBar);
+            boolean focusInTvWebBar = focused != null && tvWebBar != null && isDescendantOf(focused, tvWebBar);
+            boolean focusInUpdateBanner = focused != null && updateBanner != null && isDescendantOf(focused, updateBanner);
+            boolean focusInTopBar = focusInTvWebBar || focusInUpdateBanner;
             if (focusInTopBar) {
-                if (code == KeyEvent.KEYCODE_DPAD_DOWN && event.getAction() == KeyEvent.ACTION_DOWN && tvCursorOverlay.isCursorEnabled()) {
-                    webView.requestFocus();
-                    return true;
+                if (code == KeyEvent.KEYCODE_DPAD_DOWN && event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (focusInUpdateBanner && tvWebBar != null && tvWebBar.getVisibility() == View.VISIBLE && btnTvBackDashboard != null) {
+                        btnTvBackDashboard.requestFocus();
+                        return true;
+                    }
+                    if (tvCursorOverlay.isCursorEnabled()) {
+                        webView.requestFocus();
+                        return true;
+                    }
                 }
             } else if (tvCursorOverlay.isCursorEnabled()) {
                 if (tvCursorOverlay.handleKeyEvent(event)) {
@@ -678,6 +687,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         updateRow.addView(updateTextCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         btnUpdateAction = makeToolbarPill("Güncelle", PRIMARY, PRIMARY_PRESSED, 0, PRIMARY_FG);
+        btnUpdateAction.setId(View.generateViewId());
         btnUpdateAction.setOnClickListener(v -> {
             if (apkDownloading) return;
             if (downloadedUpdateApk != null && downloadedUpdateApk.isFile()) {
@@ -696,6 +706,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                 }
                 pendingUpdateInfo = null;
                 updateBanner.setVisibility(View.GONE);
+                syncTvWebBarFocusUp();
             }
         });
         updateRow.addView(btnUpdateDismiss);
@@ -738,11 +749,12 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         btnTvCursorToggle.setOnClickListener(v -> toggleTvCursorMode());
         tvWebBar.addView(btnTvCursorToggle);
 
-        Button btnTvWebReload = makeToolbarPill("Yenile", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG);
+        btnTvWebReload = makeToolbarPill("Yenile", BG_SURFACE_2, BG_SURFACE_3, BORDER_STRONG, FG);
         btnTvWebReload.setOnClickListener(v -> {
             if (LanettirrService.getState().megaReady) triggerConfigureLoad();
         });
         tvWebBar.addView(btnTvWebReload);
+        syncTvWebBarFocusUp();
 
         TextView tvWebHint = new TextView(this);
         tvWebHint.setText("Yön tuşları: İmleç · OK: Tıkla · Geri: TV Paneli");
@@ -1332,16 +1344,27 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             lastQrUrl = "";
             return;
         }
-        String url = "http://" + ip + ":" + CONFIGURE_PORT + "/configure";
-        tvQrUrlText.setText(url);
+        String displayUrl = "http://" + ip + ":" + CONFIGURE_PORT + "/configure";
+        String pair = NodeProcessManager.getTvPairToken();
+        String qrUrl = (pair != null && !pair.isEmpty()) ? (displayUrl + "?pair=" + pair) : displayUrl;
+        tvQrUrlText.setText(displayUrl);
         tvQrHintText.setText("Aynı Wi-Fi'daki telefonundan okut; dil, kaynak ve 4K dublaj ayarlarını kumandasız yap.");
-        if (!url.equals(lastQrUrl)) {
-            Bitmap bmp = QrCodeGenerator.generateBitmap(url, dp(176));
+        if (!qrUrl.equals(lastQrUrl)) {
+            Bitmap bmp = QrCodeGenerator.generateBitmap(qrUrl, dp(176));
             if (bmp != null) {
                 tvQrImage.setImageBitmap(bmp);
-                lastQrUrl = url;
+                lastQrUrl = qrUrl;
             }
         }
+    }
+
+    private void syncTvWebBarFocusUp() {
+        int upId = (updateBanner != null && updateBanner.getVisibility() == View.VISIBLE && btnUpdateAction != null)
+            ? btnUpdateAction.getId()
+            : View.NO_ID;
+        if (btnTvBackDashboard != null) btnTvBackDashboard.setNextFocusUpId(upId);
+        if (btnTvCursorToggle != null) btnTvCursorToggle.setNextFocusUpId(upId);
+        if (btnTvWebReload != null) btnTvWebReload.setNextFocusUpId(upId);
     }
 
     private void showTvDashboardUi() {
@@ -1834,7 +1857,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         }
         lastApkUpdateCheckMs = System.currentTimeMillis();
         if (interactive) {
-            Toast.makeText(this, "APK güncellemesi kontrol ediliyor...", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Güncelleme kontrol ediliyor...", Toast.LENGTH_SHORT).show();
         }
         ApkUpdater.checkForUpdate(this, info -> ui.post(() -> {
             if (isFinishing() || isDestroyed()) return;
@@ -1862,6 +1885,24 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
                 btnUpdateDismiss.setVisibility(View.VISIBLE);
                 updateProgressTrack.setVisibility(View.GONE);
                 updateBanner.setVisibility(View.VISIBLE);
+                syncTvWebBarFocusUp();
+            } else if (info.otaAvailable) {
+                if (interactive) {
+                    String sizeTxt = info.bundleSize > 0
+                        ? String.format(Locale.US, " (%.1f MB)", info.bundleSize / 1048576.0)
+                        : "";
+                    new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Hızlı Güncelleme Hazır (v" + info.latestVersion + ")")
+                        .setMessage("Mevcut sürüm: v" + info.currentVersion
+                            + "\nYeni sürüm: v" + info.latestVersion + sizeTxt
+                            + "\n\nAPK kurmadan uygulama içi güncelleme uygulanabilir. Şimdi güncellemek ister misiniz?")
+                        .setPositiveButton("Güncelle", (d, w) -> {
+                            Toast.makeText(this, "OTA güncellemesi başlatılıyor (v" + info.latestVersion + ")...", Toast.LENGTH_LONG).show();
+                            LanettirrService.requestOtaUpdate(this, info.latestVersion);
+                        })
+                        .setNegativeButton("Sonra", null)
+                        .show();
+                }
             } else if (interactive) {
                 Toast.makeText(this, "Uygulama güncel (v" + info.currentVersion + ")", Toast.LENGTH_SHORT).show();
             }
@@ -1876,6 +1917,7 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         btnUpdateDismiss.setVisibility(View.GONE);
         updateProgressTrack.setVisibility(View.VISIBLE);
         updateBanner.setVisibility(View.VISIBLE);
+        syncTvWebBarFocusUp();
         setApkProgress(0);
         updateBannerTitle.setText("Güncelleme indiriliyor");
         updateBannerText.setText("İndiriliyor...");

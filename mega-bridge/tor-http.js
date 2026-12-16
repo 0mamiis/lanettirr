@@ -24,6 +24,11 @@ const MIME_BY_EXT = {
   ".ts": "video/mp2t",
   ".m2ts": "video/mp2t",
 };
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "Access-Control-Allow-Headers": "Range, Origin, Accept",
+};
 
 let torrentStreamFn = null;
 let loadAttempted = false;
@@ -43,13 +48,45 @@ function createTorrentHttpBridge(opts = {}) {
   const maxEngines = Math.max(1, Number(opts.maxEngines) || 2);
   const idleTtlMs = Math.max(30000, Number(opts.idleTtlMs) || 4 * 60 * 1000);
   const readyTimeoutMs = Math.max(5000, Number(opts.readyTimeoutMs) || 22000);
-  const cacheRoot = path.join(os.tmpdir(), "lanettirr-tor-http");
+  const envStallMs = Number(process.env.LANETTIRR_TOR_STREAM_STALL_MS);
+  const defaultStallMs = Number.isFinite(envStallMs) && envStallMs > 0 ? envStallMs : 45000;
+  const streamStallTimeoutMs = Math.max(25, Number(opts.streamStallTimeoutMs) || defaultStallMs);
+  const cacheRoot = opts.cacheRoot ? path.resolve(String(opts.cacheRoot)) : path.join(os.tmpdir(), "lanettirr-tor-http");
+  const injectedTorrentStream = typeof opts.torrentStream === "function" ? opts.torrentStream : null;
 
   const registry = new Map(); // token -> { infoHash, fileIdx, fileName, trackers, sizeBytes, createdAt }
   const engines = new Map();  // infoHash -> { engine, readyPromise, ready, files, lastAccess, tmpDir, activeStreams }
 
+  function resolveTorrentStreamFn() {
+    return injectedTorrentStream || getTorrentStream();
+  }
+
   function isAvailable() {
-    return typeof getTorrentStream() === "function";
+    return typeof resolveTorrentStreamFn() === "function";
+  }
+
+  function removeDirAsync(dirPath) {
+    if (!dirPath) return Promise.resolve();
+    return fs.promises.rm(dirPath, { recursive: true, force: true }).catch(() => {});
+  }
+
+  function isActiveTmpDir(fullPath) {
+    const target = path.resolve(fullPath);
+    for (const ent of engines.values()) {
+      if (ent && ent.tmpDir && path.resolve(ent.tmpDir) === target) return true;
+    }
+    return false;
+  }
+
+  async function sweepOrphanedCacheDirs() {
+    try {
+      const entries = await fs.promises.readdir(cacheRoot, { withFileTypes: true });
+      await Promise.all(entries.map((dirent) => {
+        const fullPath = path.resolve(cacheRoot, dirent.name);
+        if (isActiveTmpDir(fullPath)) return Promise.resolve();
+        return removeDirAsync(fullPath);
+      }));
+    } catch {}
   }
 
   function normalizeTrackers(sources) {
@@ -97,10 +134,10 @@ function createTorrentHttpBridge(opts = {}) {
     engines.delete(hash);
     try {
       entry.engine.destroy(() => {
-        try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch {}
+        removeDirAsync(entry.tmpDir);
       });
     } catch {
-      try { fs.rmSync(entry.tmpDir, { recursive: true, force: true }); } catch {}
+      removeDirAsync(entry.tmpDir);
     }
   }
 
@@ -134,7 +171,7 @@ function createTorrentHttpBridge(opts = {}) {
       existing.lastAccess = Date.now();
       return existing;
     }
-    const tsFn = getTorrentStream();
+    const tsFn = resolveTorrentStreamFn();
     if (!tsFn) throw new Error("torrent-stream unavailable");
     evictIfNeeded(meta.infoHash);
     const tmpDir = path.join(cacheRoot, meta.infoHash.slice(0, 16) + "-" + Date.now().toString(36));
@@ -193,14 +230,19 @@ function createTorrentHttpBridge(opts = {}) {
   }
 
   async function handleRequest(req, res, token) {
+    if (req && req.method === "OPTIONS") {
+      res.writeHead(204, CORS_HEADERS);
+      res.end();
+      return;
+    }
     const meta = registry.get(String(token || "").trim());
     if (!meta) {
-      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.writeHead(404, Object.assign({ "Content-Type": "text/plain" }, CORS_HEADERS));
       res.end("Torrent token not found");
       return;
     }
     if (!isAvailable()) {
-      res.writeHead(503, { "Content-Type": "text/plain" });
+      res.writeHead(503, Object.assign({ "Content-Type": "text/plain" }, CORS_HEADERS));
       res.end("Local torrent bridge unavailable");
       return;
     }
@@ -211,7 +253,7 @@ function createTorrentHttpBridge(opts = {}) {
     } catch (err) {
       if (entry && !entry.ready) destroyEngine(meta.infoHash);
       if (!res.headersSent) {
-        res.writeHead(504, { "Content-Type": "text/plain" });
+        res.writeHead(504, Object.assign({ "Content-Type": "text/plain" }, CORS_HEADERS));
         res.end(String(err && err.message || "Torrent ready failed"));
       }
       return;
@@ -219,11 +261,10 @@ function createTorrentHttpBridge(opts = {}) {
     entry.lastAccess = Date.now();
     const file = pickTargetFile(entry.files, meta.fileIdx);
     if (!file || !file.length) {
-      res.writeHead(404, { "Content-Type": "text/plain" });
+      res.writeHead(404, Object.assign({ "Content-Type": "text/plain" }, CORS_HEADERS));
       res.end("No playable file in torrent");
       return;
     }
-    try { file.select(); } catch {}
     const total = file.length;
     const ext = path.extname(file.name || "").toLowerCase();
     const mime = MIME_BY_EXT[ext] || "application/octet-stream";
@@ -235,12 +276,20 @@ function createTorrentHttpBridge(opts = {}) {
     if (rangeHdr) {
       const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHdr).trim());
       if (m) {
+        if (m[1] === "" && m[2] === "") {
+          res.writeHead(416, Object.assign({ "Content-Range": "bytes */" + total }, CORS_HEADERS));
+          res.end();
+          return;
+        }
         if (m[1] === "" && m[2] !== "") {
           const suffix = parseInt(m[2], 10);
-          if (Number.isFinite(suffix) && suffix > 0) {
-            start = Math.max(0, total - suffix);
-            end = total - 1;
+          if (!Number.isFinite(suffix) || !(suffix > 0)) {
+            res.writeHead(416, Object.assign({ "Content-Range": "bytes */" + total }, CORS_HEADERS));
+            res.end();
+            return;
           }
+          start = Math.max(0, total - suffix);
+          end = total - 1;
         } else {
           if (m[1] !== "") start = parseInt(m[1], 10);
           if (m[2] !== "") end = parseInt(m[2], 10);
@@ -248,7 +297,7 @@ function createTorrentHttpBridge(opts = {}) {
         if (!Number.isFinite(start) || start < 0) start = 0;
         if (!Number.isFinite(end) || end >= total) end = total - 1;
         if (start > end || start >= total) {
-          res.writeHead(416, { "Content-Range": "bytes */" + total });
+          res.writeHead(416, Object.assign({ "Content-Range": "bytes */" + total }, CORS_HEADERS));
           res.end();
           return;
         }
@@ -256,12 +305,12 @@ function createTorrentHttpBridge(opts = {}) {
       }
     }
 
-    const headers = {
+    const headers = Object.assign({}, CORS_HEADERS, {
       "Content-Type": mime,
       "Accept-Ranges": "bytes",
       "Content-Length": String(end - start + 1),
       "Cache-Control": "no-store",
-    };
+    });
     if (status === 206) {
       headers["Content-Range"] = "bytes " + start + "-" + end + "/" + total;
     }
@@ -273,25 +322,49 @@ function createTorrentHttpBridge(opts = {}) {
 
     entry.activeStreams++;
     let closed = false;
+    let stallTimer = null;
     const rs = file.createReadStream({ start, end });
+    const clearStallTimer = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
     const done = () => {
       if (closed) return;
       closed = true;
+      clearStallTimer();
       entry.activeStreams = Math.max(0, entry.activeStreams - 1);
       entry.lastAccess = Date.now();
       try { rs.destroy(); } catch {}
     };
-    rs.on("data", () => { entry.lastAccess = Date.now(); });
+    const armStallTimer = () => {
+      clearStallTimer();
+      stallTimer = setTimeout(() => {
+        done();
+        try { if (!res.writableEnded) res.end(); } catch {}
+      }, streamStallTimeoutMs);
+      if (stallTimer.unref) stallTimer.unref();
+    };
+    armStallTimer();
+    rs.on("data", () => {
+      entry.lastAccess = Date.now();
+      armStallTimer();
+    });
     rs.on("end", done);
     rs.on("close", done);
     rs.on("error", () => {
       done();
       try { if (!res.writableEnded) res.end(); } catch {}
     });
-    req.on("close", done);
-    res.on("close", done);
+    res.on("finish", done);
+    res.on("close", () => {
+      if (!res.writableEnded) done();
+    });
     rs.pipe(res);
   }
+
+  const startupSweepPromise = sweepOrphanedCacheDirs();
 
   const gcTimer = setInterval(() => {
     const now = Date.now();
@@ -303,6 +376,16 @@ function createTorrentHttpBridge(opts = {}) {
   }, 60 * 1000);
   if (gcTimer.unref) gcTimer.unref();
 
+  function getEngineStats() {
+    let activeStreams = 0;
+    const byHash = {};
+    for (const [h, ent] of engines.entries()) {
+      activeStreams += ent.activeStreams;
+      byHash[h] = { activeStreams: ent.activeStreams, ready: ent.ready, tmpDir: ent.tmpDir };
+    }
+    return { engineCount: engines.size, activeStreams, byHash };
+  }
+
   function cleanupAll() {
     for (const h of [...engines.keys()]) destroyEngine(h);
   }
@@ -312,6 +395,9 @@ function createTorrentHttpBridge(opts = {}) {
     register,
     handleRequest,
     cleanupAll,
+    getEngineStats,
+    sweepOrphanedCacheDirs,
+    startupSweepPromise,
   };
 }
 

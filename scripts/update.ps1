@@ -4,15 +4,17 @@ param(
     [string]$StatusFile = '',
     [string]$TargetVersion = '',
     [string]$RootDir = '',
+    [string]$Sha256 = '',
     [switch]$FromUi,
     [switch]$NoRestart,
     [switch]$SkipNpm,
     [switch]$CleanupSelf
 )
 
+$DefaultRepo = '0mamiis/lanettirr'
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
 if ((-not [string]::IsNullOrWhiteSpace($RootDir)) -and (Test-Path -LiteralPath $RootDir)) {
     $Root = (Resolve-Path -LiteralPath $RootDir).Path
@@ -177,14 +179,32 @@ try {
     if ($Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
         throw ("Gecersiz Repo formati: " + $Repo)
     }
+    if ($FromUi -and ($Repo -cne $DefaultRepo)) {
+        throw ("UI uzerinden varsayilan disi Repo kullanilamaz: " + $Repo)
+    }
     if (($Branch -notmatch '^[A-Za-z0-9._/-]+$') -or $Branch.StartsWith('-') -or $Branch.Contains('..')) {
         throw ("Gecersiz Branch formati: " + $Branch)
+    }
+    $expectedSha256 = $Sha256
+    if ([string]::IsNullOrWhiteSpace($expectedSha256)) {
+        $expectedSha256 = $env:LANETTIRR_UPDATE_SHA256
+    }
+    if (-not [string]::IsNullOrWhiteSpace($expectedSha256)) {
+        $expectedSha256 = $expectedSha256.Trim().ToLowerInvariant()
+        if ($expectedSha256 -notmatch '^[0-9a-f]{64}$') {
+            throw "Gecersiz SHA-256 formati (64 hex karakter bekleniyor)."
+        }
+    } else {
+        $expectedSha256 = ''
     }
     Say "=== Lanettirr Guncelleyici ===" "Cyan"
     Write-UpdateStatus -Running $true -Stage "starting" -Percent 5 -Message "Starting update..."
 
     try {
         $verUrl = "https://raw.githubusercontent.com/" + $Repo + "/" + $Branch + "/VERSION?t=" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        if (-not $verUrl.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw ("HTTPS disi guncelleme URL'si engellendi: " + $verUrl)
+        }
         $rv = (Invoke-WebRequest -UseBasicParsing -Uri $verUrl -TimeoutSec 10).Content
         if ($rv) { $script:TargetVer = ($rv.Trim() -replace "^v", "") }
     } catch {}
@@ -209,7 +229,7 @@ try {
 
     $gitDir = Join-Path $Root ".git"
     $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
-    $useGit = (Test-Path -LiteralPath $gitDir) -and ($null -ne $gitCmd)
+    $useGit = [string]::IsNullOrWhiteSpace($expectedSha256) -and (Test-Path -LiteralPath $gitDir) -and ($null -ne $gitCmd)
 
     if (-not $NoRestart) {
         $stopPreUpdate = Join-Path $Root "scripts\stop-all.ps1"
@@ -237,6 +257,9 @@ try {
         }
     } else {
         $zipUrl = "https://github.com/" + $Repo + "/archive/refs/heads/" + $Branch + ".zip"
+        if (-not $zipUrl.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw ("HTTPS disi indirme URL'si engellendi: " + $zipUrl)
+        }
         $zipPath = Join-Path $tempWork "repo.zip"
         $extractDir = Join-Path $tempWork "extract"
         Say ("[2/5] Son surum indiriliyor: " + $zipUrl) "Cyan"
@@ -246,7 +269,7 @@ try {
             $prevEap = $ErrorActionPreference
             $ErrorActionPreference = "Continue"
             try {
-                & $curl.Source -fsSL --retry 3 --retry-delay 2 -o $zipPath $zipUrl
+                & $curl.Source --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o $zipPath $zipUrl
                 $cCode = $LASTEXITCODE
             } finally {
                 $ErrorActionPreference = $prevEap
@@ -254,6 +277,27 @@ try {
             if ($cCode -ne 0) { throw ("Indirme basarisiz (curl cikis kodu: " + $cCode + ")") }
         } else {
             Invoke-WebRequest -UseBasicParsing -Uri $zipUrl -OutFile $zipPath -TimeoutSec 60
+        }
+
+        if ([string]::IsNullOrWhiteSpace($expectedSha256)) {
+            $shaUrl = $zipUrl + ".sha256"
+            if ($shaUrl.StartsWith("https://", [System.StringComparison]::OrdinalIgnoreCase)) {
+                try {
+                    $shaResp = (Invoke-WebRequest -UseBasicParsing -Uri $shaUrl -TimeoutSec 5 -ErrorAction Stop).Content
+                    if ($shaResp) {
+                        $firstToken = (($shaResp -split "\r?\n")[0].Trim() -split "\s+")[0].ToLowerInvariant()
+                        if ($firstToken -match '^[0-9a-f]{64}$') {
+                            $expectedSha256 = $firstToken
+                        }
+                    }
+                } catch {}
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($expectedSha256)) {
+            $actualSha256 = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha256 -ne $expectedSha256) {
+                throw ("Indirilen arsiv SHA-256 dogrulamasi basarisiz (beklenen: " + $expectedSha256 + ", bulunan: " + $actualSha256 + ")")
+            }
         }
 
         Say "[3/5] Dosyalar cikariliyor ve uygulaniyor..." "Cyan"

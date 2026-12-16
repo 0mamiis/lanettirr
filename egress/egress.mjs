@@ -107,6 +107,37 @@ const RAW_PREFETCH = (process.env.EGRESS_PREFETCH === undefined || process.env.E
 const PX_PREFETCH = Math.max(0, Math.min(3, Number.isFinite(RAW_PREFETCH) ? RAW_PREFETCH : DEFAULT_PREFETCH));
 const MAX_INFLIGHT_PX = IS_LOW_MEM ? 4 : 6;
 const MAX_PROXY_REQ_BYTES = 16 * 1024 * 1024;
+const PROXY_HEADER_TIMEOUT_MS = 30000;
+const PROXY_STREAM_IDLE_TIMEOUT_MS = Math.max(60000, Number(process.env.EGRESS_STREAM_TIMEOUT_MS || 300000));
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'transfer-encoding',
+  'proxy-connection',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'upgrade',
+  'trailer',
+]);
+function stripHopByHopHeaders(rawHeaders) {
+  const out = {};
+  const extraHop = new Set();
+  for (const [k, v] of Object.entries(rawHeaders || {})) {
+    if (k.toLowerCase() !== 'connection' || !v) continue;
+    const list = Array.isArray(v) ? v.join(',') : String(v);
+    for (const token of list.split(',')) {
+      const name = token.trim().toLowerCase();
+      if (name) extraHop.add(name);
+    }
+  }
+  for (const [k, v] of Object.entries(rawHeaders || {})) {
+    const lk = k.toLowerCase();
+    if (HOP_BY_HOP_HEADERS.has(lk) || extraHop.has(lk)) continue;
+    out[k] = v;
+  }
+  return out;
+}
 const pxCache = new Map(); let pxBytes = 0; let inflightPx = 0;
 function isPriv4(ip) {
   const p = String(ip || '').split('.').map(Number);
@@ -330,27 +361,25 @@ const server = http.createServer(async (req, res) => {
   const pinned = await resolvePublicHost(target.hostname);
   if (!pinned) { res.writeHead(403); return res.end('forbidden target'); }
   const up = await pick();
-  const headers = { ...req.headers };
-  delete headers['proxy-connection'];
-  delete headers['proxy-authorization'];
+  const headers = stripHopByHopHeaders(req.headers);
   delete headers['x-egress-token'];
-  delete headers['connection'];
-  delete headers['keep-alive'];
-  delete headers['upgrade'];
-  delete headers['proxy-authenticate'];
-  delete headers['te'];
   const isHttpsDirect = !up && target.protocol === 'https:';
   const cleanTargetHost = target.hostname.replace(/^\[|\]$/g, '');
   if (!up) headers.host = target.host;
   const opts = up
     ? { host: up.host, port: up.port, method: req.method, path: req.url, headers }
     : { host: cleanTargetHost, port: target.port || (isHttpsDirect ? 443 : 80), method: req.method, path: target.pathname + target.search, headers, lookup: makePinnedLookup(pinned), ...(isHttpsDirect && !net.isIP(cleanTargetHost) ? { servername: cleanTargetHost } : {}) };
+  const onHeaderTimeout = () => out.destroy(new Error('timeout'));
+  const onStreamTimeout = () => out.destroy(new Error('stream timeout'));
   const out = (isHttpsDirect ? https : http).request(opts, (r) => {
+    out.off('timeout', onHeaderTimeout);
+    out.setTimeout(PROXY_STREAM_IDLE_TIMEOUT_MS, onStreamTimeout);
     r.on('error', () => { try { res.destroy(); } catch {} });
-    res.writeHead(r.statusCode, r.headers);
+    r.on('end', () => { try { out.setTimeout(0); } catch {} });
+    res.writeHead(r.statusCode, stripHopByHopHeaders(r.headers));
     r.pipe(res);
   });
-  out.setTimeout(30000, () => out.destroy(new Error('timeout')));
+  out.setTimeout(PROXY_HEADER_TIMEOUT_MS, onHeaderTimeout);
   out.on('error', (e) => {
     bad(up);
     if (!res.headersSent) { res.writeHead(502); res.end('egress error ' + e.message); }
@@ -445,4 +474,4 @@ const isMain = (() => {
 if (isMain && process.env.LANETTIRR_NO_AUTOSTART !== '1') {
   server.listen(PORT, HOST, () => log('egress on', HOST + ':' + PORT, ups.length ? 'upstreams ' + ups.map((u) => u.host + ':' + u.port).join(',') : '(plain proxy)', 'cache=' + Math.round(PX_MAX_BYTES / 1048576) + 'MB', 'prefetch=' + PX_PREFETCH, IS_LOW_MEM ? 'lowMem=1' : 'lowMem=0'));
 }
-export { server, isSafeHost, isSafeHostAsync, isSafeTargetUrl, isSafeTargetUrlAsync };
+export { server, isSafeHost, isSafeHostAsync, isSafeTargetUrl, isSafeTargetUrlAsync, stripHopByHopHeaders };

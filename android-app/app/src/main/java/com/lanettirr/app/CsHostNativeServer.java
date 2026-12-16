@@ -178,26 +178,49 @@ public final class CsHostNativeServer {
     public synchronized void start() throws IOException {
         if (running) return;
         cacheDir.mkdirs();
-        workerPool = boundedPool(4, "cs-worker", true);
-        httpPool = boundedPool(6, "cs-http", true);
-        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-            Thread t = new Thread(r, "cs-sync");
-            t.setDaemon(true);
-            return t;
-        });
-        serverSocket = new ServerSocket(port, 32, InetAddress.getByName("127.0.0.1"));
-        running = true;
-        acceptThread = new Thread(this::acceptLoop, "cs-accept");
-        acceptThread.setDaemon(true);
-        acceptThread.start();
-        log("native ART cs-host listening on 127.0.0.1:" + port);
-        workerPool.submit(this::sync);
-        scheduler.scheduleWithFixedDelay(() -> {
-            if (!running) return;
-            sync();
-            if (!dynRepos.isEmpty()) syncDynamic(new LinkedHashMap<>(dynRepos));
-        }, SYNC_MS, SYNC_MS, TimeUnit.MILLISECONDS);
-        scheduler.scheduleWithFixedDelay(this::evictOkHttpPools, 5L, 5L, TimeUnit.MINUTES);
+        ServerSocket ss = new ServerSocket(port, 32, InetAddress.getByName("127.0.0.1"));
+        ExecutorService wp = null;
+        ExecutorService hp = null;
+        ScheduledExecutorService sc = null;
+        try {
+            wp = boundedPool(4, "cs-worker", true);
+            hp = boundedPool(6, "cs-http", true);
+            sc = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "cs-sync");
+                t.setDaemon(true);
+                return t;
+            });
+            serverSocket = ss;
+            workerPool = wp;
+            httpPool = hp;
+            scheduler = sc;
+            running = true;
+            acceptThread = new Thread(this::acceptLoop, "cs-accept");
+            acceptThread.setDaemon(true);
+            acceptThread.start();
+            log("native ART cs-host listening on 127.0.0.1:" + port);
+            workerPool.submit(this::sync);
+            scheduler.scheduleWithFixedDelay(() -> {
+                if (!running) return;
+                sync();
+                if (!dynRepos.isEmpty()) syncDynamic(new LinkedHashMap<>(dynRepos));
+            }, SYNC_MS, SYNC_MS, TimeUnit.MILLISECONDS);
+            scheduler.scheduleWithFixedDelay(this::evictOkHttpPools, 5L, 5L, TimeUnit.MINUTES);
+        } catch (Throwable t) {
+            running = false;
+            serverSocket = null;
+            workerPool = null;
+            httpPool = null;
+            scheduler = null;
+            try { ss.close(); } catch (Throwable ignored) {}
+            try { if (sc != null) sc.shutdownNow(); } catch (Throwable ignored) {}
+            try { if (hp != null) hp.shutdownNow(); } catch (Throwable ignored) {}
+            try { if (wp != null) wp.shutdownNow(); } catch (Throwable ignored) {}
+            if (t instanceof IOException) throw (IOException) t;
+            if (t instanceof RuntimeException) throw (RuntimeException) t;
+            if (t instanceof Error) throw (Error) t;
+            throw new IOException("Failed to start cs-host", t);
+        }
     }
 
     public synchronized void stop() {
@@ -404,6 +427,7 @@ public final class CsHostNativeServer {
                 return;
             }
             if ("/providers".equals(path)) {
+                if (isBrowserCrossOrigin(hdrs) || !hasValidToken(hdrs)) { writeReply(out, 403, "{\"error\":\"forbidden\"}"); return; }
                 List<Object> list = new ArrayList<>();
                 for (Entry e : reg.values()) {
                     for (Object p : e.providers) {

@@ -39,8 +39,24 @@ function toTwitchLang(code) {
   return TWITCH_LANG_SET.has(base) ? base : "";
 }
 
-function h2GetJson(origin, reqPath, timeoutMs = 6000) {
-  return new Promise((resolve) => {
+let _pinnedFetchModPromise = null;
+async function loadPinnedFetch() {
+  if (!_pinnedFetchModPromise) {
+    _pinnedFetchModPromise = import("../unified/pinned-net.mjs").then((m) => m.pinnedFetch);
+  }
+  return _pinnedFetchModPromise;
+}
+
+let _safeCurlModPromise = null;
+async function loadSafeCurlBuffer() {
+  if (!_safeCurlModPromise) {
+    _safeCurlModPromise = import("../kraptor-bridge/safe-curl.mjs").then((m) => m.safeCurlBuffer);
+  }
+  return _safeCurlModPromise;
+}
+
+async function h2GetJson(origin, reqPath, timeoutMs = 6000, opts = {}) {
+  const h2Res = await new Promise((resolve) => {
     let done = false;
     let client = null;
     const finish = (val) => {
@@ -50,10 +66,10 @@ function h2GetJson(origin, reqPath, timeoutMs = 6000) {
       try { if (client && !client.destroyed) client.close(); } catch {}
       resolve(val);
     };
-    const timer = setTimeout(() => finish(null), timeoutMs);
+    const timer = setTimeout(() => finish({ status: 0, data: null }), timeoutMs);
     try {
       client = http2.connect(origin);
-      client.on("error", () => finish(null));
+      client.on("error", () => finish({ status: 0, data: null }));
       const req = client.request({
         ":path": reqPath,
         "user-agent": KT_UA,
@@ -66,15 +82,126 @@ function h2GetJson(origin, reqPath, timeoutMs = 6000) {
         if (body.length < 2 * 1024 * 1024) body += chunk.toString("utf8");
       });
       req.on("end", () => {
-        if (status !== 200 || !body) return finish(null);
-        try { finish(JSON.parse(body)); } catch { finish(null); }
+        if (status !== 200 || !body) return finish({ status, data: null });
+        try { finish({ status, data: JSON.parse(body) }); } catch { finish({ status, data: null }); }
       });
-      req.on("error", () => finish(null));
+      req.on("error", () => finish({ status: 0, data: null }));
       req.end();
     } catch {
-      finish(null);
+      finish({ status: 0, data: null });
     }
   });
+  if (h2Res && h2Res.status === 200 && h2Res.data !== null) return h2Res.data;
+  // Fallback to SSRF-safe curl when Kick blocks Node HTTP/2 TLS with HTTP 403/503 or connection error
+  if (!h2Res || h2Res.status === 403 || h2Res.status === 503 || h2Res.status === 0) {
+    try {
+      const curlBufferFn = typeof opts.safeCurlBuffer === "function" ? opts.safeCurlBuffer : await loadSafeCurlBuffer();
+      const fullUrl = new URL(reqPath, origin).href;
+      const curlRes = await curlBufferFn(fullUrl, {
+        headers: {
+          "User-Agent": KT_UA,
+          "Accept": "application/json",
+        },
+        maxTime: Math.max(2, Math.min(15, Math.ceil(timeoutMs / 1000))),
+        maxBytes: 2 * 1024 * 1024,
+        maxRedirects: 3,
+      });
+      if (curlRes && curlRes.status === 200 && curlRes.body && curlRes.body.length) {
+        return JSON.parse(curlRes.body.toString("utf8"));
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function parseHlsMasterPlaylist(txt, masterUrl, labelPrefix, extraHeaders) {
+  const content = String(txt || "");
+  if (!content.includes("#EXTM3U")) return [];
+  const hasExtra = Boolean(extraHeaders && typeof extraHeaders === "object" && Object.keys(extraHeaders).length);
+  const variantHeaders = hasExtra
+    ? Object.assign({ "User-Agent": KT_UA }, extraHeaders)
+    : { "User-Agent": KT_UA };
+  const lines = content.split(/\r?\n/);
+  const hasSplitAudio = /^#EXT-X-MEDIA:[^\r\n]*\bTYPE=AUDIO\b/im.test(content);
+  const byRes = new Map();
+  let maxRes = 0;
+  let curRes = 0;
+  let curFps = 0;
+  let curBw = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (!l) continue;
+    if (l.startsWith("#EXT-X-STREAM-INF:")) {
+      const rm = l.match(/RESOLUTION=\d+x(\d+)/i);
+      const fm = l.match(/FRAME-RATE=([0-9]+(?:\.[0-9]+)?)/i);
+      const bm = l.match(/(?:^|[:,])\s*BANDWIDTH=(\d+)/i) || l.match(/(?:^|[:,])\s*AVERAGE-BANDWIDTH=(\d+)/i);
+      curRes = rm ? parseInt(rm[1], 10) : 0;
+      curFps = fm ? parseFloat(fm[1]) : 0;
+      curBw = bm ? parseInt(bm[1], 10) : 0;
+      if (curRes > maxRes) maxRes = curRes;
+    } else if (!l.startsWith("#")) {
+      let vUrl = l;
+      if (!/^https?:\/\//i.test(vUrl)) {
+        try { vUrl = new URL(vUrl, masterUrl).href; } catch { vUrl = ""; }
+      }
+      if (vUrl && curRes >= 360) {
+        const prev = byRes.get(curRes);
+        if (!prev || curFps > prev.fps || (curFps === prev.fps && curBw > prev.bw)) {
+          byRes.set(curRes, { url: vUrl, res: curRes, fps: curFps, bw: curBw });
+        }
+      }
+      curRes = 0;
+      curFps = 0;
+      curBw = 0;
+    }
+  }
+  if (hasSplitAudio) {
+    return [{
+      url: masterUrl,
+      label: maxRes ? (labelPrefix + " (" + maxRes + "p)") : labelPrefix,
+      res: maxRes || 1080,
+      curated: false,
+      https: /^https:/i.test(masterUrl),
+      not247: false,
+      headers: Object.assign({}, variantHeaders),
+    }];
+  }
+  return [...byRes.values()]
+    .sort((a, b) => (b.res || 0) - (a.res || 0))
+    .map((v) => ({
+      url: v.url,
+      label: labelPrefix + " (" + v.res + "p)",
+      res: v.res,
+      curated: false,
+      https: /^https:/i.test(v.url),
+      not247: false,
+      headers: Object.assign({}, variantHeaders),
+    }));
+}
+
+async function parseHlsMasterVariants(masterUrl, labelPrefix, extraHeaders, opts = {}) {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 5000);
+  try {
+    const pinnedFetchFn = typeof opts.fetchImpl === "function" ? opts.fetchImpl : await loadPinnedFetch();
+    const reqHeaders = Object.assign({ "User-Agent": KT_UA }, (extraHeaders && typeof extraHeaders === "object") ? extraHeaders : {});
+    const r = await pinnedFetchFn(masterUrl, {
+      headers: reqHeaders,
+      maxRedirects: 5,
+      maxBytes: 2 * 1024 * 1024,
+      signal: ac.signal,
+    });
+    if (!r || !r.ok) {
+      if (r && typeof r.cancel === "function") await r.cancel();
+      return [];
+    }
+    const txt = await r.text();
+    return parseHlsMasterPlaylist(txt, masterUrl, labelPrefix, extraHeaders);
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function formatViewerCount(n) {
@@ -274,6 +401,9 @@ function defaultPosterDataUri(name) {
 
 function createLiveTvManager(opts = {}) {
   const checkPublic = typeof opts.isPublicUrl === "function" ? opts.isPublicUrl : isPublicHttpUrl;
+  const pinnedFetchOverride = typeof opts.pinnedFetch === "function" ? opts.pinnedFetch : null;
+  const safeCurlOverride = typeof opts.safeCurlBuffer === "function" ? opts.safeCurlBuffer : null;
+  const sourcesPath = opts.sourcesPath || SOURCES_PATH;
   const dataDir = opts.dataDir || __dirname;
   const customM3uPath = path.join(dataDir, "custom-m3u.json");
   let sourcesCache = { mtimeMs: 0, data: { version: 1, curated: [], playlists: {} } };
@@ -392,9 +522,9 @@ function createLiveTvManager(opts = {}) {
 
   function loadSources() {
     try {
-      const st = fs.statSync(SOURCES_PATH);
+      const st = fs.statSync(sourcesPath);
       if (st.mtimeMs !== sourcesCache.mtimeMs) {
-        const parsed = JSON.parse(fs.readFileSync(SOURCES_PATH, "utf8"));
+        const parsed = JSON.parse(fs.readFileSync(sourcesPath, "utf8"));
         sourcesCache = {
           mtimeMs: st.mtimeMs,
           data: {
@@ -508,7 +638,7 @@ function createLiveTvManager(opts = {}) {
   async function fetchKickLiveForLang(langCode) {
     const base = toKickLang(langCode);
     if (!base) return [];
-    const j = await h2GetJson("https://web.kick.com", "/api/v1/livestreams?language=" + encodeURIComponent(base) + "&limit=100&sort=viewer_count_desc", 6500);
+    const j = await h2GetJson("https://web.kick.com", "/api/v1/livestreams?language=" + encodeURIComponent(base) + "&limit=100&sort=viewer_count_desc", 6500, safeCurlOverride ? { safeCurlBuffer: safeCurlOverride } : undefined);
     const rows = (j && j.data && Array.isArray(j.data.livestreams)) ? j.data.livestreams : [];
     const out = [];
     for (const item of rows) {
@@ -634,59 +764,13 @@ function createLiveTvManager(opts = {}) {
     return prom;
   }
 
-  async function parseHlsMasterVariants(masterUrl, labelPrefix, extraHeaders) {
-    try {
-      const r = await fetch(masterUrl, {
-        headers: Object.assign({ "User-Agent": KT_UA }, extraHeaders || {}),
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!r.ok) return [];
-      const txt = await r.text();
-      if (!txt.includes("#EXTM3U")) return [];
-      const lines = txt.split(/\r?\n/);
-      const found = [];
-      const seenRes = new Set();
-      let curRes = 0;
-      for (let i = 0; i < lines.length; i++) {
-        const l = lines[i].trim();
-        if (!l) continue;
-        if (l.startsWith("#EXT-X-STREAM-INF:")) {
-          const rm = l.match(/RESOLUTION=\d+x(\d+)/i);
-          curRes = rm ? parseInt(rm[1], 10) : 0;
-        } else if (!l.startsWith("#")) {
-          let vUrl = l;
-          if (!/^https?:\/\//i.test(vUrl)) {
-            try { vUrl = new URL(vUrl, masterUrl).href; } catch { vUrl = ""; }
-          }
-          if (vUrl && curRes >= 360 && !seenRes.has(curRes)) {
-            seenRes.add(curRes);
-            found.push({
-              url: vUrl,
-              label: labelPrefix + " (" + curRes + "p)",
-              res: curRes,
-              curated: false,
-              https: /^https:/i.test(vUrl),
-              not247: false,
-              headers: null,
-            });
-          }
-          curRes = 0;
-        }
-      }
-      found.sort((a, b) => (b.res || 0) - (a.res || 0));
-      return found;
-    } catch {
-      return [];
-    }
-  }
-
   async function resolveKickStreamUrl(handle) {
     const slug = String(handle || "").trim().toLowerCase();
     if (!slug || !/^[a-z0-9_-]+$/i.test(slug)) return null;
-    const j = await h2GetJson("https://kick.com", "/api/v2/channels/" + encodeURIComponent(slug), 6000);
+    const j = await h2GetJson("https://kick.com", "/api/v2/channels/" + encodeURIComponent(slug), 6000, safeCurlOverride ? { safeCurlBuffer: safeCurlOverride } : undefined);
     const url = j && typeof j.playback_url === "string" && /^https?:\/\//i.test(j.playback_url) ? j.playback_url : "";
     if (!url) return null;
-    const variants = await parseHlsMasterVariants(url, "Kick Live");
+    const variants = await parseHlsMasterVariants(url, "Kick Live", { "User-Agent": KT_UA }, pinnedFetchOverride ? { fetchImpl: pinnedFetchOverride } : undefined);
     if (variants.length) return variants;
     return {
       url,
@@ -721,7 +805,7 @@ function createLiveTvManager(opts = {}) {
       const tok = tj && tj.data && tj.data.streamPlaybackAccessToken;
       if (!tok || !tok.value || !tok.signature) return null;
       const hlsUrl = "https://usher.ttvnw.net/api/channel/hls/" + encodeURIComponent(handle) + ".m3u8?allow_source=true&fast_bread=true&sig=" + encodeURIComponent(tok.signature) + "&token=" + encodeURIComponent(tok.value);
-      const variants = await parseHlsMasterVariants(hlsUrl, "Twitch Live");
+      const variants = await parseHlsMasterVariants(hlsUrl, "Twitch Live", { "User-Agent": KT_UA }, pinnedFetchOverride ? { fetchImpl: pinnedFetchOverride } : undefined);
       if (variants.length) return variants;
       return {
         url: hlsUrl,
@@ -772,7 +856,7 @@ function createLiveTvManager(opts = {}) {
     const tasks = [];
     if (wantKick) {
       tasks.push((async () => {
-        const j = await h2GetJson("https://kick.com", "/api/v2/channels/" + encodeURIComponent(handle), 4500);
+        const j = await h2GetJson("https://kick.com", "/api/v2/channels/" + encodeURIComponent(handle), 4500, safeCurlOverride ? { safeCurlBuffer: safeCurlOverride } : undefined);
         if (!j || !j.livestream || !j.livestream.is_live) return null;
         const slugRaw = String(j.slug || handle).toLowerCase();
         const slug = "kick_" + slugRaw;
@@ -1091,18 +1175,18 @@ function createLiveTvManager(opts = {}) {
     return /^yt:\/\/|^https?:\/\/(?:www\.|m\.)?youtube\.com\//i.test(String(url || "").trim());
   }
 
-  async function resolveYouTubeLiveHls(rawUrl) {
+  async function resolveYouTubeLiveHls(rawUrl, resolveOpts = {}) {
     const keyUrl = String(rawUrl || "").trim();
     const now = Date.now();
     const cached = ytHlsCache.get(keyUrl);
-    if (cached && cached.until > now) return cached.data;
+    if (!resolveOpts.forceRefresh && cached && cached.until > now) return cached.data;
     const pageUrl = keyUrl.startsWith("yt://")
       ? "https://www.youtube.com/" + keyUrl.slice(5).replace(/^\/+/, "")
       : keyUrl;
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 8000);
     try {
-      const { pinnedFetch } = await import("../unified/pinned-net.mjs");
+      const pinnedFetch = pinnedFetchOverride || await loadPinnedFetch();
       const r = await pinnedFetch(pageUrl, {
         headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", Cookie: "CONSENT=YES+1" },
         maxRedirects: 5,
@@ -1139,29 +1223,41 @@ function createLiveTvManager(opts = {}) {
       let res = 1080;
       const variants = [];
       try {
-        const hr = await fetch(String(hls), { headers: { "User-Agent": YT_ANDROID_UA }, signal: ac.signal });
+        const hr = await pinnedFetch(String(hls), {
+          headers: { "User-Agent": YT_ANDROID_UA },
+          maxRedirects: 5,
+          maxBytes: 2 * 1024 * 1024,
+          signal: ac.signal,
+        });
         if (hr.ok) {
           const htxt = await hr.text();
+          const hasSplitAudio = /^#EXT-X-MEDIA:[^\r\n]*\bTYPE=AUDIO\b/im.test(htxt);
           const mlines = htxt.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
           const byHeight = new Map();
           for (let i = 0; i < mlines.length; i++) {
             if (!mlines[i].startsWith("#EXT-X-STREAM-INF:")) continue;
             const rm = mlines[i].match(/RESOLUTION=\d+x(\d+)/i);
-            const bm = mlines[i].match(/BANDWIDTH=(\d+)/i);
+            const fm = mlines[i].match(/FRAME-RATE=([0-9]+(?:\.[0-9]+)?)/i);
+            const bm = mlines[i].match(/(?:^|[:,])\s*BANDWIDTH=(\d+)/i) || mlines[i].match(/(?:^|[:,])\s*AVERAGE-BANDWIDTH=(\d+)/i);
             const nextUrl = mlines[i + 1];
             if (!rm || !nextUrl || nextUrl.startsWith("#")) continue;
             const h = parseInt(rm[1], 10);
+            const fps = fm ? parseFloat(fm[1]) : 0;
             const bw = bm ? parseInt(bm[1], 10) : 0;
             const absUrl = new URL(nextUrl, String(hls)).toString();
             const prev = byHeight.get(h);
-            if (!prev || bw > prev.bw) byHeight.set(h, { res: h, bw, url: absUrl });
+            if (!prev || fps > prev.fps || (fps === prev.fps && bw > prev.bw)) byHeight.set(h, { res: h, fps, bw, url: absUrl });
           }
           const heights = [...byHeight.keys()].sort((a, b) => b - a);
           if (heights.length) res = heights[0];
-          for (const h of heights) {
-            if (h >= 360) variants.push(byHeight.get(h));
+          if (!hasSplitAudio) {
+            for (const h of heights) {
+              if (h >= 360) variants.push(byHeight.get(h));
+            }
+            if (!variants.length && heights.length) variants.push(byHeight.get(heights[0]));
           }
-          if (!variants.length && heights.length) variants.push(byHeight.get(heights[0]));
+        } else if (typeof hr.cancel === "function") {
+          await hr.cancel();
         }
       } catch {}
       const data = { url: String(hls), res, variants, headers: { "User-Agent": YT_ANDROID_UA } };
@@ -1182,7 +1278,7 @@ function createLiveTvManager(opts = {}) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), 3500);
     try {
-      const { pinnedFetch } = await import("../unified/pinned-net.mjs");
+      const pinnedFetch = pinnedFetchOverride || await loadPinnedFetch();
       const reqHdrs = Object.assign({ "User-Agent": "Mozilla/5.0", Accept: "*/*", Range: "bytes=0-2047" }, headers || {});
       const r = await pinnedFetch(url, { method: "GET", headers: reqHdrs, maxRedirects: 5, maxBytes: 262144, signal: ac.signal });
       let ok = r.status === 200 || r.status === 206;
@@ -1240,6 +1336,7 @@ function createLiveTvManager(opts = {}) {
   async function getChannelStreams(id, opts = {}) {
     const ch = await findChannelById(id);
     if (!ch) return { streams: [] };
+    const forceRefresh = Boolean(opts && opts.forceRefresh);
     const resolvedStreams = [];
     if (ch.lang === "kt" && ch.ktPlatform && ch.ktHandle) {
       const direct = ch.ktPlatform === "Twitch"
@@ -1249,8 +1346,12 @@ function createLiveTvManager(opts = {}) {
       else if (direct) resolvedStreams.push(direct);
     }
     for (const s of ch.streams) {
+      if (forceRefresh && s && s.url) {
+        ytHlsCache.delete(String(s.url).trim());
+        deadUrlCache.delete(s.url);
+      }
       if (isYouTubeLiveUrl(s.url)) {
-        const yt = await resolveYouTubeLiveHls(s.url);
+        const yt = await resolveYouTubeLiveHls(s.url, { forceRefresh });
         if (yt && Array.isArray(yt.variants) && yt.variants.length) {
           for (const v of yt.variants) {
             resolvedStreams.push(Object.assign({}, s, {
@@ -1274,12 +1375,12 @@ function createLiveTvManager(opts = {}) {
     if (qualFiltered.length > 1) {
       const checks = await Promise.all(qualFiltered.slice(0, 8).map(async (s) => ({
         s,
-        res: await probeStreamAlive(s.url, s.headers),
+        res: (opts && opts.skipProbe) ? { ok: true, hard: false, fails: 0 } : await probeStreamAlive(s.url, s.headers),
       })));
       const alive = checks.filter(x => x.res.ok).map(x => x.s).concat(qualFiltered.slice(8));
       if (alive.length) activeStreams = alive;
     } else if (qualFiltered.length === 1) {
-      const res = await probeStreamAlive(qualFiltered[0].url, qualFiltered[0].headers);
+      const res = (opts && opts.skipProbe) ? { ok: true, hard: false, fails: 0 } : await probeStreamAlive(qualFiltered[0].url, qualFiltered[0].headers);
       if (!res.ok && (res.hard || res.fails >= 2)) activeStreams = [];
     }
     // Sort by quality direction (default desc), then reliability/curated preference
@@ -1326,20 +1427,26 @@ function createLiveTvManager(opts = {}) {
       const metaParts = [ch.name];
       if (resTxt && resTxt !== "LIVE") metaParts.push(resTxt);
       if (ch.category) metaParts.push(ch.category);
+      const hasHeaders = Boolean(s.headers && Object.keys(s.headers).length);
       const obj = {
         name: srcName,
         title: metaParts.join(" · ") + (s.not247 ? " [Not 24/7]" : " [LIVE]"),
         url: s.url,
         quality: resTxt,
-        behaviorHints: { notWebReady: false, bingeGroup: "lanettirr-livetv-" + ch.lang },
+        behaviorHints: { notWebReady: hasHeaders, bingeGroup: "lanettirr-livetv-" + ch.lang },
       };
-      if (s.headers && Object.keys(s.headers).length) {
+      if (hasHeaders) {
         obj.headers = s.headers;
         obj.behaviorHints.proxyHeaders = { request: s.headers };
       }
       return obj;
     });
     return { streams };
+  }
+
+  async function resolveLiveStreamFresh(id, opts = {}) {
+    const res = await getChannelStreams(id, Object.assign({}, opts, { forceRefresh: true }));
+    return { streams: res.streams, fresh: true, refreshedAt: Date.now() };
   }
 
   function buildNuvioLiveTvJs(origin, prefix) {
@@ -1530,7 +1637,7 @@ function createLiveTvManager(opts = {}) {
     return prom;
   }
 
-  return { GENRES, getSupportedLangs, getCatalogDefs, getChannelsForLang, getCatalogMetas, getChannelMeta, getChannelStreams, getChannelThumb, buildNuvioLiveTvJs, getStats, getUiChannelIndex, getKickTwitchUiIndex, loadCustomM3uLists, saveCustomM3uLists, addCustomM3uList, removeCustomM3uList, getCustomM3uSummaries };
+  return { GENRES, getSupportedLangs, getCatalogDefs, getChannelsForLang, getCatalogMetas, getChannelMeta, getChannelStreams, resolveLiveStreamFresh, parseHlsMasterVariants, getChannelThumb, buildNuvioLiveTvJs, getStats, getUiChannelIndex, getKickTwitchUiIndex, loadCustomM3uLists, saveCustomM3uLists, addCustomM3uList, removeCustomM3uList, getCustomM3uSummaries };
 }
 
-module.exports = { createLiveTvManager, parseM3u, normChannelKey, isPrivateIp };
+module.exports = { createLiveTvManager, parseM3u, normChannelKey, isPrivateIp, parseHlsMasterVariants, parseHlsMasterPlaylist, h2GetJson };

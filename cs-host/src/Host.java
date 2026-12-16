@@ -26,6 +26,12 @@ public class Host {
   static final Path CACHE = Paths.get(env("BB_CACHE", "cache"));
   static final long SYNC_MS = Long.parseLong(env("BB_SYNC_MIN", "30")) * 60_000L;
   static final ExecutorService POOL = boundedPool(envInt("BB_THREADS", IS_TERMUX ? 4 : IS_LOW_MEM ? 5 : 12), "bb-worker", true);
+  static final ExecutorService SYNC_EXEC = Executors.newSingleThreadExecutor(r -> {
+    Thread t = new Thread(r, "bb-sync");
+    t.setDaemon(true);
+    return t;
+  });
+  static final ExecutorService DL_POOL = boundedPool(Math.max(2, Math.min(8, envInt("BB_DL_THREADS", 4))), "bb-dl", true);
   static final HttpClient HTTP = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(15)).build();
   static final ObjectMapper MAPPER = new ObjectMapper();
   static final Map<String, Entry> REG = new ConcurrentHashMap<>();   // plugin internalName -> entry
@@ -44,6 +50,22 @@ public class Host {
     Set<String> dynLangs = ConcurrentHashMap.newKeySet();
     boolean customCatalog = false;
     List<Object> providers = new ArrayList<>(); URLClassLoader loader; String error; AtomicInteger ok = new AtomicInteger(), fail = new AtomicInteger();
+  }
+
+  static class PendingPlugin {
+    final JsonNode node;
+    final String name, key, hash, url, scope, repoUrl;
+    final int status;
+    final Entry old;
+    final Set<String> dynLangs;
+    final boolean unrestricted;
+    volatile byte[] bytes;
+    volatile Throwable downloadError;
+    PendingPlugin(JsonNode node, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs, boolean unrestricted) {
+      this.node = node; this.name = name; this.key = key; this.hash = hash; this.url = url;
+      this.status = status; this.old = old; this.scope = scope; this.repoUrl = repoUrl;
+      this.dynLangs = dynLangs; this.unrestricted = unrestricted;
+    }
   }
 
   static String env(String k, String d) { String v = System.getenv(k); return v == null || v.isBlank() ? d : v; }
@@ -98,11 +120,11 @@ public class Host {
   }
   static ExecutorService boundedPool(int maxThreads, String name, boolean daemon) {
     int n = Math.max(2, Math.min(32, maxThreads));
-    ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(64), r -> {
+    ThreadPoolExecutor ex = new ThreadPoolExecutor(n, n, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(256), r -> {
       Thread t = new Thread(r, name);
       t.setDaemon(daemon);
       return t;
-    });
+    }, new ThreadPoolExecutor.CallerRunsPolicy());
     ex.allowCoreThreadTimeOut(true);
     return ex;
   }
@@ -257,6 +279,7 @@ public class Host {
       long now = System.currentTimeMillis();
       FAILED_KEYS.entrySet().removeIf(en -> now - en.getValue() >= FAILED_KEY_TTL_MS);
       int loaded = 0, skipped = 0, failed = 0; List<String> seen = new ArrayList<>();
+      List<PendingPlugin> toLoad = new ArrayList<>();
       for (JsonNode p : arr) {
         String name = p.path("internalName").asText("").trim();
         String dispName = p.path("name").asText("").trim();
@@ -278,21 +301,26 @@ public class Host {
         if (old != null && old.key.equals(key) && old.error == null) { old.status = status; old.scope = "core"; old.repoUrl = repoUrl; old.customCatalog = isUnrestricted; continue; }
         Long failedAt = FAILED_KEYS.get(key);
         if (failedAt != null && (now - failedAt) < FAILED_KEY_TTL_MS) { skipped++; continue; }
+        toLoad.add(new PendingPlugin(p, name, key, hash, url, status, old, "core", repoUrl, null, isUnrestricted));
+      }
+      prefetchPluginBytes(toLoad);
+      for (PendingPlugin item : toLoad) {
         try {
-          loadPlugin(p, name, key, hash, url, status, old, "core", repoUrl, null);
-          Entry loadedEn = REG.get(name);
-          if (loadedEn != null) loadedEn.customCatalog = isUnrestricted;
-          FAILED_KEYS.remove(key); loaded++;
+          if (item.downloadError != null) throw item.downloadError;
+          loadPlugin(item.node, item.name, item.key, item.hash, item.url, item.status, item.old, item.scope, item.repoUrl, item.dynLangs, item.bytes);
+          Entry loadedEn = REG.get(item.name);
+          if (loadedEn != null) loadedEn.customCatalog = item.unrestricted;
+          FAILED_KEYS.remove(item.key); loaded++;
         }
         catch (Throwable t) {
-          FAILED_KEYS.put(key, now);
+          FAILED_KEYS.put(item.key, now);
           failed++;
-          if (old == null || old.error != null) {
-            Entry e = old != null ? old : new Entry();
-            e.name = name; e.key = key; e.error = String.valueOf(t); e.status = status; e.scope = "core";
-            REG.putIfAbsent(name, e);
+          if (item.old == null || item.old.error != null) {
+            Entry e = item.old != null ? item.old : new Entry();
+            e.name = item.name; e.key = item.key; e.error = String.valueOf(t); e.status = item.status; e.scope = "core";
+            REG.putIfAbsent(item.name, e);
           }
-          log("plugin " + name + " FAILED: " + t);
+          log("plugin " + item.name + " FAILED: " + t);
         }
       }
       for (String n : new ArrayList<>(REG.keySet())) {
@@ -423,6 +451,7 @@ public class Host {
           }
         }
         int loaded = 0, reused = 0, failed = 0;
+        List<PendingPlugin> toLoad = new ArrayList<>();
         for (Map.Entry<String, JsonNode> de : desiredNode.entrySet()) {
           String name = de.getKey();
           JsonNode p = de.getValue();
@@ -443,10 +472,18 @@ public class Host {
             reused++;
             continue;
           }
-          try { loadPlugin(p, name, key, hash, url, status, old, "dyn", rUrl, dLangs); loaded++; }
+          toLoad.add(new PendingPlugin(p, name, key, hash, url, status, old, "dyn", rUrl, dLangs, false));
+        }
+        prefetchPluginBytes(toLoad);
+        for (PendingPlugin item : toLoad) {
+          try {
+            if (item.downloadError != null) throw item.downloadError;
+            loadPlugin(item.node, item.name, item.key, item.hash, item.url, item.status, item.old, item.scope, item.repoUrl, item.dynLangs, item.bytes);
+            loaded++;
+          }
           catch (Throwable t) {
             failed++;
-            log("dyn plugin " + name + " FAILED: " + t.getMessage());
+            log("dyn plugin " + item.name + " FAILED: " + t.getMessage());
           }
         }
         int activeDyn = 0;
@@ -498,17 +535,64 @@ public class Host {
     return merged;
   }
 
-  static void loadPlugin(JsonNode p, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs) throws Exception {
+  static Path[] pluginCachePaths(String key) throws IOException {
     String safeKey = key.replace("..", "_").replaceAll("^\\.+", "");
     if (safeKey.isEmpty()) safeKey = "plugin";
     Path cacheRoot = CACHE.toAbsolutePath().normalize();
-    Path cs3 = cacheRoot.resolve(safeKey + ".cs3").normalize(), jar = cacheRoot.resolve(safeKey + ".jar").normalize();
+    Path cs3 = cacheRoot.resolve(safeKey + ".cs3").normalize();
+    Path jar = cacheRoot.resolve(safeKey + ".jar").normalize();
     if (!cs3.startsWith(cacheRoot) || !jar.startsWith(cacheRoot)) throw new IOException("unsafe plugin cache key");
+    return new Path[]{cacheRoot, cs3, jar};
+  }
+
+  static void prefetchPluginBytes(List<PendingPlugin> pending) {
+    if (pending == null || pending.size() <= 1) return;
+    List<Future<?>> futs = new ArrayList<>();
+    for (PendingPlugin item : pending) {
+      boolean needDownload;
+      try {
+        Path[] paths = pluginCachePaths(item.key);
+        needDownload = !Files.exists(paths[1]) || !Files.exists(paths[2]);
+      } catch (Throwable t) {
+        item.downloadError = t;
+        continue;
+      }
+      if (!needDownload) continue;
+      futs.add(DL_POOL.submit(() -> {
+        try {
+          byte[] data = getBytes(item.url);
+          String want = item.hash.replace("sha256-", "").trim().toLowerCase(Locale.ROOT);
+          String got = hex(MessageDigest.getInstance("SHA-256").digest(data));
+          if (!want.isEmpty() && !want.equals(got)) {
+            throw new IOException("hash mismatch (expected " + want.substring(0, Math.min(8, want.length())) + " got " + got.substring(0, Math.min(8, got.length())) + ")");
+          }
+          item.bytes = data;
+        } catch (Throwable t) {
+          item.downloadError = t;
+        }
+      }));
+    }
+    for (Future<?> f : futs) {
+      try { f.get(); } catch (Throwable ignored) {}
+    }
+  }
+
+  static void loadPlugin(JsonNode p, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs) throws Exception {
+    loadPlugin(p, name, key, hash, url, status, old, scope, repoUrl, dynLangs, null);
+  }
+
+  static void loadPlugin(JsonNode p, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs, byte[] prefetched) throws Exception {
+    String safeKey = key.replace("..", "_").replaceAll("^\\.+", "");
+    if (safeKey.isEmpty()) safeKey = "plugin";
+    Path[] paths = pluginCachePaths(key);
+    Path cacheRoot = paths[0], cs3 = paths[1], jar = paths[2];
     if (!Files.exists(jar) || !Files.exists(cs3)) {
-      byte[] data = getBytes(url);
-      String want = hash.replace("sha256-", "").trim().toLowerCase(Locale.ROOT);
-      String got = hex(MessageDigest.getInstance("SHA-256").digest(data));
-      if (!want.isEmpty() && !want.equals(got)) throw new IOException("hash mismatch (expected " + want.substring(0, Math.min(8, want.length())) + " got " + got.substring(0, Math.min(8, got.length())) + ")");
+      byte[] data = prefetched != null ? prefetched : getBytes(url);
+      if (prefetched == null) {
+        String want = hash.replace("sha256-", "").trim().toLowerCase(Locale.ROOT);
+        String got = hex(MessageDigest.getInstance("SHA-256").digest(data));
+        if (!want.isEmpty() && !want.equals(got)) throw new IOException("hash mismatch (expected " + want.substring(0, Math.min(8, want.length())) + " got " + got.substring(0, Math.min(8, got.length())) + ")");
+      }
       Path tmpCs3 = cacheRoot.resolve("." + safeKey + "." + System.nanoTime() + ".cs3.tmp");
       Path tmpJar = cacheRoot.resolve("." + safeKey + "." + System.nanoTime() + ".jar.tmp");
       try {
@@ -977,6 +1061,7 @@ public class Host {
         reply(ex, 200, "{\"plugins\":" + REG.size() + ",\"dynPlugins\":" + dynCnt + ",\"lastSync\":" + lastSync + ",\"note\":" + json(lastSyncNote) + ",\"dynNote\":" + json(lastDynSyncNote) + "}"); return;
       }
       if (path.equals("/providers")) {
+        if (isBrowserCrossOrigin(ex) || !hasValidToken(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
         List<Object> out = new ArrayList<>();
         for (Entry e : REG.values()) for (Object p : e.providers) {
           Map<String, Object> m = new LinkedHashMap<>(); try { m.put("name", p.getClass().getMethod("getName").invoke(p)); m.put("mainUrl", p.getClass().getMethod("getMainUrl").invoke(p)); } catch (Throwable t) { continue; }
@@ -986,7 +1071,7 @@ public class Host {
       }
       if (path.equals("/sync")) {
         if (isBrowserCrossOrigin(ex) || !hasValidToken(ex)) { reply(ex, 403, "{\"error\":\"forbidden\"}"); return; }
-        try { POOL.submit(Host::sync); reply(ex, 200, "{\"started\":true}"); }
+        try { SYNC_EXEC.submit(Host::sync); reply(ex, 200, "{\"started\":true}"); }
         catch (RejectedExecutionException ree) { reply(ex, 503, "{\"error\":\"busy\"}"); }
         return;
       }
@@ -1006,7 +1091,7 @@ public class Host {
           }
         }
         if ("1".equals(q.get("async"))) {
-          try { POOL.submit(() -> syncDynamic(reqLangs)); reply(ex, 200, "{\"ok\":true,\"started\":true}"); }
+          try { SYNC_EXEC.submit(() -> syncDynamic(reqLangs)); reply(ex, 200, "{\"ok\":true,\"started\":true}"); }
           catch (RejectedExecutionException ree) { reply(ex, 503, "{\"error\":\"busy\"}"); }
         } else {
           reply(ex, 200, json(syncDynamic(reqLangs)));
@@ -1034,9 +1119,9 @@ public class Host {
     s.setExecutor(boundedPool(envInt("BB_HTTP_THREADS", IS_TERMUX ? 6 : IS_LOW_MEM ? 8 : 16), "bb-http", false));
     s.createContext("/", Host::handle); s.start();
     log("bigbull host on http://127.0.0.1:" + port);
-    POOL.submit(Host::sync);
-    ScheduledExecutorService sch = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "bb-sync"); t.setDaemon(true); return t; });
-    sch.scheduleWithFixedDelay(() -> { sync(); if (!DYN_REPOS.isEmpty()) syncDynamic(new LinkedHashMap<>(DYN_REPOS)); }, SYNC_MS, SYNC_MS, TimeUnit.MILLISECONDS);
+    SYNC_EXEC.submit(Host::sync);
+    ScheduledExecutorService sch = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "bb-sched"); t.setDaemon(true); return t; });
+    sch.scheduleWithFixedDelay(() -> SYNC_EXEC.submit(() -> { sync(); if (!DYN_REPOS.isEmpty()) syncDynamic(new LinkedHashMap<>(DYN_REPOS)); }), SYNC_MS, SYNC_MS, TimeUnit.MILLISECONDS);
     sch.scheduleWithFixedDelay(Host::evictOkHttpPools, 5, 5, TimeUnit.MINUTES);
   }
 }

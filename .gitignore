@@ -23,6 +23,8 @@ mega-bridge/custom-repos.json
 mega-bridge/custom-m3u.json
 mega-bridge/.proxy-hmac-key
 mega-bridge/.admin-csrf-token
+mega-bridge/.provider-script-cache/
+mega-bridge/telemetry-state.json
 .proxy-hmac-key
 .cs-host-token
 *.log.old

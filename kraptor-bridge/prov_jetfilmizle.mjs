@@ -2,7 +2,7 @@
 // Uses the site's current GET search route and reproduces its jetplayer source requests.
 import { safeCurlBuffer } from "./safe-curl.mjs";
 
-const MAIN = "https://jetfilmizle.now";
+const MAIN = "https://jetfilmizle.eu";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 async function req(url, { referer = MAIN + "/", method, form, headers = {} } = {}) {

@@ -529,21 +529,97 @@ function buildMagnet(infoHash, name, sources) {
   return m;
 }
 
-function createTorrentManager() {
+const DEFAULT_SOURCE_TIMEOUT_MS = 5500;
+const MAX_SOURCE_TIMEOUT_MS = 6000;
+const SOURCE_TIMEOUT_CAPS = {
+  peerflix: 3500,
+};
+
+function createTorrentManager(opts = {}) {
   const cache = new Map();
   const inflight = new Map();
+  const sourceHealth = new Map(); // sourceId -> { failures, trips, openUntil, lastFailureAt }
+  const defaultTimeoutMs = Math.min(
+    MAX_SOURCE_TIMEOUT_MS,
+    Math.max(100, Number(opts.defaultTimeoutMs) || DEFAULT_SOURCE_TIMEOUT_MS)
+  );
+  const sourceTimeouts = Object.assign({}, SOURCE_TIMEOUT_CAPS, (opts.sourceTimeouts && typeof opts.sourceTimeouts === "object") ? opts.sourceTimeouts : {});
+  const circuitFailureThreshold = Math.max(1, Number(opts.circuitFailureThreshold) || 2);
+  const circuitCooldownMs = Math.max(50, Number(opts.circuitCooldownMs) || 3 * 60 * 1000);
+  const circuitMaxCooldownMs = Math.max(circuitCooldownMs, Number(opts.circuitMaxCooldownMs) || 10 * 60 * 1000);
 
-  async function fetchJsonSafe(url, opts = {}, timeoutMs = 6500) {
+  function getSourceTimeoutMs(sourceId) {
+    const raw = Number(sourceTimeouts[sourceId]);
+    const chosen = Number.isFinite(raw) && raw > 0 ? raw : defaultTimeoutMs;
+    return Math.min(MAX_SOURCE_TIMEOUT_MS, Math.max(50, chosen));
+  }
+
+  function isSourceCoolingDown(sourceId, now = Date.now()) {
+    const st = sourceHealth.get(sourceId);
+    return Boolean(st && st.openUntil > now);
+  }
+
+  function recordSourceSuccess(sourceId) {
+    sourceHealth.delete(sourceId);
+  }
+
+  function recordSourceFailure(sourceId, now = Date.now()) {
+    const st = sourceHealth.get(sourceId) || { failures: 0, trips: 0, openUntil: 0, lastFailureAt: 0 };
+    st.failures += 1;
+    st.lastFailureAt = now;
+    const threshold = st.trips > 0 ? 1 : circuitFailureThreshold;
+    if (st.failures >= threshold) {
+      st.trips += 1;
+      st.failures = 0;
+      const backoff = Math.min(circuitMaxCooldownMs, circuitCooldownMs * Math.pow(2, Math.min(st.trips - 1, 2)));
+      st.openUntil = now + backoff;
+    }
+    sourceHealth.set(sourceId, st);
+  }
+
+  function getSourceHealth() {
+    const now = Date.now();
+    const out = {};
+    for (const [sid, st] of sourceHealth.entries()) {
+      out[sid] = {
+        failures: st.failures,
+        trips: st.trips,
+        openUntil: st.openUntil,
+        coolingDown: st.openUntil > now,
+      };
+    }
+    return out;
+  }
+
+  async function fetchJsonResult(url, fetchOpts = {}, timeoutMs = defaultTimeoutMs) {
+    const cappedTimeoutMs = Math.min(MAX_SOURCE_TIMEOUT_MS, Math.max(50, Number(timeoutMs) || defaultTimeoutMs));
     try {
       const r = await fetch(url, Object.assign({
         headers: { "User-Agent": TOR_UA, Accept: "application/json" },
-        signal: AbortSignal.timeout(timeoutMs),
-      }, opts));
-      if (!r.ok) return null;
-      return await r.json();
+        signal: AbortSignal.timeout(cappedTimeoutMs),
+      }, fetchOpts));
+      if (!r.ok) return { ok: false, data: null };
+      const data = await r.json();
+      return { ok: true, data };
     } catch {
-      return null;
+      return { ok: false, data: null };
     }
+  }
+
+  async function fetchJsonSafe(url, fetchOpts = {}, timeoutMs = defaultTimeoutMs) {
+    const res = await fetchJsonResult(url, fetchOpts, timeoutMs);
+    return res.ok ? res.data : null;
+  }
+
+  async function fetchSourceJson(sourceId, url, fetchOpts = {}) {
+    if (isSourceCoolingDown(sourceId)) return null;
+    const res = await fetchJsonResult(url, fetchOpts, getSourceTimeoutMs(sourceId));
+    if (res.ok) {
+      recordSourceSuccess(sourceId);
+      return res.data;
+    }
+    recordSourceFailure(sourceId);
+    return null;
   }
 
   function parseStremioStreams(streams, sourceId, sourceName) {
@@ -685,40 +761,41 @@ function createTorrentManager() {
   }
 
   async function querySource(sourceId, imdbId, mediaType, season, episode, titleQuery, year, ov) {
+    if (isSourceCoolingDown(sourceId)) return [];
     const stremioType = mediaType === "series" ? "series" : "movie";
     const stremioId = stremioType === "series" ? (imdbId + ":" + (season || 1) + ":" + (episode || 1)) : imdbId;
     const o = (ov && typeof ov === "object") ? ov : {};
 
     if (sourceId === "torrentio") {
       const base = buildTorrentioBase(o);
-      const j = await fetchJsonSafe(base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
+      const j = await fetchSourceJson("torrentio", base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
       return parseStremioStreams(j && j.streams, "torrentio", "Torrentio");
     }
     if (sourceId === "meteor") {
       const base = buildMeteorBase(o);
-      const j = await fetchJsonSafe(base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
+      const j = await fetchSourceJson("meteor", base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
       return parseStremioStreams(j && j.streams, "meteor", "Meteor");
     }
     if (sourceId === "peerflix") {
       const base = buildPeerflixBase(o);
-      const j = await fetchJsonSafe(base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
+      const j = await fetchSourceJson("peerflix", base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
       return parseStremioStreams(j && j.streams, "peerflix", "Peerflix");
     }
     if (sourceId === "torrentsdb") {
       const base = buildTorrentsDbBase(o);
-      const j = await fetchJsonSafe(base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
+      const j = await fetchSourceJson("torrentsdb", base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
       return parseStremioStreams(j && j.streams, "torrentsdb", "TorrentsDB");
     }
     if (sourceId === "supreme") {
       const base = buildSupremeBase(o);
-      const j = await fetchJsonSafe(base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
+      const j = await fetchSourceJson("supreme", base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
       return parseStremioStreams(j && j.streams, "supreme", "Supreme");
     }
     if (sourceId === "yts" && stremioType === "movie") {
-      let ytsUrl = "https://yts.lt/api/v2/list_movies.json?query_term=" + encodeURIComponent(imdbId);
+      let ytsUrl = "https://yts.pw/api/v2/list_movies.json?query_term=" + encodeURIComponent(imdbId);
       if (o.quality) ytsUrl += "&quality=" + encodeURIComponent(o.quality);
       if (Number(o.min_rating) > 0) ytsUrl += "&minimum_rating=" + encodeURIComponent(o.min_rating);
-      const j = await fetchJsonSafe(ytsUrl);
+      const j = await fetchSourceJson("yts", ytsUrl);
       const mv = j && j.data && Array.isArray(j.data.movies) ? j.data.movies[0] : null;
       let tors = mv && Array.isArray(mv.torrents) ? mv.torrents : [];
       if (o.quality) tors = tors.filter(t => String(t && t.quality || "").toLowerCase() === String(o.quality).toLowerCase());
@@ -746,7 +823,7 @@ function createTorrentManager() {
       const numId = String(imdbId || "").replace(/^tt/i, "");
       if (!/^\d+$/.test(numId)) return [];
       const ezLim = Number(o.limit) || 100;
-      const j = await fetchJsonSafe("https://eztvx.to/api/get-torrents?imdb_id=" + encodeURIComponent(numId) + "&limit=" + ezLim);
+      const j = await fetchSourceJson("eztv", "https://eztvx.to/api/get-torrents?imdb_id=" + encodeURIComponent(numId) + "&limit=" + ezLim);
       const tors = j && Array.isArray(j.torrents) ? j.torrents : [];
       const sNum = Number(season) || 1;
       const eNum = Number(episode) || 1;
@@ -776,7 +853,7 @@ function createTorrentManager() {
         ? (titleQuery + " " + epTag)
         : (titleQuery + (yrNum ? (" " + yrNum) : ""));
       const cats = Array.isArray(o.categories) && o.categories.length ? o.categories.map(Number).filter(Boolean) : [2000000, 3000000];
-      const j = await fetchJsonSafe("https://api.knaben.org/v1", {
+      const j = await fetchSourceJson("knaben", "https://api.knaben.org/v1", {
         method: "POST",
         headers: { "User-Agent": TOR_UA, "Content-Type": "application/json", Accept: "application/json" },
         body: JSON.stringify({ query: qStr, categories: cats, size: Number(o.size) || 40, order_by: o.order_by || "seeders", order_direction: o.order_direction || "desc" }),
@@ -1055,7 +1132,7 @@ function createTorrentManager() {
     });
   }
 
-  return { TORRENT_SOURCES, getTorrentStreams, buildMagnet, resolveSourceConfig };
+  return { TORRENT_SOURCES, getTorrentStreams, buildMagnet, resolveSourceConfig, getSourceHealth };
 }
 
 module.exports = { createTorrentManager, TORRENT_SOURCES, sanitizeTorOv, resolveSourceConfig };

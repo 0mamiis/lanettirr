@@ -1,12 +1,16 @@
 // ÇizgiMax provider ported from Feroxx/Kekik-cloudstream CizgiMax.kt and its
-// CizgiDuo, CizgiPass, SibNet, and Drive extractors.
+// CizgiDuo, CizgiPass, SibNet, Dzen, and Vidmoly extractors.
 import { createHash, createDecipheriv } from "node:crypto";
 import { safeCurlBuffer } from "./safe-curl.mjs";
 
 const MAIN = "https://cizgimax.online";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+const FAST_FAIL_TIMEOUT = 6;
+const SIBNET_BLOCKED_RE = /\b403\s+Forbidden\b|forbidden by administrative rules/i;
+const DZEN_SSO_URL_RE = /(?:^https?:\/\/)?(?:sso\.)?passport\.yandex\.ru\b|\/showcaptcha\b|is_autologin_ya=true/i;
+const DZEN_SSO_HTML_RE = /sso\.passport\.yandex\.ru\/(?:push|autologin)|passport\.yandex\.ru\/auth|smartcaptcha|<title[^>]*>[^<]*(?:авторизац|captcha|вы не робот)/i;
 
-async function req(url, { referer, headers = {}, method = "GET", form } = {}) {
+async function req(url, { referer, headers = {}, method = "GET", form, maxTime = 25, maxRedirects = 5 } = {}) {
   const reqHeaders = { "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8", ...headers };
   let body;
   let effMethod = method || "GET";
@@ -21,9 +25,9 @@ async function req(url, { referer, headers = {}, method = "GET", form } = {}) {
     method: effMethod,
     headers: reqHeaders,
     body,
-    maxTime: 25,
+    maxTime,
     maxBytes: 30 * 1024 * 1024,
-    maxRedirects: 5,
+    maxRedirects,
   });
   return { status: r.status, url: r.finalUrl || url, text: r.body.toString("utf8"), headers: { get: () => null } };
 }
@@ -126,19 +130,32 @@ function decryptAesHelper(raw, password) {
 }
 
 async function extractSibnet(url, referer) {
-  const r = await req(url, { referer: referer || "https://video.sibnet.ru/" });
+  const r = await req(url, {
+    referer: referer || "https://video.sibnet.ru/",
+    maxTime: FAST_FAIL_TIMEOUT,
+    maxRedirects: 2,
+  });
+  if (r.status === 403 || r.status < 200 || r.status >= 300 || SIBNET_BLOCKED_RE.test(r.text)) return [];
   const m = r.text.match(/player\.src\(\s*\[\s*\{\s*src:\s*["']([^"']+)/i);
   if (!m) return [];
   const stream = absolute(m[1], "https://video.sibnet.ru/");
+  if (!/^https?:\/\//i.test(stream)) return [];
   return [{ url: stream, referer: r.url || url, origin: "https://video.sibnet.ru/", label: "SibNet" }];
 }
 
 async function extractDzen(url) {
-  const m = url.match(/dzen\.ru\/(?:embed\/)?([^/?#]+)/i);
+  if (DZEN_SSO_URL_RE.test(url)) return [];
+  const m = url.match(/dzen\.ru\/(?:embed\/|video\/watch\/|video\/)?([^/?#]+)/i);
   if (!m) return [];
-  const r = await req("https://dzen.ru/embed/" + m[1], { referer: "https://dzen.ru/" });
+  const r = await req("https://dzen.ru/embed/" + m[1], {
+    referer: "https://dzen.ru/",
+    maxTime: FAST_FAIL_TIMEOUT,
+    maxRedirects: 2,
+  });
+  if (r.status === 403 || r.status < 200 || r.status >= 300) return [];
+  if (DZEN_SSO_URL_RE.test(r.url || "") || DZEN_SSO_HTML_RE.test(r.text)) return [];
   const links = [...r.text.matchAll(/https:\/\/vd\d+\.okcdn\.ru\/\?[^"'\\\s<>]+/g)].map(x => x[0].replace(/&amp;/g, "&"));
-  return [...new Set(links)].map(url => ({ url, referer: "https://dzen.ru/", origin: "https://dzen.ru/", label: "Dzen" }));
+  return [...new Set(links)].map(u => ({ url: u, referer: "https://dzen.ru/", origin: "https://dzen.ru/", label: "Dzen" }));
 }
 
 async function extractVidmoly(url, referer) {
@@ -154,18 +171,6 @@ async function extractVidmoly(url, referer) {
   return urls.map(u => ({ url: absolute(u, r.url), referer: r.url || embed, origin: originOf(r.url || embed), label: "Vidmoly", subs }));
 }
 
-async function extractDrive(url, referer) {
-  const id = url.match(/\/file\/d\/([^/]+)\/preview/i)?.[1];
-  if (!id) return [];
-  const u = "https://drive.google.com/get_video_info?docid=" + encodeURIComponent(id) + "&drive_originator_app=303";
-  const r = await req(u, { referer });
-  const encoded = r.text.match(/&fmt_stream_map=([^&]+)/)?.[1];
-  if (!encoded) return [];
-  const decoded = decodeURIComponent(encoded);
-  const stream = decoded.split("|").pop();
-  return /^https?:/.test(stream) ? [{ url: stream, referer: url, origin: "https://drive.google.com/", label: "Drive" }] : [];
-}
-
 async function extractDuo(url, referer) {
   const r = await req(url, { referer });
   const player = r.text.match(/bePlayer\(\s*['"]([^'"]+)['"]\s*,\s*'(\{[^}]+\})'\s*\)/);
@@ -178,16 +183,19 @@ async function extractDuo(url, referer) {
 async function extractAny(url, referer, depth = 0, seen = new Set()) {
   if (!url || depth > 4 || seen.has(url)) return [];
   seen.add(url);
+  if (DZEN_SSO_URL_RE.test(url)) return [];
   if (/video\.sibnet\.ru\/shell\.php/i.test(url)) return extractSibnet(url, referer);
   if (/dzen\.ru\/(?:embed|video)\//i.test(url)) return extractDzen(url);
   if (/vidmoly\.(?:net|me|to|biz)\//i.test(url)) return extractVidmoly(url, referer);
-  if (/drive\.google\.com\/file\/d\//i.test(url)) return extractDrive(url, referer);
+  if (/drive\.google\.com\//i.test(url)) return [];
   if (/cizgiduo\.online|cizgipass\d*\.online/i.test(url)) {
     const duo = await extractDuo(url, referer);
     if (duo.length) return duo;
   }
 
   const r = await req(url, { referer });
+  if (r.status === 403 || r.status < 200 || r.status >= 300) return [];
+  if (SIBNET_BLOCKED_RE.test(r.text) || DZEN_SSO_URL_RE.test(r.url || "") || DZEN_SSO_HTML_RE.test(r.text)) return [];
   const html = r.text.replace(/\\\//g, "/").replace(/&amp;/g, "&");
   const direct = [...html.matchAll(/(?:file|src)\s*[:=]\s*["']([^"']+\.(?:m3u8|mp4)(?:\?[^"']*)?)["']/gi)]
     .map(m => m[1]);
@@ -195,6 +203,7 @@ async function extractAny(url, referer, depth = 0, seen = new Set()) {
   const found = [...new Set([...direct, ...bare])].map(u => absolute(u, r.url));
   if (found.length) return found.map(u => ({ url: u, referer: r.url || url, origin: originOf(r.url || url), label: "ÇizgiMax" }));
   if (/video\.sibnet\.ru\/shell\.php/i.test(r.url)) return extractSibnet(r.url, referer);
+  if (/dzen\.ru\/(?:embed|video)\//i.test(r.url)) return extractDzen(r.url);
   const iframe = html.match(/<iframe\b[^>]*src=["']([^"']+)["']/i)?.[1];
   if (iframe) return extractAny(absolute(iframe, r.url), r.url || url, depth + 1, seen);
   return [];

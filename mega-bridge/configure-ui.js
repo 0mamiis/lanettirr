@@ -1537,6 +1537,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
               '<input type="text" class="cr-inp cr-inp-name" id="crNameInp" maxlength="60" data-i18n-ph="crNamePh" placeholder="' + esc(tr('crNamePh')) + '" />' +
               '<button type="button" class="btn btn-primary cr-btn" id="crAddBtn" data-i18n="add">' + esc(tr('add')) + '</button>' +
             '</div>' +
+            '<label class="cr-opt-card hidden" id="crCs3OptRow" for="crCustomCatChk">' +
+              '<div class="mix-info">' +
+                '<span class="lim-title" data-i18n="crCatOpt">' + esc(tr('crCatOpt')) + '</span>' +
+                '<span class="lim-hint" data-i18n="crCatHint">' + esc(tr('crCatHint')) + '</span>' +
+              '</div>' +
+              '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="crCustomCatChk" /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+            '</label>' +
             '<div class="cr-list" id="crList"></div>' +
             '<div class="cr-opt-card cr-addon hidden" id="crAddonBox">' +
               '<div class="mix-info">' +
@@ -2500,10 +2507,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const trCatOnEl = document.getElementById("trCatOn");' +
     'const trCatChipsEl = document.getElementById("trCatChips");' +
     'const trCatInputs = [...document.querySelectorAll("input[data-trcat]")];' +
-    'const catAddonBoxEl = document.getElementById("catAddonBox");' +
-    'const catAddonTitleEl = document.getElementById("catAddonTitleEl");' +
-    'const catAddonUrlEl = document.getElementById("catAddonUrl");' +
-    'const catAddonCopyEl = document.getElementById("catAddonCopy");' +
     'const mixOnEl = document.getElementById("mixOn");' +
     'const mixOnQuickEl = document.getElementById("mixOnQuick");' +
     'const mixSettingsBox = document.getElementById("mixSettingsBox");' +
@@ -2514,7 +2517,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const mixAudSel = document.getElementById("mixAudSel");' +
     'const mixLangChips = document.getElementById("mixLangChips");' +
     'const mixSyncOnEl = document.getElementById("mixSyncOn");' +
-    'const mixStatusBadge = document.getElementById("mixStatusBadge");' +
     'const mixModeHint = document.getElementById("mixModeHint");' +
     'const qMapInputs = [...document.querySelectorAll("input[data-qmap]")];' +
     'function clamp(v, min, max) { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : min; }' +
@@ -2620,7 +2622,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    document.querySelectorAll(".seg button[data-mixmode]").forEach(x => x.classList.toggle("is-active", x.dataset.mixmode === mixMode));' +
     '    document.querySelectorAll(".seg button[data-mixlim]").forEach(x => x.classList.toggle("is-active", Number(x.dataset.mixlim) === mixLim));' +
     '    document.querySelectorAll(".seg button[data-mixscope]").forEach(x => x.classList.toggle("is-active", x.dataset.mixscope === mixScope));' +
-    '    if (mixStatusBadge) mixStatusBadge.textContent = t(mOn ? (mixMode === "mixhub" ? "mixActiveMixHub" : "mixActiveHub") : "mixOff");' +
     '    if (mixModeHint) { const hk = mixMode === "mixhub" ? "mixModeMixHubHint" : "mixModeHubHint"; mixModeHint.dataset.i18n = hk; mixModeHint.textContent = t(hk); }' +
     '    renderMixLangChips();' +
     '  }' +
@@ -3381,16 +3382,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const sb = document.getElementById("saveBtn"); if (sb) sb.classList.toggle("is-dirty", savedCfgSnapshot !== cfg);' +
     '  const baseOrigin = getActiveOrigin();' +
     '  const url = linkMode === "saved" ? (installMode === "nuvio" ? (baseOrigin + "/saved/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/saved/cs3/repo.json") : (baseOrigin + "/saved/manifest.json"))) : (installMode === "nuvio" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/nuvio-repo/manifest.json") : (installMode === "cs3" ? (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/cs3/repo.json") : (baseOrigin + "/c/" + encodeURIComponent(cfg + "&mode=direct") + "/manifest.json")));' +
-    '  if (catAddonBoxEl) {' +
-    '    const showCatAddon = ltvOn || ktOnVal || trcOn;' +
-    '    catAddonBoxEl.classList.toggle("hidden", !showCatAddon);' +
-    '    if (catAddonTitleEl) {' +
-    '      const titleKey = ((ltvOn || ktOnVal) && trcOn) ? "catAddonTitleBoth" : ((ltvOn || ktOnVal) ? "catAddonTitleLive" : "catAddonTitle");' +
-    '      catAddonTitleEl.setAttribute("data-i18n", titleKey);' +
-    '      catAddonTitleEl.textContent = t(titleKey);' +
-    '    }' +
-    '    if (catAddonUrlEl) catAddonUrlEl.value = linkMode === "saved" ? (baseOrigin + "/saved/catalogs/manifest.json") : (baseOrigin + "/c/" + encodeURIComponent(cfg) + "/catalogs/manifest.json");' +
-    '  }' +
     '  document.getElementById("saveBtn").classList.toggle("hidden", linkMode !== "saved");' +
     '  out.textContent = url;' +
     '  if (typeof renderQrIfOpen === "function") renderQrIfOpen(url);' +
@@ -3787,11 +3778,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (linkMode === "saved") await saveToServer(true);' +
     '  const copied = await copyText(out.textContent);' +
     '  setStatus(copied ? (linkMode === "saved" ? t("stSavedCopied") : t("stCopied")) : t("stSelectCopy"), copied ? 2500 : 3000, false);' +
-    '});' +
-    'if (catAddonCopyEl) catAddonCopyEl.addEventListener("click", async () => {' +
-    '  if (linkMode === "saved") await saveToServer(true);' +
-    '  const ok = await copyText(catAddonUrlEl ? catAddonUrlEl.value : "");' +
-    '  setStatus(ok ? t("catAddonCopied") : t("bkCopyFail"), 2500, !ok);' +
     '});' +
     'function encodeQrMatrix(str) {' +
     '  const bytes = Array.from(new TextEncoder().encode(String(str || "")));' +
@@ -4777,7 +4763,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      const wantCat = crType === "cs3" && Boolean(crCustomCatChk && crCustomCatChk.checked);' +
     '      const r = await apiFetch("/api/custom-repos/add", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: crType, url, name: crNameInp ? crNameInp.value.trim() : "", customCatalog: wantCat }) });' +
     '      const j = await r.json();' +
-    '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; if (crNameInp) crNameInp.value = ""; if (j.health && j.health.id) crHealthMap[j.health.id] = j.health; renderCustomRepos(j.items); setCrMsg(j.resolved && j.resolvedUrl ? (t("crAdded") + " → " + j.resolvedUrl) : t("crAdded"), "is-ok"); if (!j.health) loadCustomRepoHealth(true); }' +
+    '      if (r.ok && j.ok) { if (crUrlInp) crUrlInp.value = ""; if (crNameInp) crNameInp.value = ""; if (crCustomCatChk) crCustomCatChk.checked = false; if (j.health && j.health.id) crHealthMap[j.health.id] = j.health; renderCustomRepos(j.items); setCrMsg(j.resolved && j.resolvedUrl ? (t("crAdded") + " → " + j.resolvedUrl) : t("crAdded"), "is-ok"); if (!j.health) loadCustomRepoHealth(true); }' +
     '      else setCrMsg((j && j.error) || t("crAddErr"), "is-err");' +
     '    } catch (_e) { setCrMsg(t("crConnErr"), "is-err"); } finally { crAddBtn.disabled = false; }' +
     '  });' +

@@ -13,11 +13,8 @@ const MUX_CACHE_VERSION = 'v5';
 const MUX_SESSION_VER = 'v3';
 const ROLLING_IDLE_STOP_MS = 60 * 1000;
 const ROLLING_AHEAD_STOP_SEGS = 10;
-const ROLLING_DIR_STOP_BYTES = 400 * 1024 * 1024;
-const MAX_SESSIONS = 20;
 const STILL_VIDEO_CODECS = new Set(['mjpeg', 'png', 'bmp', 'webp', 'gif', 'tiff', 'ppm']);
 const SESSION_IDLE_MS = 15 * 60 * 1000;
-const MAX_CACHE_BYTES = Math.max(128, Number(process.env.MUX_CACHE_MB || 512)) * 1024 * 1024;
 const CACHE_ROOT = path.join(os.tmpdir(), 'lanettirr-mux');
 const SESSIONS_META_FILE = path.join(CACHE_ROOT, 'sessions.json');
 const CACHE_VERSION_FILE = path.join(CACHE_ROOT, '.mux-version');
@@ -60,6 +57,46 @@ function isLowMemAndroid() {
   return process.env.IS_ANDROID_APK === '1'
     || process.env.IS_LOW_MEM === '1'
     || process.env.IS_TERMUX === '1';
+}
+
+function isLowMem32BitAndroid() {
+  return isLowMemAndroid() && (
+    process.env.MUX_FORCE_32BIT === '1'
+    || (process.env.MUX_FORCE_32BIT !== '0' && (process.arch === 'arm' || process.arch === 'ia32'))
+  );
+}
+
+function getMuxPoolLimits() {
+  const envMax = parseInt(process.env.MUX_MAX_PROCS || '', 10);
+  const validEnv = Number.isFinite(envMax) && envMax > 0 ? envMax : 0;
+  if (isLowMem32BitAndroid()) {
+    return { v: 1, a: 1, m: 1, maxProcs: validEnv || 2 };
+  }
+  if (isLowMemAndroid()) {
+    return { v: 2, a: 2, m: 1, maxProcs: validEnv || 3 };
+  }
+  return { v: 3, a: 4, m: 2, maxProcs: validEnv || 0 };
+}
+
+function getMuxCacheLimits() {
+  const lowMem = isLowMemAndroid();
+  const envCacheMb = Number(process.env.MUX_CACHE_MB);
+  const envRollingMb = Number(process.env.MUX_ROLLING_DIR_STOP_MB);
+  const envMaxSessions = parseInt(process.env.MUX_MAX_SESSIONS || '', 10);
+  const cacheMb = (Number.isFinite(envCacheMb) && envCacheMb > 0)
+    ? Math.max(64, envCacheMb)
+    : (lowMem ? 160 : 512);
+  const rollingMb = (Number.isFinite(envRollingMb) && envRollingMb > 0)
+    ? Math.max(32, envRollingMb)
+    : (lowMem ? 120 : 400);
+  const maxSessions = (Number.isFinite(envMaxSessions) && envMaxSessions > 0)
+    ? Math.max(1, envMaxSessions)
+    : (lowMem ? 6 : 20);
+  return {
+    maxCacheBytes: cacheMb * 1024 * 1024,
+    rollingDirStopBytes: rollingMb * 1024 * 1024,
+    maxSessions,
+  };
 }
 
 function isIdenticalAudioVerdict(verdict, { dubLang = '', origLang = '', siblingRef = false } = {}) {
@@ -272,16 +309,49 @@ const FFPROBE = resolveBin('ffprobe');
 
 let runtimeInitialized = false;
 let aac6ChSupportPromise = null;
+const globalActiveProcs = new Set();
+
+function killAllMuxProcesses() {
+  let killed = 0;
+  const seen = new Set();
+  for (const s of sessions.values()) {
+    if (s?.rolling && !s.rolling.done) {
+      const rp = s.rolling.proc;
+      if (rp) {
+        seen.add(rp);
+        globalActiveProcs.delete(rp);
+      }
+      stopRollingWorker(s);
+      killed++;
+    }
+    if (s?._activeProcs instanceof Set) {
+      for (const p of [...s._activeProcs]) {
+        s._activeProcs.delete(p);
+        globalActiveProcs.delete(p);
+        if (!p || seen.has(p)) continue;
+        seen.add(p);
+        try { p.kill('SIGKILL'); killed++; } catch {}
+      }
+    }
+  }
+  for (const p of [...globalActiveProcs]) {
+    globalActiveProcs.delete(p);
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    try { p.kill('SIGKILL'); killed++; } catch {}
+  }
+  return killed;
+}
+
 function ensureCacheRoot() {
   if (!runtimeInitialized) {
     runtimeInitialized = true;
     try { fs.mkdirSync(CACHE_ROOT, { recursive: true }); } catch {}
     ensureCacheVersion();
     restorePersistedSessions();
-    setInterval(housekeeping, 3 * 60 * 1000).unref();
+    setInterval(() => { housekeeping().catch(() => {}); }, 3 * 60 * 1000).unref();
     setInterval(stopIdleRollingWorkers, 20 * 1000).unref();
-    const killAll = () => { for (const s of sessions.values()) stopRollingWorker(s); };
-    process.once('exit', killAll);
+    process.once('exit', killAllMuxProcesses);
   }
 }
 
@@ -324,7 +394,7 @@ function persistSessionsMeta() {
     const now = Date.now();
     const list = [...sessions.values()]
       .sort((a, b) => b.lastAccess - a.lastAccess)
-      .slice(0, MAX_SESSIONS)
+      .slice(0, getMuxCacheLimits().maxSessions)
       .map((s) => ({ spec: s._rawSpec, lastAccess: s.lastAccess, savedAt: now }))
       .filter(Boolean);
     const tmp = SESSIONS_META_FILE + '.tmp';
@@ -600,61 +670,104 @@ async function rewriteProcMediaArgs(cmd, args) {
   return out;
 }
 
-async function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, expectTs = false, maxBytes = 96 * 1024 * 1024 } = {}) {
-  const safeArgs = await rewriteProcMediaArgs(cmd, args);
-  return new Promise((resolve, reject) => {
-    let p;
-    try { p = spawn(cmd, safeArgs, { windowsHide: true, stdio: [inputBuf != null ? 'pipe' : 'ignore', 'pipe', 'pipe'] }); }
-    catch (e) { reject(e); return; }
-    const out = [];
-    let outBytes = 0;
-    let err = '';
-    let settled = false;
-    const settleReject = (e) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(e);
+const procGate = { running: 0, wait: [] };
+function acquireProcSlot() {
+  const maxProcs = getMuxPoolLimits().maxProcs;
+  if (!maxProcs || maxProcs <= 0) return Promise.resolve(() => {});
+  return new Promise((resolve) => {
+    const go = () => {
+      procGate.running++;
+      let released = false;
+      resolve(() => {
+        if (released) return;
+        released = true;
+        procGate.running = Math.max(0, procGate.running - 1);
+        const lim = getMuxPoolLimits().maxProcs;
+        while (procGate.wait.length > 0 && (!lim || procGate.running < lim)) {
+          const next = procGate.wait.shift();
+          if (next) next();
+        }
+      });
     };
-    const timer = setTimeout(() => {
-      try { p.kill('SIGKILL'); } catch {}
-      settleReject(new Error(path.basename(cmd) + ' timeout'));
-    }, timeout);
-    p.stdout.on('data', (d) => {
-      if (settled) return;
-      outBytes += d.length;
-      if (outBytes > maxBytes) {
-        try { p.kill('SIGKILL'); } catch {}
-        settleReject(new Error(path.basename(cmd) + ' stdout exceeded ' + maxBytes + ' bytes'));
-        return;
-      }
-      out.push(d);
-    });
-    p.stderr.on('data', (d) => {
-      err += String(d);
-      if (err.length > 4000) err = err.slice(-2000);
-    });
-    p.on('error', settleReject);
-    p.on('close', (code) => {
-      clearTimeout(timer);
-      if (settled) return;
-      settled = true;
-      const buf = Buffer.concat(out);
-      if (code !== 0) {
-        reject(new Error(path.basename(cmd) + ' exit ' + code + ': ' + err.slice(-300)));
-        return;
-      }
-      if (expectTs && (buf.length < 188 || buf[0] !== 0x47)) {
-        reject(new Error(path.basename(cmd) + ' produced invalid MPEG-TS output'));
-        return;
-      }
-      resolve(binary ? buf : buf.toString('utf8'));
-    });
-    if (inputBuf != null) {
-      p.stdin.on('error', () => {});
-      p.stdin.end(inputBuf);
-    }
+    if (procGate.running < maxProcs) go();
+    else procGate.wait.push(go);
   });
+}
+
+async function runProc(cmd, args, { timeout = 90000, binary = false, inputBuf = null, expectTs = false, maxBytes = 96 * 1024 * 1024, session = null } = {}) {
+  if (session && session._aborted) throw new Error('mux session aborted');
+  const releaseProc = await acquireProcSlot();
+  try {
+    if (session && session._aborted) throw new Error('mux session aborted');
+    const safeArgs = await rewriteProcMediaArgs(cmd, args);
+    if (session && session._aborted) throw new Error('mux session aborted');
+    return await new Promise((resolve, reject) => {
+      let p;
+      try { p = spawn(cmd, safeArgs, { windowsHide: true, stdio: [inputBuf != null ? 'pipe' : 'ignore', 'pipe', 'pipe'] }); }
+      catch (e) { reject(e); return; }
+      globalActiveProcs.add(p);
+      if (session) {
+        if (!(session._activeProcs instanceof Set)) session._activeProcs = new Set();
+        session._activeProcs.add(p);
+      }
+      const untrack = () => {
+        globalActiveProcs.delete(p);
+        if (session && session._activeProcs instanceof Set) session._activeProcs.delete(p);
+      };
+      const out = [];
+      let outBytes = 0;
+      let err = '';
+      let settled = false;
+      const settleReject = (e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        untrack();
+        reject(e);
+      };
+      const timer = setTimeout(() => {
+        try { p.kill('SIGKILL'); } catch {}
+        settleReject(new Error(path.basename(cmd) + ' timeout'));
+      }, timeout);
+      p.stdout.on('data', (d) => {
+        if (settled) return;
+        outBytes += d.length;
+        if (outBytes > maxBytes) {
+          try { p.kill('SIGKILL'); } catch {}
+          settleReject(new Error(path.basename(cmd) + ' stdout exceeded ' + maxBytes + ' bytes'));
+          return;
+        }
+        out.push(d);
+      });
+      p.stderr.on('data', (d) => {
+        err += String(d);
+        if (err.length > 4000) err = err.slice(-2000);
+      });
+      p.on('error', settleReject);
+      p.on('close', (code) => {
+        clearTimeout(timer);
+        untrack();
+        if (settled) return;
+        settled = true;
+        const buf = Buffer.concat(out);
+        if (code !== 0) {
+          reject(new Error(path.basename(cmd) + ' exit ' + code + ': ' + err.slice(-300)));
+          return;
+        }
+        if (expectTs && (buf.length < 188 || buf[0] !== 0x47)) {
+          reject(new Error(path.basename(cmd) + ' produced invalid MPEG-TS output'));
+          return;
+        }
+        resolve(binary ? buf : buf.toString('utf8'));
+      });
+      if (inputBuf != null) {
+        p.stdin.on('error', () => {});
+        p.stdin.end(inputBuf);
+      }
+    });
+  } finally {
+    releaseProc();
+  }
 }
 
 function supportsAac6Ch() {
@@ -677,7 +790,8 @@ const pools = {
 };
 function acquireSlot(kind) {
   return new Promise((resolve) => {
-    const pool = pools[kind] || pools.a;
+    const k = pools[kind] ? kind : 'a';
+    const pool = pools[k];
     const go = () => {
       pool.running++;
       let released = false;
@@ -685,11 +799,15 @@ function acquireSlot(kind) {
         if (released) return;
         released = true;
         pool.running = Math.max(0, pool.running - 1);
-        const next = pool.wait.shift();
-        if (next) next();
+        const maxNow = getMuxPoolLimits()[k] || pool.max;
+        while (pool.wait.length > 0 && pool.running < maxNow) {
+          const next = pool.wait.shift();
+          if (next) next();
+        }
       });
     };
-    if (pool.running < pool.max) go();
+    const maxNow = getMuxPoolLimits()[k] || pool.max;
+    if (pool.running < maxNow) go();
     else pool.wait.push(go);
   });
 }
@@ -1452,6 +1570,7 @@ async function tryParseUpstreamHls(url, rawHeaders) {
   let bestBw = 0;
   let bestWidth = 0;
   let bestHeight = 0;
+  let bestCodecs = '';
   let parsedVariants = [];
 
   if (/#EXT-X-STREAM-INF:/i.test(text)) {
@@ -1495,10 +1614,10 @@ async function tryParseUpstreamHls(url, rawHeaders) {
       const c = String(codecs || '').toLowerCase();
       if (!c) return 1;
       if (/(?:avc1|hvc1|hev1|h264|h265)/.test(c)) return 2;
-      if (/(?:av01|vp09|vp9|vp8)/.test(c)) return 0;
+      if (/(?:av01|vp09|vp08|vp9|vp8|\bav1\b)/.test(c)) return 0;
       return 1;
     };
-    variants.sort((a, b) => (b.h - a.h) || (codecPref(b.codecs) - codecPref(a.codecs)) || (b.bw - a.bw));
+    variants.sort((a, b) => (codecPref(b.codecs) - codecPref(a.codecs)) || (b.h - a.h) || (b.bw - a.bw));
     parsedVariants = variants.map((v) => ({
       url: v.url,
       bw: v.bw || 0,
@@ -1512,6 +1631,7 @@ async function tryParseUpstreamHls(url, rawHeaders) {
     bestBw = best.bw || 0;
     bestWidth = best.w || 0;
     bestHeight = best.h || 0;
+    bestCodecs = best.codecs || '';
     if (best.audioGroup) {
       separateAudio = audioMedias.filter((a) => a.group === best.audioGroup);
     }
@@ -1525,17 +1645,19 @@ async function tryParseUpstreamHls(url, rawHeaders) {
   const hasKey = /#EXT-X-KEY:/i.test(text);
   const hasMap = /#EXT-X-MAP:/i.test(text);
   const hasByteRange = /#EXT-X-BYTERANGE:/i.test(text) || /BYTERANGE=/i.test(text);
-  // Encrypted HLS or byte-range fMP4 cannot be remuxed per-segment directly; fall back to FFmpeg pipeline.
+  // Encrypted HLS or any byte-range playlist (TS or fMP4) cannot be remuxed per-segment directly; fall back to FFmpeg pipeline.
   // Unencrypted non-byterange fMP4 (#EXT-X-MAP) IS remuxed per-segment (init + m4s -> MPEG-TS copy) for instant seeking and zero rolling-worker stalls.
-  if (hasKey || (hasMap && hasByteRange)) {
+  if (hasKey || hasByteRange) {
     return {
       passthrough: false,
-      hasByteRangeMap: hasMap && hasByteRange,
+      hasByteRange: Boolean(hasByteRange),
+      hasByteRangeMap: Boolean(hasMap && hasByteRange),
       mediaUrl: baseUrl,
       bestVideoUrl: bestVideoUrl || baseUrl,
       bestBw,
       bestWidth,
       bestHeight,
+      bestCodecs,
       segs: [],
       duration: 0,
       targetDur: 10,
@@ -1578,6 +1700,7 @@ async function tryParseUpstreamHls(url, rawHeaders) {
     bestBw,
     bestWidth,
     bestHeight,
+    bestCodecs,
     segs,
     duration: tAcc,
     targetDur: Math.ceil(targetDur),
@@ -1975,6 +2098,43 @@ function isMpegTsFile(filePath) {
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
 
+async function isMpegTsFileAsync(filePath) {
+  let fh;
+  try {
+    fh = await fs.promises.open(filePath, 'r');
+    const st = await fh.stat();
+    if (st.size < 188) return false;
+    const one = Buffer.alloc(1);
+    const { bytesRead } = await fh.read(one, 0, 1, 0);
+    return bytesRead === 1 && one[0] === 0x47;
+  } catch {
+    return false;
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
+}
+
+async function safeReplaceFileAsync(tmpPath, dstPath) {
+  const retryCodes = new Set(['EBUSY', 'EPERM', 'EACCES']);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await fs.promises.rename(tmpPath, dstPath);
+      return true;
+    } catch (e) {
+      if (!retryCodes.has(e?.code)) break;
+      await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+    }
+  }
+  try {
+    await fs.promises.copyFile(tmpPath, dstPath);
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    return true;
+  } catch {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    return false;
+  }
+}
+
 function makeSilenceSegment(tsOffsetSec, durSec, channels = 2) {
   const ch = channels >= 6 ? 6 : 2;
   const key = tsOffsetSec.toFixed(2) + '_' + durSec.toFixed(2) + '_' + ch;
@@ -2000,27 +2160,33 @@ function makeSilenceSegment(tsOffsetSec, durSec, channels = 2) {
 }
 
 function cachedBuild(file, kind, fn) {
-  try {
-    if (fs.existsSync(file) && fs.statSync(file).size > 0) {
-      if ((kind !== 'v' && kind !== 'a') || isMpegTsFile(file)) return Promise.resolve(fs.readFileSync(file));
-      try { fs.unlinkSync(file); } catch {}
-    }
-  } catch {}
   if (pendingSegs.has(file)) return pendingSegs.get(file);
+  const readValidCached = async () => {
+    try {
+      const st = await fs.promises.stat(file);
+      if (st.size > 0) {
+        if ((kind !== 'v' && kind !== 'a') || await isMpegTsFileAsync(file)) {
+          return await fs.promises.readFile(file);
+        }
+        await fs.promises.unlink(file).catch(() => {});
+      }
+    } catch {}
+    return null;
+  };
   const p = (async () => {
+    const fastHit = await readValidCached();
+    if (fastHit) return fastHit;
     const release = await acquireSlot(kind);
     try {
-      if (fs.existsSync(file) && fs.statSync(file).size > 0) {
-        if ((kind !== 'v' && kind !== 'a') || isMpegTsFile(file)) return fs.readFileSync(file);
-        try { fs.unlinkSync(file); } catch {}
-      }
+      const hitAfterSlot = await readValidCached();
+      if (hitAfterSlot) return hitAfterSlot;
       const buf = await fn();
       if (buf && buf.noStore === true && Buffer.isBuffer(buf.buf)) return buf;
       if (buf && buf.length > 0) {
         if ((kind === 'v' || kind === 'a') && !isMpegTsBuffer(buf)) throw new Error('invalid MPEG-TS segment output');
         const tmp = file + '.tmp.' + Math.random().toString(36).slice(2, 6);
-        fs.writeFileSync(tmp, buf);
-        try { fs.renameSync(tmp, file); } catch { try { fs.unlinkSync(tmp); } catch {} }
+        await fs.promises.writeFile(tmp, buf);
+        await safeReplaceFileAsync(tmp, file);
       }
       return buf;
     } finally {
@@ -2028,7 +2194,9 @@ function cachedBuild(file, kind, fn) {
     }
   })();
   pendingSegs.set(file, p);
-  p.finally(() => pendingSegs.delete(file)).catch(() => {});
+  p.finally(() => {
+    if (pendingSegs.get(file) === p) pendingSegs.delete(file);
+  }).catch(() => {});
   return p;
 }
 
@@ -2104,31 +2272,41 @@ async function probeAudioChannelCount(url, headers, audioIndex = 0) {
   } catch { return 0; }
 }
 
-function pruneWindowCache(session, prefix, n, keepBack = 6, keepAhead = 14) {
-  if (!Number.isInteger(n) || n < 0) return;
+function prunePlayedSegments(session, n, keepBack = 6, keepAhead = 14) {
+  if (!session || !Number.isInteger(n) || n < 0) return;
+  const prevPlayhead = Number.isInteger(session._lastPrunedPlayhead) ? session._lastPrunedPlayhead : -1;
+  const jumpedBack = prevPlayhead >= 0 && (prevPlayhead - n) > keepBack;
+  if (!jumpedBack && n <= prevPlayhead) return;
+  const now = Date.now();
+  if (session._pruneInFlight) return;
+  if (!jumpedBack && prevPlayhead >= 0 && (now - (session._lastPruneAt || 0) < 1500) && (n - prevPlayhead) < 2) {
+    return;
+  }
+  session._lastPrunedPlayhead = n;
+  session._lastPruneAt = now;
+  session._pruneInFlight = true;
   const dir = path.join(CACHE_ROOT, session.id);
   const low = Math.max(0, n - keepBack);
   const high = n + keepAhead;
   const inFlight = session._vidInFlight instanceof Map ? session._vidInFlight : null;
-  let names;
-  try { names = fs.readdirSync(dir); } catch { return; }
-  for (const name of names) {
-    if (name.startsWith('rv_')) continue;
-    if (!name.startsWith(prefix) || !name.endsWith('.ts')) continue;
-    const rawIndex = name.slice(prefix.length, -3);
-    if (!/^\d+$/.test(rawIndex)) continue;
-    const index = Number(rawIndex);
-    if (inFlight?.has(index)) continue;
-    if (index >= low && index <= high) continue;
-    try { fs.unlinkSync(path.join(dir, name)); } catch {}
-    if (prefix === 'v' && index < n - keepBack - 2) session.videoSegMeta?.delete(index);
-  }
-}
-
-function prunePlayedSegments(session, n) {
-  pruneWindowCache(session, 'v', n);
-  for (let i = 0; i < (session.info?.audios?.length || 1); i++) pruneWindowCache(session, 'o' + i + '_', n);
-  for (let i = 0; i < (session.dubs?.length || 0); i++) pruneWindowCache(session, 'd' + i + '_', n);
+  const segRe = /^(v|o\d+_|d\d+_)(\d+)\.ts$/;
+  fs.promises.readdir(dir).then(async (names) => {
+    const unlinks = [];
+    for (const name of names) {
+      if (name.startsWith('rv_')) continue;
+      const m = segRe.exec(name);
+      if (!m) continue;
+      const prefix = m[1];
+      const index = Number(m[2]);
+      if (prefix === 'v' && inFlight?.has(index)) continue;
+      if (index >= low && index <= high) continue;
+      unlinks.push(fs.promises.unlink(path.join(dir, name)).catch(() => {}));
+      if (prefix === 'v' && index < n - keepBack - 2) session.videoSegMeta?.delete(index);
+    }
+    if (unlinks.length) await Promise.all(unlinks);
+  }).catch(() => {}).finally(() => {
+    session._pruneInFlight = false;
+  });
 }
 
 function killRollingWorker(worker) {
@@ -2138,6 +2316,7 @@ function killRollingWorker(worker) {
   clearInterval(worker.pollTimer);
   clearInterval(worker.governorTimer);
   clearTimeout(worker.stopFallback);
+  if (worker.proc) globalActiveProcs.delete(worker.proc);
   try { worker.proc.kill('SIGKILL'); } catch {}
 }
 
@@ -2146,6 +2325,38 @@ function stopRollingWorker(session) {
   if (!worker || worker.done) return;
   killRollingWorker(worker);
   if (session.rolling === worker) session.rolling = null;
+}
+
+function abortMuxSession(session, reason = 'aborted') {
+  if (!session) return false;
+  session._aborted = true;
+  session._abortGen = (session._abortGen || 0) + 1;
+  stopRollingWorker(session);
+  if (session._activeProcs instanceof Set) {
+    for (const p of [...session._activeProcs]) {
+      try { p.kill('SIGKILL'); } catch {}
+    }
+    session._activeProcs.clear();
+  }
+  return true;
+}
+
+function abortStaleMuxSessions({ excludeId = null, idleMs = 12000 } = {}) {
+  const now = Date.now();
+  let aborted = 0;
+  for (const [id, s] of sessions.entries()) {
+    if (!s || (excludeId && id === excludeId)) continue;
+    const lastAct = Math.max(s.lastAccess || 0, s._lastVideoServedOkAt || 0, s._lastDubReqAt || 0);
+    if (idleMs <= 0 || (now - lastAct) >= idleMs) {
+      const hasWork = Boolean(s.rolling && !s.rolling.done)
+        || Boolean(s._activeProcs && s._activeProcs.size > 0)
+        || !s._aborted;
+      if (hasWork && abortMuxSession(s, idleMs <= 0 ? 'superseded' : 'stale')) {
+        aborted++;
+      }
+    }
+  }
+  return aborted;
 }
 
 function replaceWorkerWithRetry(session, worker, retrySpec = worker?.retrySpec) {
@@ -2181,7 +2392,7 @@ function shouldStopRolling(session, worker) {
   prunePlayedSegments(session, playhead);
   const highest = worker.highestLogicalSeg;
   return highest - served >= ROLLING_AHEAD_STOP_SEGS
-    || dirSize(path.join(CACHE_ROOT, session.id)) > ROLLING_DIR_STOP_BYTES
+    || dirSize(path.join(CACHE_ROOT, session.id)) > getMuxCacheLimits().rollingDirStopBytes
     || (Date.now() - session.lastAccess > ROLLING_IDLE_STOP_MS);
 }
 
@@ -2227,10 +2438,11 @@ async function startRollingVideoCopy(session, startSeg, opts = {}) {
   let safeArgs;
   try { safeArgs = await rewriteProcMediaArgs(FFMPEG, args); }
   catch (e) { return null; }
-  if (session._disposed) return null;
+  if (session._disposed || session._aborted) return null;
   let proc;
   try { proc = spawn(FFMPEG, safeArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] }); }
   catch (e) { return null; }
+  globalActiveProcs.add(proc);
   const worker = {
     runId, startSeg, endSeg: total, proc, done: false, failed: false, killed: false,
     stopRequested: false, err: '', csvPath, processedCsvRows: 0, nextLogicalSeg: startSeg,
@@ -2357,8 +2569,11 @@ async function startRollingVideoCopy(session, startSeg, opts = {}) {
         }
         const dst = segFile(session, 'v' + logicalIdx + '.ts');
         try {
-          if (fs.existsSync(dst)) fs.unlinkSync(dst);
-          fs.renameSync(filePath, dst);
+          const moved = await safeReplaceFileAsync(filePath, dst);
+          if (!moved) {
+            worker.failed = true;
+            break;
+          }
         } catch {
           worker.failed = true;
           break;
@@ -2383,6 +2598,7 @@ async function startRollingVideoCopy(session, startSeg, opts = {}) {
     if (err.length > 4000) err = err.slice(-2000);
   });
   proc.on('error', (e) => {
+    globalActiveProcs.delete(proc);
     clearInterval(worker.pollTimer);
     clearInterval(worker.governorTimer);
     clearTimeout(worker.stopFallback);
@@ -2400,6 +2616,7 @@ async function startRollingVideoCopy(session, startSeg, opts = {}) {
   }, 15000);
   worker.governorTimer.unref?.();
   proc.on('close', async (code) => {
+    globalActiveProcs.delete(proc);
     clearInterval(worker.pollTimer);
     clearInterval(worker.governorTimer);
     clearTimeout(worker.stopFallback);
@@ -2431,7 +2648,15 @@ function getWorkerFrontier(worker) {
 
 async function waitForRollingSegment(session, n, timeoutMs = 45000) {
   const dst = segFile(session, 'v' + n + '.ts');
-  if (fs.existsSync(dst) && fs.statSync(dst).size > 0) return { buf: fs.readFileSync(dst), preempted: false, stalled: false };
+  const tryReadDst = async () => {
+    try {
+      const st = await fs.promises.stat(dst);
+      if (st.size > 0) return await fs.promises.readFile(dst);
+    } catch {}
+    return null;
+  };
+  const initialBuf = await tryReadDst();
+  if (initialBuf) return { buf: initialBuf, preempted: false, stalled: false };
   let worker = session.rolling;
   const frontier = getWorkerFrontier(worker);
   const covered = worker && !worker.killed && n >= worker.startSeg;
@@ -2444,12 +2669,15 @@ async function waitForRollingSegment(session, n, timeoutMs = 45000) {
   let lastBytes = -1;
   let lastProgressAt = Date.now();
   while (Date.now() < deadline) {
-    if (fs.existsSync(dst) && fs.statSync(dst).size > 0) return { buf: fs.readFileSync(dst), preempted: false, stalled: false };
+    const readyBuf = await tryReadDst();
+    if (readyBuf) return { buf: readyBuf, preempted: false, stalled: false };
     try {
       let curBytes = 0;
       const prefix = 'rv_' + worker.runId + '_';
-      for (const fn of fs.readdirSync(dir)) {
-        if (fn.startsWith(prefix)) curBytes += fs.statSync(path.join(dir, fn)).size;
+      const names = await fs.promises.readdir(dir);
+      for (const fn of names) {
+        if (!fn.startsWith(prefix)) continue;
+        try { curBytes += (await fs.promises.stat(path.join(dir, fn))).size; } catch {}
       }
       if (curBytes !== lastBytes) {
         lastBytes = curBytes;
@@ -2503,7 +2731,7 @@ async function buildSingleVideoSegmentCopy(session, n) {
     '-copyts',
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
-  ], { timeout: 25000, binary: true, expectTs: true });
+  ], { timeout: 25000, binary: true, expectTs: true, session });
   const temp = segFile(session, 'v' + n + '.validate-' + process.pid + '-' + Date.now() + '.ts');
   try {
     fs.writeFileSync(temp, buf);
@@ -2540,7 +2768,7 @@ async function buildVideoSegmentFallbackTranscode(session, n) {
     '-output_ts_offset', tsOff.toFixed(3),
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
-  ], { timeout: 120000, binary: true, expectTs: true });
+  ], { timeout: 120000, binary: true, expectTs: true, session });
 }
 
 async function validateSequentialCachedVideo(session, n, file) {
@@ -2572,8 +2800,9 @@ async function buildVideoSegmentRequest(session, n, opts = {}) {
   if (!session.hls) await validateSequentialCachedVideo(session, n, file);
 
   if (session.hls) {
-    // Prefetch next 2 HLS segments
-    for (let k = 1; k <= 2; k++) {
+    // Prefetch next HLS segments (cap to 1 on low-mem Android TV)
+    const hlsPrefetch = isLowMemAndroid() ? 1 : 2;
+    for (let k = 1; k <= hlsPrefetch; k++) {
       if (n + k < segCount(session)) {
         const pf = segFile(session, 'v' + (n + k) + '.ts');
         if (!fs.existsSync(pf)) fetchHlsVideoSegment(session, n + k).catch(() => {});
@@ -2656,22 +2885,62 @@ async function getVideoSegment(session, n, opts = {}) {
   return wrapped;
 }
 
-async function getHlsInitBuf(session, mapUrl) {
-  if (!mapUrl || !session?.hls) return null;
-  if (!(session.hls._initCache instanceof Map)) session.hls._initCache = new Map();
-  const cached = session.hls._initCache.get(mapUrl);
+async function getHlsInitBuf(session, mapUrl, customHeaders = null) {
+  if (!mapUrl || !session) return null;
+  const cacheHolder = session.hls || session;
+  if (!(cacheHolder._initCache instanceof Map)) cacheHolder._initCache = new Map();
+  const cached = cacheHolder._initCache.get(mapUrl);
   if (cached) return await cached;
   const p = (async () => {
-    const headers = buildFetchHeaders(session.video.headers);
+    const headers = buildFetchHeaders(customHeaders || session.video?.headers);
     const { res: r } = await safeMuxFetch(mapUrl, { headers, signal: AbortSignal.timeout(15000) });
     if (!r.ok) throw new Error('upstream HLS init segment HTTP ' + r.status);
     const buf = Buffer.from(await r.arrayBuffer());
     if (!buf.length) throw new Error('upstream HLS init segment empty');
     return buf;
   })();
-  session.hls._initCache.set(mapUrl, p);
-  p.catch(() => { if (session.hls?._initCache?.get(mapUrl) === p) session.hls._initCache.delete(mapUrl); });
+  cacheHolder._initCache.set(mapUrl, p);
+  p.catch(() => { if (cacheHolder._initCache?.get(mapUrl) === p) cacheHolder._initCache.delete(mapUrl); });
   return await p;
+}
+
+function isFmp4MpegTsCopyAllowed(vcodec, hlsCodecs = '') {
+  const codec = normalizeCodec(vcodec);
+  const hc = String(hlsCodecs || '').toLowerCase();
+  if (codec) return codec === 'h264' || codec === 'hevc';
+  if (/(?:av01|vp09|vp08|vp9|vp8|\bav1\b)/.test(hc)) return false;
+  if (/(?:avc1|hvc1|hev1|h264|h265)/.test(hc)) return true;
+  return false;
+}
+
+function buildFmp4ToTsArgs(vcodec, hlsCodecs = '', encArgs = null) {
+  const codec = normalizeCodec(vcodec);
+  if (isFmp4MpegTsCopyAllowed(codec, hlsCodecs)) {
+    const bsf = codec === 'hevc' ? ['-bsf:v', 'hevc_mp4toannexb'] : (codec === 'h264' ? ['-bsf:v', 'h264_mp4toannexb'] : []);
+    return [
+      '-hide_banner', '-loglevel', 'error',
+      '-i', 'pipe:0',
+      '-map', '0:v:0', '-an', '-sn', '-dn',
+      '-c:v', 'copy', ...bsf, '-copyts',
+      '-muxdelay', '0', '-muxpreload', '0',
+      '-f', 'mpegts', 'pipe:1',
+    ];
+  }
+  const videoEnc = Array.isArray(encArgs) && encArgs.length
+    ? encArgs
+    : ['-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '22'];
+  return [
+    '-hide_banner', '-loglevel', 'error',
+    '-i', 'pipe:0',
+    '-map', '0:v:0', '-an', '-sn', '-dn',
+    '-vf', "scale='min(1920,iw)':-2",
+    ...videoEnc,
+    '-pix_fmt', 'yuv420p',
+    '-g', '48',
+    '-copyts',
+    '-muxdelay', '0', '-muxpreload', '0',
+    '-f', 'mpegts', 'pipe:1',
+  ];
 }
 
 function fetchHlsVideoSegment(session, n) {
@@ -2708,15 +2977,17 @@ function fetchHlsVideoSegment(session, n) {
     if (!raw) throw lastFetchErr || new Error('upstream hls seg empty');
     if (initBuf && initBuf.length > 0) {
       const codec = normalizeCodec(session.info?.vcodec);
-      const bsf = codec === 'hevc' ? ['-bsf:v', 'hevc_mp4toannexb'] : (codec === 'h264' ? ['-bsf:v', 'h264_mp4toannexb'] : []);
-      return await runProc(FFMPEG, [
-        '-hide_banner', '-loglevel', 'error',
-        '-i', 'pipe:0',
-        '-map', '0:v:0', '-an', '-sn', '-dn',
-        '-c:v', 'copy', ...bsf, '-copyts',
-        '-muxdelay', '0', '-muxpreload', '0',
-        '-f', 'mpegts', 'pipe:1',
-      ], { timeout: 25000, binary: true, inputBuf: Buffer.concat([initBuf, raw]), expectTs: true });
+      const hlsCodecs = session.hls?.bestCodecs || '';
+      const copyAllowed = isFmp4MpegTsCopyAllowed(codec, hlsCodecs);
+      const encArgs = copyAllowed ? null : await getFallbackVideoEncoderArgs();
+      const args = buildFmp4ToTsArgs(codec, hlsCodecs, encArgs);
+      return await runProc(FFMPEG, args, {
+        timeout: copyAllowed ? 25000 : 120000,
+        binary: true,
+        inputBuf: Buffer.concat([initBuf, raw]),
+        expectTs: true,
+        session,
+      });
     }
     if (session.hls.separateAudio.length > 0) {
       // Upstream already keeps audio separate -> zero FFmpeg overhead!
@@ -2732,7 +3003,7 @@ function fetchHlsVideoSegment(session, n) {
         '-c:v', 'copy', '-copyts',
         '-muxdelay', '0', '-muxpreload', '0',
         '-f', 'mpegts', 'pipe:1',
-      ], { timeout: 25000, binary: true, inputBuf: raw, expectTs: true });
+      ], { timeout: 25000, binary: true, inputBuf: raw, expectTs: true, session });
     } catch {
       if (!isMpegTsBuffer(raw)) throw new Error('upstream HLS segment is not MPEG-TS');
       return raw;
@@ -2759,9 +3030,9 @@ async function getOrigAudioSegment(session, trackIdx, n) {
   const file = segFile(session, 'o' + trackIdx + '_' + n + '.ts');
 
   const sepAud = session.info?.audios && session.info.audios[trackIdx];
-  const maxPrefetch = (session.hls || (sepAud && sepAud.url))
-    ? 2
-    : (isLowMemAndroid() ? 0 : 1);
+  const maxPrefetch = isLowMemAndroid()
+    ? 0
+    : ((session.hls || (sepAud && sepAud.url)) ? 2 : 1);
   for (let k = 1; k <= maxPrefetch; k++) {
     if (n + k < segCount(session)) {
       const pf = segFile(session, 'o' + trackIdx + '_' + (n + k) + '.ts');
@@ -2771,13 +3042,80 @@ async function getOrigAudioSegment(session, trackIdx, n) {
   return buildOrigAudioSegment(session, trackIdx, n);
 }
 
+function pickHlsAudioWindowSegs(segs, winStart, winDur, maxSegs = 4) {
+  if (!Array.isArray(segs) || !segs.length) return [];
+  const start = Math.max(0, Number(winStart) || 0);
+  const dur = Math.max(0.05, Number(winDur) || 0);
+  const end = start + dur;
+  const limit = Math.max(1, Number(maxSegs) || 4);
+  const picked = [];
+  let baseMapUrl = null;
+  for (const seg of segs) {
+    if (!seg || !seg.url) continue;
+    const sStart = Number(seg.start);
+    const sEnd = Number.isFinite(Number(seg.end)) ? Number(seg.end) : (sStart + (Number(seg.dur) || 0));
+    if (!Number.isFinite(sStart) || !Number.isFinite(sEnd) || sEnd <= start + 0.001) continue;
+    if (sStart >= end - 0.001) break;
+    const segMap = seg.mapUrl || '';
+    if (baseMapUrl === null) baseMapUrl = segMap;
+    else if (segMap !== baseMapUrl) break;
+    picked.push(seg);
+    if (picked.length >= limit) break;
+  }
+  return picked;
+}
+
+function shouldAllowOrigAudioFailover(session, trackIdx, n, errMsg, now = Date.now()) {
+  if (!session || session._aborted) return false;
+  const msg = String(errMsg || '');
+  if (/matches no streams/i.test(msg)) return false;
+  if (session.defaultDubIndex >= 0 && trackIdx > 0) return false;
+  if (session.defaultDubIndex >= 0) {
+    const lastDubAct = Math.max(session._lastDubReqAt || 0, session._lastDubServedOkAt || 0);
+    if (lastDubAct > 0 && (now - lastDubAct) <= 30000) return false;
+  }
+  const isDefaultOrigTrack = session.defaultDubIndex < 0 && trackIdx === getDefaultOrigAudioIndex(session);
+  if (isDefaultOrigTrack) return true;
+  const dubRecentlyServed = Boolean(session._lastDubServedOkAt && (now - session._lastDubServedOkAt) <= 12000);
+  return n >= 2 && !dubRecentlyServed;
+}
+
+function computeHasOrigAudio(sepAuds, probed) {
+  return Boolean(
+    (sepAuds && sepAuds.length)
+    || !probed
+    || (Array.isArray(probed.audios) && probed.audios.length > 0)
+  );
+}
+
+function resolveEffectiveOrigTrackIndex(session, trackIdx) {
+  const idx = Number.isInteger(trackIdx) && trackIdx >= 0 ? trackIdx : 0;
+  const origCount = Array.isArray(session?.info?.audios) ? session.info.audios.length : 0;
+  if (origCount > 0 && idx >= origCount) return 0;
+  return idx;
+}
+
 function buildOrigAudioSegment(session, trackIdx, n) {
-  const win = segWindow(session, n);
-  if (!win) return Promise.reject(new Error('segment out of range'));
+  if (session?._aborted) return Promise.reject(new Error('mux session aborted'));
+  const resolveOrigState = () => {
+    const curWin = segWindow(session, n);
+    const curTsOff = curWin ? (curWin.start + (session.info?.startTime || 0)) : 0;
+    const curTrackIdx = resolveEffectiveOrigTrackIndex(session, trackIdx);
+    const curAudio = session.info?.audios?.[curTrackIdx] || {};
+    const curIsLast = n >= segCount(session) - 1;
+    return { curWin, curTsOff, curTrackIdx, curAudio, curIsLast };
+  };
+  const initState = resolveOrigState();
+  if (!initState.curWin) return Promise.reject(new Error('segment out of range'));
   const file = segFile(session, 'o' + trackIdx + '_' + n + '.ts');
-  const tsOff = win.start + (session.info?.startTime || 0);
-  const audio = session.info?.audios?.[trackIdx] || {};
-  const encode = async (channels) => {
+  if (session.info && session.info.hasOrigAudio === false) {
+    return makeSilenceSegment(initState.curTsOff, initState.curWin.dur, 2).then((buf) => ({ buf, noStore: true }));
+  }
+  const encode = async (channelsOverride = null) => {
+    if (session._aborted) throw new Error('mux session aborted');
+    const { curWin: win, curTsOff: tsOff, curTrackIdx: effectiveTrackIdx, curAudio: audio, curIsLast: isLast } = resolveOrigState();
+    if (!win) throw new Error('segment out of range');
+    const channels = channelsOverride || audio._outChannels || 2;
     const bitrate = channels >= 6 ? '384k' : '192k';
     if (session.hls && session.hls.separateAudio.length === 0 && win.hlsItem) {
       const headers = buildFetchHeaders(session.video.headers);
@@ -2792,15 +3130,54 @@ function buildOrigAudioSegment(session, trackIdx, n) {
       const raw = (initBuf && initBuf.length > 0) ? Buffer.concat([initBuf, segRaw]) : segRaw;
       return runProc(FFMPEG, [
         '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
-        '-map', '0:a:' + trackIdx + '?', '-vn', '-sn', '-dn',
+        '-map', '0:a:' + effectiveTrackIdx + '?', '-vn', '-sn', '-dn',
         '-c:a', 'aac', '-b:a', bitrate, '-ac', String(channels), '-ar', '48000',
         '-copyts', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
-      ], { timeout: 30000, binary: true, inputBuf: raw, expectTs: true });
+      ], { timeout: 30000, binary: true, inputBuf: raw, expectTs: true, session });
     }
-    const sepAud = session.info?.audios && session.info.audios[trackIdx];
+    const sepAud = session.info?.audios && session.info.audios[effectiveTrackIdx];
     const audSrcUrl = (sepAud && sepAud.url) ? sepAud.url : (session.video.mediaUrl || session.video.url);
     const audHeaders = sepAud?.headers || session.video.headers;
-    const audMapIdx = (sepAud && sepAud.url) ? 0 : trackIdx;
+    const audMapIdx = (sepAud && sepAud.url) ? 0 : effectiveTrackIdx;
+    if (sepAud && sepAud.url && isLikelyHlsInput(sepAud.url)) {
+      try {
+        if (!sepAud._hls && !sepAud._hlsPromise) {
+          sepAud._hlsPromise = tryParseUpstreamHls(sepAud.url, audHeaders)
+            .then((parsed) => { sepAud._hls = parsed || null; return sepAud._hls; })
+            .catch(() => null);
+        }
+        const sepHls = sepAud._hls || (sepAud._hlsPromise ? await sepAud._hlsPromise : null);
+        if (sepHls && sepHls.passthrough && Array.isArray(sepHls.segs) && sepHls.segs.length > 0) {
+          const picked = pickHlsAudioWindowSegs(sepHls.segs, win.start, win.dur, 4);
+          if (picked.length > 0) {
+            const fetchHdrs = buildFetchHeaders(audHeaders);
+            const mapUrl = picked[0].mapUrl || '';
+            const [initBuf, ...segBufs] = await Promise.all([
+              mapUrl ? getHlsInitBuf(session, mapUrl, audHeaders) : Promise.resolve(null),
+              ...picked.map(async (seg) => {
+                const { res: sr } = await safeMuxFetch(seg.url, { headers: fetchHdrs, maxBytes: 32 * 1024 * 1024, signal: AbortSignal.timeout(15000) });
+                if (!sr.ok) throw new Error('upstream HLS sep-audio seg HTTP ' + sr.status);
+                return stripCamouflagedTsHeader(Buffer.from(await sr.arrayBuffer()));
+              }),
+            ]);
+            const parts = (initBuf && initBuf.length > 0) ? [initBuf, ...segBufs] : segBufs;
+            const raw = Buffer.concat(parts);
+            const relSs = Math.max(0, win.start - picked[0].start);
+            const fastBuf = await runProc(FFMPEG, [
+              '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
+              '-ss', relSs.toFixed(3), '-t', win.dur.toFixed(3),
+              '-map', '0:a:0?', '-vn', '-sn', '-dn',
+              '-c:a', 'aac', '-b:a', bitrate, '-ac', String(channels), '-ar', '48000',
+              '-output_ts_offset', tsOff.toFixed(3),
+              '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
+            ], { timeout: 25000, binary: true, inputBuf: raw, expectTs: true, session });
+            if (fastBuf && fastBuf.length >= (isLast ? 512 : 4096)) return fastBuf;
+          }
+        }
+      } catch (fastErr) {
+        if (session._aborted) throw fastErr;
+      }
+    }
     let baseStartTime = Number.isFinite(session.info?.startTime) ? session.info.startTime : 0;
     let hasDiscontinuity = false;
     if (sepAud && sepAud.url) {
@@ -2824,7 +3201,7 @@ function buildOrigAudioSegment(session, trackIdx, n) {
         '-af', af,
         '-output_ts_offset', tsOff.toFixed(3),
         '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
-      ], { timeout: 30000, binary: true, expectTs: true });
+      ], { timeout: 30000, binary: true, expectTs: true, session });
     }
     const input = buildFfmpegInputArgs(audSrcUrl, audHeaders, ['-ss', win.start.toFixed(3)]);
     const fallbackAf = [
@@ -2839,12 +3216,12 @@ function buildOrigAudioSegment(session, trackIdx, n) {
       '-af', fallbackAf,
       '-output_ts_offset', tsOff.toFixed(3),
       '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1',
-    ], { timeout: 30000, binary: true, expectTs: true });
+    ], { timeout: 30000, binary: true, expectTs: true, session });
   };
-  const isLast = n >= segCount(session) - 1;
   return cachedBuild(file, 'a', async () => {
-    const buf = await encode(audio._outChannels || 2);
-    if (!buf || buf.length < (isLast ? 512 : 4096)) {
+    const st = resolveOrigState();
+    const buf = await encode(st.curAudio._outChannels || 2);
+    if (!buf || buf.length < (st.curIsLast ? 512 : 4096)) {
       throw new Error('orig audio truncated (' + (buf ? buf.length : 0) + 'B)');
     }
     session._origAudioConsecFails = 0;
@@ -2852,7 +3229,21 @@ function buildOrigAudioSegment(session, trackIdx, n) {
     session._lastOrigAudioFailAt = 0;
     return buf;
   }).catch(async (e) => {
+    if (session._aborted) throw e;
     const now = Date.now();
+    const errMsg = e?.message || String(e || '');
+    const curSt = resolveOrigState();
+    const curWin = curSt.curWin || initState.curWin;
+    const curTsOff = curSt.curWin ? curSt.curTsOff : initState.curTsOff;
+    if (/matches no streams/i.test(errMsg)) {
+      const sepAudCur = session.info?.audios && session.info.audios[curSt.curTrackIdx];
+      const audMapIdxCur = (sepAudCur && sepAudCur.url) ? 0 : curSt.curTrackIdx;
+      if (audMapIdxCur === 0 && session.info) {
+        session.info.hasOrigAudio = false;
+      }
+      console.log('[MUX-ORIG] no audio stream track=' + trackIdx, 'n=' + n, errMsg.slice(0, 120));
+      return { buf: await makeSilenceSegment(curTsOff, curWin.dur, curSt.curAudio._outChannels || 2), noStore: true };
+    }
     const failKey = trackIdx + ':' + n;
     const isDuplicateFail = session._lastOrigAudioFailKey === failKey
       && (now - (session._lastOrigAudioFailAt || 0)) < 5000;
@@ -2861,11 +3252,9 @@ function buildOrigAudioSegment(session, trackIdx, n) {
       session._lastOrigAudioFailKey = failKey;
       session._lastOrigAudioFailAt = now;
     }
-    console.log('[MUX-ORIG] seg error track=' + trackIdx, 'n=' + n, (e?.message || String(e)).slice(0, 120));
-    emitDiag({ kind: 'mux_orig_err', provider: session.video?.provider || '', media: session.id, msg: 'track=' + trackIdx + ' n=' + n + ' ' + (e?.message || String(e)) });
-    const isDefaultOrigTrack = session.defaultDubIndex < 0 && trackIdx === getDefaultOrigAudioIndex(session);
-    const dubRecentlyServed = Boolean(session._lastDubServedOkAt && (Date.now() - session._lastDubServedOkAt) <= 12000);
-    const allowOrigFailover = isDefaultOrigTrack || (n >= 2 && !dubRecentlyServed);
+    console.log('[MUX-ORIG] seg error track=' + trackIdx, 'n=' + n, errMsg.slice(0, 120));
+    emitDiag({ kind: 'mux_orig_err', provider: session.video?.provider || '', media: session.id, msg: 'track=' + trackIdx + ' n=' + n + ' ' + errMsg });
+    const allowOrigFailover = shouldAllowOrigAudioFailover(session, trackIdx, n, errMsg, now);
     if (allowOrigFailover && session._origAudioConsecFails >= 2 && Array.isArray(session.videoFallbacks) && session.videoFallbacks.length > 0) {
       const isColdStart = session.lastServedVideoSeg === null;
       const fbOpts = isColdStart ? {} : {
@@ -2874,18 +3263,31 @@ function buildOrigAudioSegment(session, trackIdx, n) {
         prevSegCount: segCount(session),
         forceSegmentWindows: true,
       };
-      const switched = await tryFailoverSessionVideo(session, 'orig audio failed: ' + (e?.message || 'error'), fbOpts).catch(() => false);
+      const switched = await tryFailoverSessionVideo(session, 'orig audio failed: ' + (errMsg || 'error'), fbOpts).catch(() => false);
+      if (session._aborted) throw e;
       if (switched) {
         session._origAudioConsecFails = 0;
         session._lastOrigAudioFailKey = null;
         session._lastOrigAudioFailAt = 0;
+        const retrySt = resolveOrigState();
+        const retryWin = retrySt.curWin || curWin;
+        const retryTsOff = retrySt.curWin ? retrySt.curTsOff : curTsOff;
+        if (session.info && session.info.hasOrigAudio === false) {
+          return { buf: await makeSilenceSegment(retryTsOff, retryWin.dur, 2), noStore: true };
+        }
         try {
-          const retryBuf = await encode(audio._outChannels || 2);
-          if (retryBuf && retryBuf.length >= (isLast ? 512 : 4096)) return retryBuf;
-        } catch {}
+          const retryBuf = await encode(retrySt.curAudio._outChannels || 2);
+          if (retryBuf && retryBuf.length >= (retrySt.curIsLast ? 512 : 4096)) return retryBuf;
+        } catch (retryErr) {
+          if (session._aborted) throw retryErr;
+        }
       }
     }
-    return { buf: await makeSilenceSegment(tsOff, win.dur, audio._outChannels || 2), noStore: true };
+    if (session._aborted) throw e;
+    const finalSt = resolveOrigState();
+    const finalWin = finalSt.curWin || curWin;
+    const finalTsOff = finalSt.curWin ? finalSt.curTsOff : curTsOff;
+    return { buf: await makeSilenceSegment(finalTsOff, finalWin.dur, finalSt.curAudio._outChannels || 2), noStore: true };
   });
 }
 
@@ -2916,6 +3318,7 @@ function durationsCompatible(d1, d2) {
 function startSyncMeasurement(session, dubIdx, candidate = null) {
   const dub = session.dubs[dubIdx];
   if (!dub) return Promise.resolve({ delayMs: 0, tempo: 1.0 });
+  if (session._aborted) return Promise.resolve({ delayMs: 0, tempo: 1.0 });
   const state = candidate || dub;
   if (!session.syncEnabled) {
     state._syncDone = true;
@@ -2928,7 +3331,7 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
     if (session._failoverPromise) {
       await session._failoverPromise.catch(() => {});
     }
-    if (session._disposed || !session.info) {
+    if (session._disposed || session._aborted || !session.info) {
       state._syncPromise = null;
       return { delayMs: 0, tempo: 1.0 };
     }
@@ -2937,7 +3340,7 @@ function startSyncMeasurement(session, dubIdx, candidate = null) {
       if (session._failoverPromise) {
         await session._failoverPromise.catch(() => {});
       }
-      if (session._disposed || !session.info) {
+      if (session._disposed || session._aborted || !session.info) {
         return { delayMs: 0, tempo: 1.0 };
       }
       const r = await measureDubOffset(session, dub, state);
@@ -3134,7 +3537,8 @@ async function resolveSegmentDelayMs(session, cand, segCenterSec, allowProbe = t
 }
 
 function schedulePiecewiseAnchorWarmup(session, cand) {
-  if (!cand || cand._warmupStarted || typeof cand._syncProbeFn !== 'function') return;
+  if (!cand || cand._warmupStarted || typeof cand._syncProbeFn !== 'function' || session._aborted) return;
+  if (isLowMemAndroid() && !session._lastVideoServedOkAt) return;
   cand._warmupStarted = true;
   (async () => {
     const dur = session.info?.duration || 1800;
@@ -3143,25 +3547,28 @@ function schedulePiecewiseAnchorWarmup(session, cand) {
     const waitIdle = async () => {
       let spins = 0;
       while (session._vidInFlight && session._vidInFlight.size > 0 && spins < 12) {
+        if (session._aborted) return;
         spins++;
         await new Promise((r) => setTimeout(r, 350));
       }
     };
     for (let t = 180; t <= maxProbeSec; t += 170) {
-      if (!sessions.has(session.id) || Date.now() - session.lastAccess > 120000) return;
+      if (!sessions.has(session.id) || session._aborted || Date.now() - session.lastAccess > 120000) return;
       const near = (cand._syncAnchors || []).some((a) => Math.abs(a.t - t) <= 65);
       if (near) continue;
       await waitIdle();
+      if (session._aborted) return;
       await probeLocalSyncAnchor(session, cand, t);
       await new Promise((r) => setTimeout(r, 200));
     }
     // Bisect any act-break transitions once so jump boundaries are accurate within ~40s
     const snap = [...(cand._syncAnchors || [])];
     for (let i = 1; i < snap.length; i++) {
-      if (!sessions.has(session.id) || Date.now() - session.lastAccess > 120000) return;
+      if (!sessions.has(session.id) || session._aborted || Date.now() - session.lastAccess > 120000) return;
       const a = snap[i - 1], b = snap[i];
       if (Math.abs(b.delayMs - a.delayMs) > 380 && (b.t - a.t) >= 75) {
         await waitIdle();
+        if (session._aborted) return;
         await probeLocalSyncAnchor(session, cand, Math.round((a.t + b.t) / 2));
         await new Promise((r) => setTimeout(r, 200));
       }
@@ -3169,7 +3576,7 @@ function schedulePiecewiseAnchorWarmup(session, cand) {
   })().catch(() => {});
 }
 
-async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo = 1.0, channels = 2, isLast = false, timeoutMs = 20000) {
+async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo = 1.0, channels = 2, isLast = false, timeoutMs = 20000, session = null) {
   if (shiftSec >= win.end - 0.005) {
     return makeSilenceSegment(tsOff, win.dur, channels);
   }
@@ -3220,7 +3627,7 @@ async function extractDubSegmentFromCandidate(cand, win, shiftSec, tsOff, tempo 
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
   ];
-  const buf = await runProc(FFMPEG, ffArgs, { timeout: timeoutMs, binary: true, expectTs: true });
+  const buf = await runProc(FFMPEG, ffArgs, { timeout: timeoutMs, binary: true, expectTs: true, session });
   if (!isLast && (!buf || buf.length < 4096)) {
     throw new Error('dub audio truncated (' + (buf ? buf.length : 0) + 'B)');
   }
@@ -3269,7 +3676,9 @@ function markDubCandidateFailure(dub, rawCands, ci, cand, err) {
 }
 
 async function getDubAudioSegment(session, dubIdx, n) {
-  session.lastAccess = Date.now();
+  const nowReq = Date.now();
+  session.lastAccess = nowReq;
+  session._lastDubReqAt = nowReq;
   if (session._failoverPromise) {
     await session._failoverPromise.catch(() => {});
   }
@@ -3350,7 +3759,7 @@ async function getDubAudioSegment(session, dubIdx, n) {
       const hasMoreFallbacks = k + 1 < ordered.length && !ordered[k + 1].cooled;
       const segTimeoutMs = hasMoreFallbacks ? 10000 : (isDefault ? 20000 : 14000);
       try {
-        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, tempo, channels, isLast, segTimeoutMs);
+        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, tempo, channels, isLast, segTimeoutMs, session);
         if (!isMpegTsBuffer(buf)) throw new Error('invalid MPEG-TS dub segment');
         cand._failCount = 0;
         cand._deadUntil = 0;
@@ -3370,7 +3779,8 @@ async function getDubAudioSegment(session, dubIdx, n) {
   if (!activeSyncDone) {
     const provKey = file + ':prov';
     if (pendingSegs.has(provKey)) {
-      try { return await pendingSegs.get(provKey); } catch {
+      try { return await pendingSegs.get(provKey); } catch (err) {
+        if (session._aborted) throw err;
         return { buf: await makeSilenceSegment(tsOff, win.dur, dub._outChannels || 2), noStore: true };
       }
     }
@@ -3389,7 +3799,8 @@ async function getDubAudioSegment(session, dubIdx, n) {
     provPromise.finally(() => pendingSegs.delete(provKey)).catch(() => {});
     try {
       return await provPromise;
-    } catch {
+    } catch (err) {
+      if (session._aborted) throw err;
       return { buf: await makeSilenceSegment(tsOff, win.dur, dub._outChannels || 2), noStore: true };
     }
   }
@@ -3399,14 +3810,15 @@ async function getDubAudioSegment(session, dubIdx, n) {
     if (result && !result.noStore) session._lastDubServedOkAt = Date.now();
     for (let k = 1; k <= 2; k++) if (n + k < segCount(session)) prefetchDubSegment(session, dubIdx, n + k);
     return result;
-  } catch {
+  } catch (err) {
+    if (session._aborted) throw err;
     return { buf: await makeSilenceSegment(tsOff, win.dur, dub._outChannels || 2), noStore: true };
   }
 }
 
 function prefetchDubSegment(session, dubIdx, n) {
   const dub = session.dubs[dubIdx];
-  if (!dub) return;
+  if (!dub || session._aborted) return;
   const rawCands = [dub, ...(Array.isArray(dub.fallbacks) ? dub.fallbacks : [])];
   const startIdx0 = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
   const activeCand = rawCands[startIdx0] || dub;
@@ -3419,16 +3831,19 @@ function prefetchDubSegment(session, dubIdx, n) {
   const isLast = n >= segCount(session) - 1;
   const file = segFile(session, 'd' + dubIdx + '_' + n + '.ts');
   cachedBuild(file, 'a', async () => {
+    if (session._aborted) throw new Error('mux session aborted');
     const startIdx = Number.isInteger(dub._activeCandIdx) && dub._activeCandIdx < rawCands.length ? dub._activeCandIdx : 0;
     const ordered = orderDubCandidates(rawCands, startIdx, rawCands.length);
     for (let k = 0; k < ordered.length; k++) {
+      if (session._aborted) throw new Error('mux session aborted');
       const { ci, cand } = ordered[k];
       if (!cand?._syncDone) continue;
       try {
         const channels = dub._outChannels || 2;
         const delayMs = await resolveSegmentDelayMs(session, cand, segCenterSec, true);
+        if (session._aborted) throw new Error('mux session aborted');
         const hasMoreFallbacks = k + 1 < ordered.length && !ordered[k + 1].cooled;
-        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast, hasMoreFallbacks ? 10000 : 16000);
+        const buf = await extractDubSegmentFromCandidate(cand, win, delayMs / 1000, tsOff, cand._tempo || 1.0, channels, isLast, hasMoreFallbacks ? 10000 : 16000, session);
         if (buf && buf.length > 512) {
           cand._failCount = 0;
           cand._deadUntil = 0;
@@ -3628,13 +4043,17 @@ function registerMuxSession(spec, opts = {}) {
   for (const d of dubs) { d._syncGen = 0; d._outChannels = 2; }
   sessions.set(id, session);
   trimSessionRegistry(id);
-  if (!opts.skipPersist) persistSessionsMeta();
+  if (!opts.skipPersist) {
+    supportsAac6Ch().catch(() => false);
+    persistSessionsMeta();
+  }
   return id;
 }
 
 function trimSessionRegistry(protectedId = null) {
   let changed = false;
-  while (sessions.size > MAX_SESSIONS) {
+  const maxSessions = getMuxCacheLimits().maxSessions;
+  while (sessions.size > maxSessions) {
     const oldest = [...sessions.values()]
       .filter((s) => s.id !== protectedId && (s._activeReqs || 0) === 0)
       .sort((a, b) => a.lastAccess - b.lastAccess)[0];
@@ -3646,6 +4065,117 @@ function trimSessionRegistry(protectedId = null) {
     changed = true;
   }
   return changed;
+}
+
+function pickMajorityDurationCluster(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const withDur = list.filter((x) => Number(x?.duration) > 60);
+  if (withDur.length < 2) return { cluster: list, bestCount: withDur.length };
+  let bestCount = 0;
+  const counts = withDur.map((item) => {
+    let c = 0;
+    for (const other of withDur) {
+      if (durationsCompatible(item.duration, other.duration)) c++;
+    }
+    if (c > bestCount) bestCount = c;
+    return c;
+  });
+  if (bestCount < 2) return { cluster: list, bestCount };
+  const cluster = withDur.filter((_, idx) => counts[idx] === bestCount);
+  return { cluster, bestCount };
+}
+
+function selectVideoCandidate(viable, mismatchFallback, failoverDurationMismatches, opts = {}) {
+  const targetMinH = Number(opts.targetMinH) || 0;
+  const mustHaveAudio = Boolean(opts.mustHaveAudio);
+  const dubRefDur = Number(opts.dubRefDur) || 0;
+  const expDur = Number(opts.expDur) || 0;
+  const reqDur = Number(opts.requireFailoverDuration) || 0;
+  const prevBaselineVerified = Boolean(opts.baselineVerified);
+  const hasAudioFn = typeof opts.candHasAudio === 'function'
+    ? opts.candHasAudio
+    : ((x) => Boolean((x?.hp?.separateAudio?.length) || (x?.pr?.audios?.length) || (!x?.pr && x?.hp?.passthrough)));
+
+  const pickBestFromPool = (pool) => {
+    if (!Array.isArray(pool) || !pool.length) return null;
+    let picked = pool[0];
+    if (picked && targetMinH >= 1200 && (picked.height || 0) < targetMinH) {
+      const meetsTarget = pool.find((x) => (x.height || 0) >= targetMinH);
+      if (meetsTarget) picked = meetsTarget;
+    }
+    if (picked && picked.ci === 0 && (picked.height || 0) < 360) {
+      const better = pool.find((x) => x.ci > 0 && (x.height || 0) >= 360);
+      if (better) picked = better;
+    }
+    if (picked && !hasAudioFn(picked)) {
+      const minH = Math.min(picked.height || 0, 720);
+      const withAudio = pool.find((x) => hasAudioFn(x) && (mustHaveAudio || (x.height || 0) >= minH));
+      if (withAudio) picked = withAudio;
+    }
+    return picked;
+  };
+
+  const dubRefTrustworthy = dubRefDur > 60 && (!(expDur > 60) || durationsCompatible(dubRefDur, expDur));
+
+  if (Array.isArray(viable) && viable.length > 0) {
+    let pool = viable;
+    const majority = pickMajorityDurationCluster(viable);
+    if (!dubRefTrustworthy && !(expDur > 60) && viable.length >= 3 && majority.bestCount >= 2) {
+      pool = majority.cluster;
+    }
+    const selected = pickBestFromPool(pool);
+    const selDur = Number(selected?.duration) || 0;
+    const matchesDub = dubRefTrustworthy && selDur > 60 && durationsCompatible(selDur, dubRefDur);
+    const matchesExp = expDur > 60 && selDur > 60 && durationsCompatible(selDur, expDur);
+    const matchesMajority = majority.bestCount >= 2
+      && selDur > 60
+      && viable.filter((x) => Number(x?.duration) > 60 && durationsCompatible(x.duration, selDur)).length >= 2;
+    return {
+      selected,
+      rebaselined: false,
+      baselineVerified: Boolean(matchesDub || matchesExp || matchesMajority),
+    };
+  }
+
+  if (reqDur > 30 && Array.isArray(failoverDurationMismatches) && failoverDurationMismatches.length > 0) {
+    const prevOutlierVsDub = dubRefTrustworthy && !durationsCompatible(reqDur, dubRefDur);
+    const prevOutlierVsExp = expDur > 60 && !durationsCompatible(reqDur, expDur);
+    if (prevOutlierVsDub) {
+      const dubMatches = failoverDurationMismatches.filter((x) => Number(x?.duration) > 60 && durationsCompatible(x.duration, dubRefDur));
+      if (dubMatches.length > 0) {
+        return { selected: pickBestFromPool(dubMatches), rebaselined: true, baselineVerified: true };
+      }
+    }
+    if (prevOutlierVsExp) {
+      const expMatches = failoverDurationMismatches.filter((x) => Number(x?.duration) > 60 && durationsCompatible(x.duration, expDur));
+      if (expMatches.length > 0) {
+        return { selected: pickBestFromPool(expMatches), rebaselined: true, baselineVerified: true };
+      }
+    }
+    const prevMatchesTrustedRef = (dubRefTrustworthy && durationsCompatible(reqDur, dubRefDur))
+      || (expDur > 60 && durationsCompatible(reqDur, expDur));
+    if (!prevBaselineVerified && !prevMatchesTrustedRef && failoverDurationMismatches.length >= 2) {
+      const allowed = failoverDurationMismatches.filter((x) => {
+        const d = Number(x?.duration) || 0;
+        if (d <= 60) return false;
+        if (dubRefTrustworthy && !durationsCompatible(d, dubRefDur)) return false;
+        if (expDur > 60 && !durationsCompatible(d, expDur)) return false;
+        return true;
+      });
+      const majority = pickMajorityDurationCluster(allowed);
+      if (majority.bestCount >= 2 && majority.cluster.length > 0) {
+        return { selected: pickBestFromPool(majority.cluster), rebaselined: true, baselineVerified: true };
+      }
+    }
+    return { selected: null, rebaselined: false, baselineVerified: prevBaselineVerified };
+  }
+
+  if (!(reqDur > 30) && Array.isArray(mismatchFallback) && mismatchFallback.length > 0) {
+    const selected = pickBestFromPool(mismatchFallback);
+    return { selected, rebaselined: false, baselineVerified: false };
+  }
+
+  return { selected: null, rebaselined: false, baselineVerified: false };
 }
 
 async function ensureSessionInitialized(session, opts = {}) {
@@ -3676,40 +4206,84 @@ async function ensureSessionInitialized(session, opts = {}) {
       candidates.push({ ...c });
     }
     const isCopyableCodec = (c) => c === 'h264' || c === 'hevc' || c === 'h265';
-    let dubRefDur = 0;
-    if (!session._requireFailoverDuration && candidates.length > 1 && Array.isArray(session.dubs) && session.dubs.length > 0) {
-      const primaryDub = session.dubs[session.defaultDubIndex] || session.dubs[0];
-      if (primaryDub && primaryDub.url) {
-        const dubProbeCands = [primaryDub, ...(Array.isArray(primaryDub.fallbacks) ? primaryDub.fallbacks.slice(0, 2) : [])].filter((d) => d && d.url);
-        const probeSingleDubDur = async (d) => {
-          const resolved = await resolveDubInputUrl(d).catch(() => ({ url: d.url }));
-          const targetUrl = resolved?.url || d.url;
-          const dhp = await tryParseUpstreamHls(targetUrl, d.headers).catch(() => null);
-          if (dhp && Number(dhp.duration) > 60) return Number(dhp.duration);
-          if (targetUrl !== d.url) {
-            const dhpOrig = await tryParseUpstreamHls(d.url, d.headers).catch(() => null);
-            if (dhpOrig && Number(dhpOrig.duration) > 60) return Number(dhpOrig.duration);
-          }
-          const raw = await runProc(FFPROBE, [
-            '-v', 'error',
-            ...buildFfprobeHeaderArgs(targetUrl, d.headers),
-            '-show_entries', 'format=duration',
-            '-of', 'json',
-            targetUrl,
-          ], { timeout: 6000 });
-          const durVal = Number(JSON.parse(raw || '{}')?.format?.duration) || 0;
-          if (durVal > 60) return durVal;
-          throw new Error('no dub duration');
-        };
+    const defDubIdx = session.defaultDubIndex >= 0 && session.defaultDubIndex < session.dubs.length ? session.defaultDubIndex : 0;
+    const primaryDub = (Array.isArray(session.dubs) && session.dubs.length > 0) ? session.dubs[defDubIdx] : null;
+    const probeSingleDubMeta = async (d) => {
+      const resolved = await resolveDubInputUrl(d).catch(() => ({ url: d.url, aidx: 0 }));
+      const targetUrl = resolved?.url || d.url;
+      const aidx = Number.isInteger(resolved?.aidx) ? resolved.aidx : 0;
+      let hlsDur = 0;
+      const dhp = await tryParseUpstreamHls(targetUrl, d.headers).catch(() => null);
+      if (dhp && Number(dhp.duration) > 60) hlsDur = Number(dhp.duration);
+      else if (targetUrl !== d.url) {
+        const dhpOrig = await tryParseUpstreamHls(d.url, d.headers).catch(() => null);
+        if (dhpOrig && Number(dhpOrig.duration) > 60) hlsDur = Number(dhpOrig.duration);
+      }
+      let durVal = hlsDur;
+      let channels = 0;
+      let probed = false;
+      try {
+        const raw = await runProc(FFPROBE, [
+          '-v', 'error',
+          ...buildFfprobeHeaderArgs(targetUrl, d.headers),
+          '-show_entries', 'format=duration:stream=codec_type,channels',
+          '-of', 'json',
+          targetUrl,
+        ], { timeout: 6000, maxBytes: 1024 * 1024, session });
+        const j = JSON.parse(raw || '{}');
+        const fDur = Number(j?.format?.duration) || 0;
+        if (fDur > 60) durVal = fDur;
+        const audioStreams = (Array.isArray(j?.streams) ? j.streams : []).filter((s) => s.codec_type === 'audio');
+        channels = Number((audioStreams[aidx] || audioStreams[0])?.channels) || 0;
+        probed = true;
+      } catch {}
+      d._probedMeta = { url: targetUrl, aidx, duration: durVal, channels, probed, at: Date.now() };
+      return { duration: durVal, channels, resolved, probed };
+    };
+    let primaryDubMetaPromise = null;
+    let dubRefDurPromise = Promise.resolve(Number(session._dubRefDur) > 60 ? Number(session._dubRefDur) : 0);
+    if (primaryDub && primaryDub.url) {
+      primaryDubMetaPromise = probeSingleDubMeta(primaryDub).catch(() => null);
+      if (!(Number(session._dubRefDur) > 60) && (candidates.length > 1 || Number(session._requireFailoverDuration) > 30)) {
+        const fallbackDubs = Array.isArray(primaryDub.fallbacks) ? primaryDub.fallbacks.slice(0, 2).filter((d) => d && d.url) : [];
+        const durProbes = [
+          primaryDubMetaPromise.then((m) => {
+            if (m && m.duration > 60) return m.duration;
+            throw new Error('no primary dub duration');
+          }),
+          ...(!isLowMemAndroid() ? fallbackDubs.map((d) => probeSingleDubMeta(d).then((m) => {
+            if (m && m.duration > 60) return m.duration;
+            throw new Error('no fallback dub duration');
+          })) : []),
+        ];
         let dt;
-        dubRefDur = await Promise.race([
-          Promise.any(dubProbeCands.map((d) => probeSingleDubDur(d))).catch(() => 0),
+        dubRefDurPromise = Promise.race([
+          Promise.any(durProbes).catch(async () => {
+            if (isLowMemAndroid() && fallbackDubs.length > 0) {
+              for (const fb of fallbackDubs) {
+                const m = await probeSingleDubMeta(fb).catch(() => null);
+                if (m && m.duration > 60) return m.duration;
+              }
+            }
+            return 0;
+          }),
           new Promise((resolve) => { dt = setTimeout(() => resolve(0), 6500); }),
         ]).finally(() => { if (dt) clearTimeout(dt); });
       }
     }
+    let dubRefDur = Number(session._dubRefDur) > 60 ? Number(session._dubRefDur) : 0;
+    let dubRefResolved = dubRefDur > 60;
+    const resolveDubRefDur = async () => {
+      if (dubRefResolved) return dubRefDur;
+      dubRefDur = Number(await dubRefDurPromise.catch(() => 0)) || 0;
+      dubRefResolved = true;
+      if (dubRefDur > 60) session._dubRefDur = dubRefDur;
+      return dubRefDur;
+    };
     const viable = [];
     const mismatchFallback = [];
+    const failoverDurationMismatches = [];
+    const candHasAudio = (x) => Boolean((x?.hp?.separateAudio?.length) || (x?.pr?.audios?.length) || (!x?.pr && x?.hp?.passthrough));
     for (let ci = 0; ci < candidates.length; ci++) {
       const cand = candidates[ci];
       if (!cand || !cand.url) continue;
@@ -3772,13 +4346,6 @@ async function ensureSessionInitialized(session, opts = {}) {
       if (session._requireFailoverCodec && codec && codec !== normalizeCodec(session._requireFailoverCodec)) {
         continue;
       }
-      if (session._requireFailoverDuration > 30 && duration > 30) {
-        const maxDiff = Math.max(25, session._requireFailoverDuration * 0.04);
-        if (Math.abs(duration - session._requireFailoverDuration) > maxDiff) {
-          console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'duration mismatch during failover (' + Math.round(duration) + 's vs ' + Math.round(session._requireFailoverDuration) + 's)');
-          continue;
-        }
-      }
       const realVideo = Boolean(pr?.hasVideo) && width > 0 && height > 0 && !STILL_VIDEO_CODECS.has(codec);
       const validHls = okHls && duration > 10 && width > 0 && height > 0;
       const okMedia = realVideo && duration > 10;
@@ -3786,6 +4353,14 @@ async function ensureSessionInitialized(session, opts = {}) {
         if (hp && hp.bestVideoUrl) cand.mediaUrl = hp.bestVideoUrl;
         if (hp && Array.isArray(hp.separateAudio) && hp.separateAudio.length) cand.separateAudio = hp.separateAudio;
         if (hp && hp.bestBw) cand.bestBw = hp.bestBw;
+        if (session._requireFailoverDuration > 30 && duration > 30) {
+          const maxDiff = Math.max(25, session._requireFailoverDuration * 0.04);
+          if (Math.abs(duration - session._requireFailoverDuration) > maxDiff) {
+            console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'duration mismatch during failover (' + Math.round(duration) + 's vs ' + Math.round(session._requireFailoverDuration) + 's)');
+            failoverDurationMismatches.push({ cand, hp, pr, ci, height, duration });
+            continue;
+          }
+        }
         const expDur = Number(session.expectedDurationSec) || 0;
         if (expDur > 60 && duration > 60) {
           const diffExp = duration - expDur;
@@ -3793,36 +4368,54 @@ async function ensureSessionInitialized(session, opts = {}) {
           const maxNegExp = Math.max(130, expDur * 0.09);
           if (diffExp > maxPosExp || diffExp < -maxNegExp) {
             console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'duration mismatch vs expected (' + Math.round(duration) + 's vs ' + Math.round(expDur) + 's)');
-            mismatchFallback.push({ cand, hp, pr, ci, height });
+            mismatchFallback.push({ cand, hp, pr, ci, height, duration });
             continue;
           }
+        }
+        if (!session._requireFailoverDuration && candidates.length > 1) {
+          await resolveDubRefDur();
         }
         const dubRefTrustworthy = dubRefDur > 60 && (!(expDur > 60) || durationsCompatible(dubRefDur, expDur));
         if (dubRefTrustworthy && duration > 60) {
           if (!durationsCompatible(duration, dubRefDur)) {
             console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'duration mismatch vs dub (' + Math.round(duration) + 's vs ' + Math.round(dubRefDur) + 's)');
-            mismatchFallback.push({ cand, hp, pr, ci, height });
+            mismatchFallback.push({ cand, hp, pr, ci, height, duration });
             continue;
           }
         }
-        viable.push({ cand, hp, pr, ci, height });
-        if (height >= targetMinH && (okHls || isCopyableCodec(codec))) break;
+        const entry = { cand, hp, pr, ci, height, duration };
+        viable.push(entry);
+        if (height >= targetMinH && (okHls || isCopyableCodec(codec)) && (candHasAudio(entry) || ci >= candidates.length - 1)) break;
       } else {
         console.log('[MUX-INIT-SKIP]', session.id, cand.provider, 'invalid video candidate (duration/resolution/codec)');
       }
     }
-    let selected = viable[0] || mismatchFallback[0];
-    if (selected && targetMinH >= 1200 && selected.height < targetMinH) {
-      const meetsTarget = viable.find((x) => x.height >= targetMinH);
-      if (meetsTarget) selected = meetsTarget;
+    if (!viable.length && failoverDurationMismatches.length > 0) {
+      await resolveDubRefDur();
     }
-    if (selected && selected.ci === 0 && selected.height < 360) {
-      const better = viable.find((x) => x.ci > 0 && x.height >= 360);
-      if (better) selected = better;
+    const expDurFinal = Number(session.expectedDurationSec) || 0;
+    const selOut = selectVideoCandidate(viable, mismatchFallback, failoverDurationMismatches, {
+      targetMinH,
+      mustHaveAudio: session.defaultDubIndex < 0 || Number(session._requireFailoverDuration) > 0,
+      dubRefDur,
+      expDur: expDurFinal,
+      requireFailoverDuration: Number(session._requireFailoverDuration) || 0,
+      baselineVerified: Boolean(session._durationBaselineVerified),
+      candHasAudio,
+    });
+    const selected = selOut.selected;
+    session._durationBaselineVerified = Boolean(selOut.baselineVerified);
+    if (selOut.rebaselined && selected) {
+      console.log('[MUX-FAILOVER-REBASELINE]', session.id, selected.cand?.provider, 're-baselined duration from', Math.round(session._requireFailoverDuration) + 's to', Math.round(selected.duration) + 's');
+      clearSessionVideoArtifacts(session);
+      session._forceSegmentWindows = false;
+      session.lastServedVideoSeg = null;
     }
     const chosen = selected?.cand || null;
     const selectedCodec = normalizeCodec(selected?.pr?.vcodec || '');
-    const canUseFmp4Passthrough = !selected?.hp?.isFmp4 || !selectedCodec || isCopyableCodec(selectedCodec);
+    const selectedHlsCodecs = selected?.hp?.bestCodecs || '';
+    const canUseFmp4Passthrough = !selected?.hp?.isFmp4
+      || (selectedCodec ? isCopyableCodec(selectedCodec) : (selectedHlsCodecs ? isFmp4MpegTsCopyAllowed('', selectedHlsCodecs) : true));
     const matchingHlsWindows = Boolean(
       selected?.hp?.passthrough
       && session._forceSegmentWindows
@@ -3911,26 +4504,42 @@ async function ensureSessionInitialized(session, opts = {}) {
         }
       }
     }
+    const hasOrigAudio = computeHasOrigAudio(sepAuds, probed);
+    const inferredHlsCodec = /(?:av01|\bav1\b)/i.test(hlsParsed?.bestCodecs || '')
+      ? 'av1'
+      : (/(?:vp09|vp08|vp9|vp8)/i.test(hlsParsed?.bestCodecs || '')
+        ? 'vp9'
+        : (/(?:hvc1|hev1|h265)/i.test(hlsParsed?.bestCodecs || '') ? 'hevc' : 'h264'));
     session.info = {
       duration: dur,
       startTime: Number.isFinite(initStartTime) ? initStartTime : 0,
       bitRate: bestBitRate,
       width: (probed && probed.width) ? probed.width : (session.video.bestBw ? (hlsParsed?.bestWidth || 1920) : 1920),
       height: (probed && probed.height) ? probed.height : (hlsParsed?.bestHeight || 1080),
-      vcodec: (probed && probed.vcodec) ? probed.vcodec : 'h264',
+      vcodec: (probed && probed.vcodec) ? probed.vcodec : inferredHlsCodec,
       vIdx: (probed && Number.isInteger(probed.vIdx)) ? probed.vIdx : 0,
       fps: (probed && probed.fps) ? probed.fps : hlsProbedFps,
       hdr: !!(probed && probed.hdr),
+      hasOrigAudio,
       audios: sepAuds || ((probed && Array.isArray(probed.audios) && probed.audios.length)
         ? probed.audios
         : [{ i: 0, lang: iso3(session.video.langCode), title: '', codec: 'aac', channels: 2 }]),
     };
     session._supportsAac6Ch = await supportsAac6Ch();
     for (const audio of session.info.audios) audio._outChannels = session._supportsAac6Ch && Number(audio.channels) >= 6 ? 6 : 2;
-    const defDubIdx = session.defaultDubIndex >= 0 && session.defaultDubIndex < session.dubs.length ? session.defaultDubIndex : 0;
+    if (primaryDubMetaPromise) {
+      const primaryMeta = await primaryDubMetaPromise.catch(() => null);
+      if (primaryMeta && primaryMeta.duration > 60 && !(session._dubRefDur > 60)) {
+        session._dubRefDur = primaryMeta.duration;
+      }
+    }
     await Promise.all(session.dubs.map(async (dub, idx) => {
-      if (idx !== defDubIdx && session.dubs.length > 3) { dub._outChannels = 2; return; }
+      if (idx !== defDubIdx && (isLowMemAndroid() || session.dubs.length > 3)) { dub._outChannels = 2; return; }
       try {
+        if (dub._probedMeta && dub._probedMeta.probed && (Date.now() - dub._probedMeta.at) < 30000) {
+          dub._outChannels = session._supportsAac6Ch && dub._probedMeta.channels >= 6 ? 6 : 2;
+          return;
+        }
         const resolved = await resolveDubInputUrl(dub);
         const channels = await probeAudioChannelCount(resolved.url || dub.url, dub.headers, resolved.aidx || 0);
         dub._outChannels = session._supportsAac6Ch && channels >= 6 ? 6 : 2;
@@ -3959,10 +4568,50 @@ function clearSessionVideoArtifacts(session) {
   } catch {}
 }
 
-async function checkDirectCandidateReadable(url, rawHeaders, declaredKbps = 0) {
-  const u = String(url || '');
+const DIRECT_READABLE_CACHE_TTL_MS = 150 * 1000;
+const DIRECT_READABLE_CACHE_MAX = 200;
+const directReadableCache = new Map();
+
+function setDirectReadableCache(url, val) {
+  const u = String(url || '').trim();
+  if (!u || !/^https?:\/\//i.test(u)) return;
+  const now = Date.now();
+  if (directReadableCache.size >= DIRECT_READABLE_CACHE_MAX) {
+    for (const [k, v] of directReadableCache) {
+      if (!v || v.exp <= now) directReadableCache.delete(k);
+    }
+    while (directReadableCache.size >= DIRECT_READABLE_CACHE_MAX) {
+      const oldestKey = directReadableCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      directReadableCache.delete(oldestKey);
+    }
+  }
+  directReadableCache.set(u, { exp: now + DIRECT_READABLE_CACHE_TTL_MS, val });
+}
+
+function seedDirectReadableCache(url, ok, extra = {}) {
+  const okBool = Boolean(ok);
+  setDirectReadableCache(url, {
+    ok: okBool,
+    kbpsMeasured: Number(extra?.kbpsMeasured) || 0,
+    ...(okBool ? {} : { reason: String(extra?.reason || 'seeded unhealthy') }),
+    seeded: true,
+  });
+}
+
+async function checkDirectCandidateReadable(url, rawHeaders, declaredKbps = 0, opts = {}) {
+  const u = String(url || '').trim();
   if (!/^https?:\/\//i.test(u) || /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(u) || isLikelyHlsInput(u)) {
     return { ok: true, kbpsMeasured: 0 };
+  }
+  if (!opts?.bypassCache) {
+    const cached = directReadableCache.get(u);
+    if (cached) {
+      if (cached.exp > Date.now()) {
+        return { ...cached.val, cached: true };
+      }
+      directReadableCache.delete(u);
+    }
   }
   const hdrs = buildFetchHeaders(rawHeaders);
   const minRequiredKbps = Math.min(Math.max(1800, Math.round((Number(declaredKbps) || 4000) * 0.4)), 10000);
@@ -4019,14 +4668,19 @@ async function checkDirectCandidateReadable(url, rawHeaders, declaredKbps = 0) {
     return { ok: true, kbpsMeasured };
   };
   const first = await readChunk('bytes=16777216-18874367', 2 * 1024 * 1024, 2800, 1800);
-  if (first && first.retryStart) return readChunk('bytes=0-1048575', 1024 * 1024, 2200, 1500);
-  return first;
+  const result = (first && first.retryStart)
+    ? await readChunk('bytes=0-1048575', 1024 * 1024, 2200, 1500)
+    : first;
+  if (result && typeof result.ok === 'boolean') {
+    setDirectReadableCache(u, result);
+  }
+  return result;
 }
 
 async function isCurrentSessionVideoHealthy(session) {
   if (!session || !session.info || !session.video?.url) return false;
   if (!session.hls && !isLikelyHlsInput(session.video.mediaUrl || session.video.url)) {
-    const rd = await checkDirectCandidateReadable(session.video.url, session.video.headers, session.video.kbps);
+    const rd = await checkDirectCandidateReadable(session.video.url, session.video.headers, session.video.kbps, { bypassCache: true });
     return rd.ok;
   }
   const target = session.hls?.segs?.[0]?.url || session.video.mediaUrl || session.video.url;
@@ -4136,18 +4790,14 @@ async function tryFailoverSessionVideo(session, reason, opts = {}) {
 // ---------- HTTP Response Helper & Handler ----------
 function sendBuf(req, res, buf, contentType, extraHeaders = {}) {
   const total = buf.length;
+  const isHead = String(req?.method || 'GET').toUpperCase() === 'HEAD';
   const base = {
     'Content-Type': contentType,
     'Access-Control-Allow-Origin': '*',
     'Accept-Ranges': 'bytes',
     ...extraHeaders,
   };
-  if (req.method === 'HEAD') {
-    res.writeHead(200, { ...base, 'Content-Length': total });
-    res.end();
-    return;
-  }
-  const range = req.headers.range;
+  const range = req?.headers?.range;
   const rm = range && /^bytes=(\d*)-(\d*)$/i.exec(String(range).trim());
   if (rm) {
     if ((rm[1] === '' && rm[2] === '') || (rm[1] === '' && !(Number(rm[2]) > 0))) {
@@ -4164,68 +4814,62 @@ function sendBuf(req, res, buf, contentType, extraHeaders = {}) {
     }
     const slice = buf.subarray(start, end + 1);
     res.writeHead(206, { ...base, 'Content-Range': 'bytes ' + start + '-' + end + '/' + total, 'Content-Length': slice.length });
-    res.end(slice);
+    res.end(isHead ? undefined : slice);
     return;
   }
   res.writeHead(200, { ...base, 'Content-Length': total });
-  res.end(buf);
+  res.end(isHead ? undefined : buf);
 }
 
 async function handleMuxRequest(req, res, muxId, fileName) {
+  const method = String(req?.method || 'GET').toUpperCase();
+  if (method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'Range, Content-Type, Accept, Origin',
+      'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges',
+      'Access-Control-Max-Age': '86400',
+    });
+    res.end();
+    return;
+  }
   ensureCacheRoot();
   const session = sessions.get(muxId);
   if (!session) {
     res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
-    res.end('Mux session not found');
+    res.end(method === 'HEAD' ? undefined : 'Mux session not found');
     return;
   }
   session.lastAccess = Date.now();
+  session._aborted = false;
   session._activeReqs = (session._activeReqs || 0) + 1;
   if (Date.now() - (session._metaPersistAt || 0) > 30000) persistSessionsMeta();
   try {
-    const playlistHead = fileName === 'master.m3u8' || fileName === 'v.m3u8' || /^[od]\d+\.m3u8$/.test(fileName);
-    const tsHead = /^(?:v\d+|o\d+_\d+|d\d+_\d+)\.ts$/.test(fileName);
-    if (req.method === 'HEAD') {
-      const headers = {
-        'Content-Type': playlistHead ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
-        'Access-Control-Allow-Origin': '*',
-        'Accept-Ranges': 'bytes',
-      };
-      if (!playlistHead && tsHead) {
-        const cachedFile = path.join(CACHE_ROOT, session.id, fileName);
-        try { if (fs.existsSync(cachedFile)) headers['Content-Length'] = fs.statSync(cachedFile).size; } catch {}
-        res.writeHead(200, headers);
-        res.end();
-        return;
-      }
-      if (playlistHead) {
-        res.writeHead(200, headers);
-        res.end();
-        return;
-      }
-      res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
-      res.end();
-      return;
-    }
     await ensureSessionInitialized(session);
     if (fileName === 'master.m3u8') {
-      if (Array.isArray(session.videoFallbacks) && session.videoFallbacks.length > 0 && Date.now() - (session._lastVideoVerifiedAt || 0) > 45000) {
-        const healthy = await isCurrentSessionVideoHealthy(session);
-        if (!healthy) await tryFailoverSessionVideo(session, 'master health recheck failed');
-        else session._lastVideoVerifiedAt = Date.now();
-      }
-      session._masterServedAt = Date.now();
-      // Warm up segment 0 video & default audio immediately
-      if (!session._warmed) {
-        session._warmed = true;
-        getVideoSegment(session, 0, { warmup: true }).catch(() => {});
-        if (session.defaultDubIndex >= 0) getDubAudioSegment(session, session.defaultDubIndex, 0).catch(() => {});
-        else getOrigAudioSegment(session, getDefaultOrigAudioIndex(session), 0).catch(() => {});
-      }
-      if (!session.hls && !(session.info?.audios?.[0]?.url)) {
-        setTimeout(() => { if (!session._disposed) startAllSyncMeasurements(session); }, 900).unref?.();
-      } else {
-        startAllSyncMeasurements(session);
+      if (method !== 'HEAD') {
+        if (isLowMemAndroid()) {
+          abortStaleMuxSessions({ excludeId: session.id, idleMs: 0 });
+        }
+        if (Array.isArray(session.videoFallbacks) && session.videoFallbacks.length > 0 && Date.now() - (session._lastVideoVerifiedAt || 0) > 45000) {
+          const healthy = await isCurrentSessionVideoHealthy(session);
+          if (!healthy) await tryFailoverSessionVideo(session, 'master health recheck failed');
+          else session._lastVideoVerifiedAt = Date.now();
+        }
+        session._masterServedAt = Date.now();
+        // Warm up segment 0 video & default audio immediately
+        if (!session._warmed) {
+          session._warmed = true;
+          getVideoSegment(session, 0, { warmup: true }).catch(() => {});
+          if (session.defaultDubIndex >= 0) getDubAudioSegment(session, session.defaultDubIndex, 0).catch(() => {});
+          else getOrigAudioSegment(session, getDefaultOrigAudioIndex(session), 0).catch(() => {});
+        }
+        if (!session.hls && !(session.info?.audios?.[0]?.url)) {
+          setTimeout(() => { if (!session._disposed) startAllSyncMeasurements(session); }, 900).unref?.();
+        } else {
+          startAllSyncMeasurements(session);
+        }
       }
       const pl = buildMasterPlaylist(session);
       sendBuf(req, res, Buffer.from(pl, 'utf8'), 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache' });
@@ -4238,41 +4882,124 @@ async function handleMuxRequest(req, res, muxId, fileName) {
     }
     let m;
     if ((m = /^([od])(\d+)\.m3u8$/.exec(fileName))) {
+      const trackIdx = Number(m[2]);
+      const maxTracks = m[1] === 'o' ? (session.info?.audios?.length || 1) : (session.dubs?.length || 0);
+      if (trackIdx < 0 || trackIdx >= maxTracks) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        res.end(method === 'HEAD' ? undefined : 'Track not found');
+        return;
+      }
       const pl = buildMediaPlaylist(session, m[1] + m[2] + '_');
       sendBuf(req, res, Buffer.from(pl, 'utf8'), 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache' });
       return;
     }
+    const tryServeCachedHead = async (cacheControl) => {
+      if (method !== 'HEAD') return false;
+      const cachedFile = path.join(CACHE_ROOT, session.id, fileName);
+      try {
+        const st = await fs.promises.stat(cachedFile);
+        if (st.size > 0) {
+          const range = req?.headers?.range;
+          const base = {
+            'Content-Type': 'video/mp2t',
+            'Access-Control-Allow-Origin': '*',
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': cacheControl,
+          };
+          const rm = range && /^bytes=(\d*)-(\d*)$/i.exec(String(range).trim());
+          if (rm) {
+            if ((rm[1] === '' && rm[2] === '') || (rm[1] === '' && !(Number(rm[2]) > 0))) {
+              res.writeHead(416, { ...base, 'Content-Range': 'bytes */' + st.size });
+              res.end();
+              return true;
+            }
+            const start = rm[1] === '' ? Math.max(0, st.size - Number(rm[2])) : Number(rm[1]);
+            const end = (rm[1] === '' || rm[2] === '') ? st.size - 1 : Math.min(st.size - 1, Number(rm[2]));
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= st.size) {
+              res.writeHead(416, { ...base, 'Content-Range': 'bytes */' + st.size });
+              res.end();
+              return true;
+            }
+            res.writeHead(206, { ...base, 'Content-Range': 'bytes ' + start + '-' + end + '/' + st.size, 'Content-Length': (end - start + 1) });
+            res.end();
+            return true;
+          }
+          res.writeHead(200, { ...base, 'Content-Length': st.size });
+          res.end();
+          return true;
+        }
+      } catch {}
+      if (!req?.headers?.range) {
+        res.writeHead(200, {
+          'Content-Type': 'video/mp2t',
+          'Access-Control-Allow-Origin': '*',
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': cacheControl,
+        });
+        res.end();
+        return true;
+      }
+      return false;
+    };
     if ((m = /^v(\d+)\.ts$/.exec(fileName))) {
       const n = Number(m[1]);
+      if (!segWindow(session, n)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        res.end(method === 'HEAD' ? undefined : 'Segment out of range');
+        return;
+      }
+      if (await tryServeCachedHead('public, max-age=600')) return;
       const buf = await getVideoSegment(session, n);
-      session.lastServedVideoSeg = n;
-      session._lastVideoServedOkAt = Date.now();
-      prunePlayedSegments(session, n);
+      if (method !== 'HEAD') {
+        session.lastServedVideoSeg = n;
+        session._lastVideoServedOkAt = Date.now();
+        prunePlayedSegments(session, n);
+      }
       sendBuf(req, res, buf, 'video/mp2t', { 'Cache-Control': 'public, max-age=600' });
       return;
     }
     if ((m = /^o(\d+)_(\d+)\.ts$/.exec(fileName))) {
-      const result = await getOrigAudioSegment(session, Number(m[1]), Number(m[2]));
+      const trackIdx = Number(m[1]);
+      const segIdx = Number(m[2]);
+      if (trackIdx < 0 || trackIdx >= (session.info?.audios?.length || 1) || !segWindow(session, segIdx)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        res.end(method === 'HEAD' ? undefined : 'Segment out of range');
+        return;
+      }
+      if (await tryServeCachedHead('public, max-age=600')) return;
+      const result = await getOrigAudioSegment(session, trackIdx, segIdx);
       const buf = result?.noStore ? result.buf : result;
-      prunePlayedSegments(session, Math.max(Number.isInteger(session.lastServedVideoSeg) ? session.lastServedVideoSeg : 0, Number(m[2])));
+      if (method !== 'HEAD') {
+        prunePlayedSegments(session, Math.max(Number.isInteger(session.lastServedVideoSeg) ? session.lastServedVideoSeg : 0, segIdx));
+      }
       sendBuf(req, res, buf, 'video/mp2t', { 'Cache-Control': result?.noStore ? 'no-store' : 'public, max-age=600' });
       return;
     }
     if ((m = /^d(\d+)_(\d+)\.ts$/.exec(fileName))) {
-      const result = await getDubAudioSegment(session, Number(m[1]), Number(m[2]));
+      const dubIdx = Number(m[1]);
+      const segIdx = Number(m[2]);
+      if (dubIdx < 0 || dubIdx >= (session.dubs?.length || 0) || !segWindow(session, segIdx)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        res.end(method === 'HEAD' ? undefined : 'Segment out of range');
+        return;
+      }
+      if (await tryServeCachedHead('no-cache')) return;
+      const result = await getDubAudioSegment(session, dubIdx, segIdx);
       const buf = result?.noStore ? result.buf : result;
-      prunePlayedSegments(session, Math.max(Number.isInteger(session.lastServedVideoSeg) ? session.lastServedVideoSeg : 0, Number(m[2])));
+      if (method !== 'HEAD') {
+        prunePlayedSegments(session, Math.max(Number.isInteger(session.lastServedVideoSeg) ? session.lastServedVideoSeg : 0, segIdx));
+      }
       sendBuf(req, res, buf, 'video/mp2t', { 'Cache-Control': result?.noStore ? 'no-store' : 'no-cache' });
       return;
     }
     res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
-    res.end('Not found');
+    res.end(method === 'HEAD' ? undefined : 'Not found');
   } catch (e) {
     console.error('[MUX-ERR]', muxId, fileName, e.message);
     emitDiag({ kind: 'mux_err', provider: session.video?.provider || '', media: muxId, msg: fileName + ': ' + (e?.message || String(e)) });
     if (!res.headersSent) {
       res.writeHead(502, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
-      res.end('Mux error');
+      res.end(method === 'HEAD' ? undefined : 'Mux error');
     }
   } finally {
     session._activeReqs = Math.max(0, (session._activeReqs || 1) - 1);
@@ -4291,36 +5018,61 @@ function dirSize(p) {
   return total;
 }
 
-function housekeeping() {
-  const now = Date.now();
-  let expired = false;
-  for (const [id, s] of [...sessions.entries()]) {
-    if (now - s.lastAccess > SESSION_IDLE_MS && (s._activeReqs || 0) === 0) {
-      stopRollingWorker(s);
-      s._disposed = true;
-      sessions.delete(id);
-      try { fs.rmSync(path.join(CACHE_ROOT, id), { recursive: true, force: true }); } catch {}
-      expired = true;
-    }
-  }
-  if (expired) persistSessionsMeta();
+async function dirSizeAsync(p) {
+  let total = 0;
   try {
-    if (!fs.existsSync(CACHE_ROOT)) return;
-    const dirs = fs.readdirSync(CACHE_ROOT).map((n) => {
+    const st = await fs.promises.stat(p);
+    if (st.isFile()) return st.size;
+    const entries = await fs.promises.readdir(p);
+    for (const f of entries) total += await dirSizeAsync(path.join(p, f));
+  } catch {}
+  return total;
+}
+
+let housekeepingInFlight = false;
+async function housekeeping() {
+  if (housekeepingInFlight) return;
+  housekeepingInFlight = true;
+  try {
+    const now = Date.now();
+    let expired = false;
+    for (const [id, s] of [...sessions.entries()]) {
+      if (now - s.lastAccess > SESSION_IDLE_MS && (s._activeReqs || 0) === 0) {
+        stopRollingWorker(s);
+        s._disposed = true;
+        sessions.delete(id);
+        await fs.promises.rm(path.join(CACHE_ROOT, id), { recursive: true, force: true }).catch(() => {});
+        expired = true;
+      }
+    }
+    if (expired) persistSessionsMeta();
+    let names;
+    try {
+      names = await fs.promises.readdir(CACHE_ROOT);
+    } catch {
+      return;
+    }
+    const dirs = [];
+    for (const n of names) {
       const full = path.join(CACHE_ROOT, n);
       let mt = 0;
-      try { mt = fs.statSync(full).mtimeMs; } catch {}
-      return { n, full, mt, bytes: dirSize(full), active: sessions.has(n) };
-    }).sort((a, b) => a.mt - b.mt);
+      try { mt = (await fs.promises.stat(full)).mtimeMs; } catch {}
+      const bytes = await dirSizeAsync(full);
+      dirs.push({ n, full, mt, bytes, active: sessions.has(n) });
+    }
+    dirs.sort((a, b) => a.mt - b.mt);
     let total = dirs.reduce((acc, d) => acc + d.bytes, 0);
+    const maxCacheBytes = getMuxCacheLimits().maxCacheBytes;
     for (const d of dirs) {
-      if (total <= MAX_CACHE_BYTES) break;
+      if (total <= maxCacheBytes) break;
       if (d.n === '.mux-version' || d.n === 'sessions.json' || d.n === 'sessions.json.tmp') continue;
       if (d.active) continue;
-      try { fs.rmSync(d.full, { recursive: true, force: true }); } catch {}
+      await fs.promises.rm(d.full, { recursive: true, force: true }).catch(() => {});
       total -= d.bytes;
     }
-  } catch {}
+  } catch {} finally {
+    housekeepingInFlight = false;
+  }
 }
 
 function getMuxSessionStatus(muxId) {
@@ -4368,6 +5120,27 @@ module.exports = {
   isSafeMuxTargetAsync,
   isIdenticalAudioVerdict,
   markFakeDub,
+  abortMuxSession,
+  abortStaleMuxSessions,
+  getMuxPoolLimits,
+  getMuxCacheLimits,
+  killAllMuxProcesses,
+  seedDirectReadableCache,
+  checkDirectCandidateReadable,
+  tryParseUpstreamHls,
+  isFmp4MpegTsCopyAllowed,
+  buildFmp4ToTsArgs,
+  selectVideoCandidate,
+  cachedBuild,
+  safeReplaceFileAsync,
+  housekeeping,
+  pickHlsAudioWindowSegs,
+  shouldAllowOrigAudioFailover,
+  buildOrigAudioSegment,
+  resolveEffectiveOrigTrackIndex,
+  computeHasOrigAudio,
+  _sessions: sessions,
+  _globalActiveProcs: globalActiveProcs,
   isKnownFakeDub,
 };
 

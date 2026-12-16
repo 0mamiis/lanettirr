@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ffmpegPath } from '../unified/audiosync.mjs';
-import { toPinnedFfmpegUrl } from '../unified/pinned-net.mjs';
+import { pinnedFetch, toPinnedFfmpegUrl } from '../unified/pinned-net.mjs';
 import { mSlot, measureDub } from './tl-measure.mjs';
 import { makePieceStore } from './tl-store.mjs';
 
@@ -221,34 +221,42 @@ async function engine() {
 }
 const PieceStore = makePieceStore(path.join(DIR, 'dl'));
 const torrents = new Map();
+const INFO_HASH_RE = /^[0-9a-f]{40}$/i;
+function assertValidInfoHash(hash) {
+  const s = String(hash || '').trim();
+  if (!INFO_HASH_RE.test(s)) {
+    throw Object.assign(new Error('invalid torrent infoHash'), { status: 400 });
+  }
+  return s.toLowerCase();
+}
 const isTorrentFile = (b) => b.length > 100 && b[0] === 100 && b[b.length - 1] === 101 && b.includes('4:info');
-async function fetchTorrentFile(hash) {
+export async function fetchTorrentFile(hash) {
+  const cleanHash = assertValidInfoHash(hash);
   const dir = path.join(DIR, 'meta'); fs.mkdirSync(dir, { recursive: true });
-  const f = path.join(dir, hash.toLowerCase() + '.torrent');
+  const f = path.join(dir, cleanHash + '.torrent');
   try { const b = fs.readFileSync(f); if (isTorrentFile(b)) return b; } catch {}
-  const urls = ['https://itorrents.org/torrent/' + hash.toUpperCase() + '.torrent'];
+  const urls = ['https://itorrents.org/torrent/' + cleanHash.toUpperCase() + '.torrent'];
   const MAX_TORRENT_BYTES = 10 * 1024 * 1024;
   for (const u of urls) {
     try {
-      const r = await fetch(u, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'Mozilla/5.0' } });
-      if (!r.ok) { try { await r.body?.cancel(); } catch {} continue; }
+      const r = await pinnedFetch(u, {
+        signal: AbortSignal.timeout(20000),
+        timeoutMs: 20000,
+        maxBytes: MAX_TORRENT_BYTES,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      if (!r.ok) { try { await r.cancel?.(); } catch {} continue; }
       const cl = Number(r.headers.get('content-length') || 0);
-      if (cl > MAX_TORRENT_BYTES) { try { await r.body?.cancel(); } catch {} continue; }
-      const chunks = []; let total = 0; let tooBig = false;
-      for await (const ch of r.body) {
-        total += ch.length;
-        if (total > MAX_TORRENT_BYTES) { tooBig = true; try { await r.body?.cancel(); } catch {} break; }
-        chunks.push(ch);
-      }
-      if (tooBig) continue;
-      const b = Buffer.concat(chunks);
+      if (cl > MAX_TORRENT_BYTES) { try { await r.cancel?.(); } catch {} continue; }
+      const b = Buffer.from(await r.arrayBuffer());
+      if (b.length > MAX_TORRENT_BYTES) continue;
       if (isTorrentFile(b)) { writeFileAtomicSync(f, b); return b; }
     } catch {}
   }
   return null;
 }
 export async function openTorrent(hash, idx, extra = []) {
-  const key = hash.toLowerCase();
+  const key = assertValidInfoHash(hash);
   touch(key);
   let p = torrents.get(key);
   if (!p) {
@@ -377,11 +385,38 @@ async function dubAudioIndex(d) {
   return d.aidx;
 }
 const silence = (T) => run(FFMPEG, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', String(SEG), '-c:a', 'aac', '-b:a', '64k', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { binary: true });
-export const origAudioSegment = (s, k, n) => { if (s && s.key) touch(s.key); return cached(cachePath(s.key, 'o' + k + '_' + n + '.ts'), async () => {
+function markNoStore(buf) {
+  const copy = Buffer.isBuffer(buf) ? Buffer.from(buf) : Buffer.from(buf || []);
+  Object.defineProperty(copy, 'noStore', { value: true, enumerable: true });
+  Object.defineProperty(copy, 'cacheControl', { value: 'no-store', enumerable: true });
+  return copy;
+}
+async function raceTimeout(promise, ms, fallback) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+export async function origAudioSegment(s, k, n) {
+  if (s && s.key) touch(s.key);
   const T = n * SEG;
-  try { return await run(FFMPEG, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:a:' + k + '?', '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 120000, binary: true }); }
-  catch { return silence(T); }
-}); };
+  try {
+    return await cached(cachePath(s.key, 'o' + k + '_' + n + '.ts'), () =>
+      run(FFMPEG, ['-v', 'error', '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-ss', ts(T), '-i', s.file.url, '-t', String(SEG), '-map', '0:a:' + k + '?', '-vn', '-c:a', 'aac', '-b:a', '160k', '-ac', '2', '-ar', '48000', '-output_ts_offset', ts(T), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', 'pipe:1'], { timeout: 120000, binary: true })
+    );
+  } catch (e) {
+    log('orig audio segment hata', k, n, e?.message || String(e));
+    return markNoStore(await silence(T));
+  }
+}
 export async function dubDelay(s, k) {
   if (!s || !Array.isArray(s.dubs) || !Number.isInteger(k) || k < 0 || k >= s.dubs.length || !s.dubs[k]) {
     throw Object.assign(new Error('dub track not found'), { status: 404 });
@@ -413,46 +448,68 @@ export async function dubSegment(s, k, n) {
     throw Object.assign(new Error('dub track not found'), { status: 404 });
   }
   if (s.key) touch(s.key);
-  if (n >= 3) startMeasure(s);
-  if (n <= 2) {   // oynatici acilista TUM ses listelerinin ilk parcasini ister: bekletme, sessiz don; gercek parca arkada hazirlanir
-    const f0 = cachePath(s.key, 'd' + k + '_' + n + '.ts');
-    if (fs.existsSync(f0) && fs.statSync(f0).size > 0) return fs.readFileSync(f0);
-    if (s.dubs[k].delay !== undefined && s.dubs[k].done && !s['_bg' + k + '_' + n]) { s['_bg' + k + '_' + n] = true; setImmediate(() => { dubSegmentReal(s, k, n).catch(() => {}); }); }
-    return silentSeg(n);
+  startMeasure(s);
+  const d = s.dubs[k];
+  const f0 = cachePath(s.key, 'd' + k + '_' + n + '.ts');
+  if (fs.existsSync(f0) && fs.statSync(f0).size > 0) return fs.readFileSync(f0);
+  if (n === 0 && !d.done) {
+    const ready = await raceTimeout(dubDelay(s, k).then(() => true), 150, false);
+    if (!ready && !d.done) {
+      return markNoStore(await silentSeg(n));
+    }
   }
   return dubSegmentReal(s, k, n);
 }
 async function dubSegmentReal(s, k, n) {
   const T = n * SEG, d = s.dubs[k];
   const file = cachePath(s.key, 'd' + k + '_' + n + '.ts');
-  const known0 = d.delay !== undefined ? await Promise.race([d.delay, new Promise((r) => setTimeout(() => r(undefined), 50))]) : undefined;
-  const delay = n === 0 ? known0 : await Promise.race([dubDelay(s, k), new Promise((r) => setTimeout(() => r(undefined), 20000))]);   // ilk parca (oynatici taramasi) beklemez
-  const shift = (delay || 0) / 1000;
-  if (T - shift <= -SEG + 0.05) return silence(T);
-  const make = async () => {
-    const safeProbe = await toPinnedFfmpegUrl(d.probe, isAllowedLocalTlMedia);
-    if (!safeProbe) throw new Error('forbidden dub source');
-    return run(FFMPEG, ['-v', 'error', ...audioArgs(safeProbe, T, shift, await dubAudioIndex(d))], { timeout: 90000, binary: true });
-  };
-  const known = delay !== undefined;   // olcum bitmediyse onbellege yazma
-  if (known && fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file);
-  const done = await slot();
-  try { const bf = await make(); if (known) writeFileAtomicSync(file, bf); return bf; }
-  catch (e) { log('dub segment hata', d.title, n, e.message); return silence(T); }
-  finally { done(); }
+  if (d.done && fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file);
+  if (pending.has(file)) return pending.get(file);
+  const job = (async () => {
+    const known0 = d.delay !== undefined ? await raceTimeout(d.delay, 50, undefined) : undefined;
+    const delay = n === 0 ? known0 : await raceTimeout(dubDelay(s, k), 20000, undefined);
+    const known = delay !== undefined;   // olcum bitmediyse onbellege yazma
+    const shift = (delay || 0) / 1000;
+    if (T - shift <= -SEG + 0.05) {
+      const buf = await silence(T);
+      return known ? buf : markNoStore(buf);
+    }
+    if (known && fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file);
+    const done = await slot();
+    try {
+      if (known && fs.existsSync(file) && fs.statSync(file).size > 0) return fs.readFileSync(file);
+      const safeProbe = await toPinnedFfmpegUrl(d.probe, isAllowedLocalTlMedia);
+      if (!safeProbe) throw new Error('forbidden dub source');
+      const bf = await run(FFMPEG, ['-v', 'error', ...audioArgs(safeProbe, T, shift, await dubAudioIndex(d))], { timeout: 90000, binary: true });
+      if (known) {
+        writeFileAtomicSync(file, bf);
+        return bf;
+      }
+      return markNoStore(bf);
+    } catch (e) {
+      log('dub segment hata', d.title, n, e.message);
+      return markNoStore(await silence(T));
+    } finally {
+      done();
+    }
+  })();
+  pending.set(file, job);
+  job.finally(() => { if (pending.get(file) === job) pending.delete(file); }).catch(() => {});
+  return job;
 }
 
 // ---------- oturum ----------
 const sessions = new Map();
 export async function session({ hash, idx, extraTrackers, dubsProvider, maxDubs = 8 }) {
+  const cleanHash = assertValidInfoHash(hash);
   ensureTlRuntime();
-  touch(hash);
-  const key = hash.toLowerCase() + '-' + (idx ?? 'a');
+  touch(cleanHash);
+  const key = cleanHash + '-' + (idx ?? 'a');
   touch(key);
   let p = sessions.get(key);
   if (!p) {
     p = (async () => {
-      const file = await openTorrent(hash, idx, extraTrackers);
+      const file = await openTorrent(cleanHash, idx, extraTrackers);
       const info = await probe(file.url);
       const dubs = (await dubsProvider()).slice(0, maxDubs).map((d) => ({ title: d.title, probe: d.probe, lang: d.lang }));
       const s = { key, file, info, dubs, t: Date.now() };
@@ -489,11 +546,24 @@ const mediaPl = (s, prefix) => {
   l.push('#EXT-X-ENDLIST');
   return l.join('\n') + '\n';
 };
-// ffmpeg HLS adini 'comment' etiketine yazar, oynatici sadece dil kodunu gosterir: kaynak adini dil etiketine koyuyoruz
-const langTag = (t) => (String(t).replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '')).slice(0, 40) || 'und';
+const ISO_LANG_RE = /^[a-z]{2,3}(?:-[a-z]{2,4})?$/i;
+const NON_ISO_LANG_TAGS = new Set(['dub', 'dual', 'sub', 'unknown', 'orig', 'original', 'raw']);
+function isoLangCode(d) {
+  const rawLang = String(d?.lang || '').trim().toLowerCase().replace(/_/g, '-');
+  if (rawLang && !NON_ISO_LANG_TAGS.has(rawLang) && ISO_LANG_RE.test(rawLang)) return rawLang;
+  if (rawLang === 'dub' || rawLang === 'dual') return 'tr';
+  const title = String(d?.title || '').toLowerCase();
+  if (/\b(turkce|türkçe|turkish|dublaj|tr)\b/.test(title)) return 'tr';
+  if (/\b(english|ingilizce|eng)\b/.test(title)) return 'en';
+  if (/\b(german|deutsch|almanca)\b/.test(title)) return 'de';
+  if (/\b(french|fransizca|fransızca)\b/.test(title)) return 'fr';
+  if (/\b(spanish|ispanyolca)\b/.test(title)) return 'es';
+  return 'tr';
+}
 const clean = (t) => String(t).replace(/["\r\n,]/g, ' ');
 export async function masterPl(s) {
   if (s && s.key) touch(s.key);
+  if (s && Array.isArray(s.dubs) && s.dubs.length > 0) startMeasure(s);
   // olcumu kesin basarisiz olanlari (eslesmeyen kaynak) listeye alma; bitmeyenleri yine de ekle
   const rows = ['#EXTM3U', '#EXT-X-VERSION:4'];
   s.info.audios.slice(0, 3).forEach((a, k) => {
@@ -502,7 +572,7 @@ export async function masterPl(s) {
   });
   const okRank = (d) => (d.result && d.result.ok ? 0 : d.result ? 2 : 1);   // olculenler once, bekleyenler sonra
   s.dubs.map((d, k) => [d, k]).filter(([d]) => !(d.result && d.result.ok === false)).sort((a, b) => okRank(a[0]) - okRank(b[0]) || a[1] - b[1]).forEach(([d, k]) => {
-    rows.push('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="' + clean(d.title) + '",LANGUAGE="' + langTag(d.title) + '",DEFAULT=NO,AUTOSELECT=NO,URI="d' + k + '.m3u8"');
+    rows.push('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="' + clean(d.title) + '",LANGUAGE="' + isoLangCode(d) + '",DEFAULT=NO,AUTOSELECT=NO,URI="d' + k + '.m3u8"');
   });
   rows.push('#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=' + Math.round(s.info.width * Math.min(1, 1080 / s.info.height) / 2) * 2 + 'x' + Math.min(1080, s.info.height) + ',AUDIO="aud"', 'v.m3u8');
   return rows.join('\n') + '\n';

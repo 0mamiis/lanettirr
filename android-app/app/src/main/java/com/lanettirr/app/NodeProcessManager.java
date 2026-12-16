@@ -57,8 +57,14 @@ public final class NodeProcessManager {
         "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "PATH",
         "NODE_OPTIONS", "FFMPEG_PATH", "FFPROBE_PATH", "MEGA_FFPROBE", "CURL_BIN",
         "OPENSSL_CONF", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
-        "PORT", "BB_PORT", "HUB_PORT", "BRIDGE_PORT", "EGRESS_PORT", "CS_HOST_TOKEN"
+        "PORT", "BB_PORT", "HUB_PORT", "BRIDGE_PORT", "EGRESS_PORT", "CS_HOST_TOKEN",
+        "LANETTIRR_TV_PAIR_TOKEN", "LANETTIRR_TV_LAN_ADMIN"
     )));
+    private static final String[] CODE_SUBDIRS = new String[]{
+        "mega-bridge", "trhub", "kraptor-bridge", "egress", "cs-host", "unified"
+    };
+    private static volatile String tvPairToken = "";
+    public static String getTvPairToken() { return tvPairToken; }
     private final String csHostToken = generateRandomHex(32);
     private static String generateRandomHex(int bytes) {
         byte[] b = new byte[bytes];
@@ -82,6 +88,7 @@ public final class NodeProcessManager {
     private final AtomicLong runGeneration = new AtomicLong(0L);
 
     private volatile boolean stopping = false;
+    private volatile boolean permanentlyStopped = false;
     private volatile boolean extracting = false;
     private volatile boolean egressReady = false;
     private volatile boolean kraptorReady = false;
@@ -207,7 +214,7 @@ public final class NodeProcessManager {
         if (stampFile.isFile() && megaEntry.isFile() && certFile.isFile()) {
             String cur = readSmallText(stampFile).trim();
             String otaVer = otaVerFile.isFile() ? readSmallText(otaVerFile).trim() : "";
-            if (!otaVer.isEmpty() && ApkUpdater.compareSemver(otaVer, ApkUpdater.getInstalledVersion(appContext)) >= 0) {
+            if (!otaVer.isEmpty() && ApkUpdater.compareSemver(otaVer, ApkUpdater.getInstalledVersion(appContext)) > 0) {
                 LogBuffer.add("bundle", "OTA bundle active (v" + otaVer + ")");
                 return;
             }
@@ -300,7 +307,41 @@ public final class NodeProcessManager {
         File stampFile = new File(appRootDir, ".bundle_stamp");
         if (otaVerFile.exists()) otaVerFile.delete();
         if (stampFile.exists()) stampFile.delete();
+        for (String subdir : CODE_SUBDIRS) {
+            File dir = new File(appRootDir, subdir);
+            if (dir.isDirectory()) {
+                if (purgeDirPreserving(dir, subdir)) {
+                    dir.delete();
+                }
+            }
+        }
         ensureExtracted(this.stateCallback);
+    }
+
+    private static boolean purgeDirPreserving(File dir, String relPrefix) {
+        if (dir == null || !dir.exists()) return true;
+        File[] children = dir.listFiles();
+        boolean allDeleted = true;
+        if (children != null) {
+            for (File child : children) {
+                String rel = relPrefix.isEmpty() ? child.getName() : (relPrefix + "/" + child.getName());
+                if (child.isDirectory()) {
+                    boolean subEmpty = purgeDirPreserving(child, rel);
+                    if (subEmpty) {
+                        if (!child.delete()) allDeleted = false;
+                    } else {
+                        allDeleted = false;
+                    }
+                } else {
+                    if (PRESERVE_PATHS.contains(rel)) {
+                        allDeleted = false;
+                    } else {
+                        if (!child.delete()) allDeleted = false;
+                    }
+                }
+            }
+        }
+        return allDeleted;
     }
 
     public void writeUpdateStatus(boolean running, String stage, int percent, String message, boolean done, String error, String targetVersion) {
@@ -329,6 +370,10 @@ public final class NodeProcessManager {
     public void startAll(Runnable onStateChange) throws IOException {
         final long gen;
         synchronized (lifecycleLock) {
+            if (permanentlyStopped) {
+                this.stopping = true;
+                return;
+            }
             this.stateCallback = onStateChange;
             this.stopping = false;
             gen = this.runGeneration.incrementAndGet();
@@ -338,6 +383,7 @@ public final class NodeProcessManager {
             this.trhubReady = false;
             this.megaReady = false;
             this.restartCounts.clear();
+            tvPairToken = TvModePrefs.isTvLanAdminEnabled(appContext) ? generateRandomHex(16) : "";
         }
         notifyState();
 
@@ -354,32 +400,32 @@ public final class NodeProcessManager {
         if (!logDir.exists()) logDir.mkdirs();
 
         final boolean is32 = is32BitDevice();
-        if (stopping || gen != runGeneration.get()) return;
+        if (stopping || permanentlyStopped || gen != runGeneration.get()) return;
         Process pEgress = spawnNodeService("egress", new File(appRootDir, "egress"), "egress.mjs", is32 ? "--max-old-space-size=64" : "--max-old-space-size=96", gen);
         if (pEgress == null) return;
         egressReady = waitTcp(pEgress, egressPort, 10000);
         LogBuffer.add("egress", (egressReady ? "Ready on :" : "Failed/timed out on :") + egressPort);
         notifyState();
 
-        if (stopping || gen != runGeneration.get()) return;
+        if (stopping || permanentlyStopped || gen != runGeneration.get()) return;
         Process pKraptor = spawnNodeService("kraptor-bridge", new File(appRootDir, "kraptor-bridge"), "server.mjs", is32 ? "--max-old-space-size=96" : "--max-old-space-size=128", gen);
         if (pKraptor == null) return;
         kraptorReady = waitTcp(pKraptor, bridgePort, 14000);
         LogBuffer.add("kraptor-bridge", (kraptorReady ? "Ready on :" : "Failed/timed out on :") + bridgePort);
         notifyState();
 
-        if (stopping || gen != runGeneration.get()) return;
+        if (stopping || permanentlyStopped || gen != runGeneration.get()) return;
         Process pTrhub = spawnNodeService("trhub", new File(appRootDir, "trhub"), "hub.mjs", is32 ? "--max-old-space-size=128" : "--max-old-space-size=192", gen);
         if (pTrhub == null) return;
         trhubReady = waitHttp(pTrhub, "http://127.0.0.1:" + hubPort + "/en-repo/manifest.json", 20000) || waitTcp(pTrhub, hubPort, 2000);
         LogBuffer.add("trhub", (trhubReady ? "Ready on :" : "Failed/timed out on :") + hubPort);
         notifyState();
 
-        if (stopping || gen != runGeneration.get()) return;
+        if (stopping || permanentlyStopped || gen != runGeneration.get()) return;
         Process pMega = spawnNodeService("mega-bridge", new File(appRootDir, "mega-bridge"), "index.js", is32 ? "--max-old-space-size=224" : "--max-old-space-size=320", gen);
         if (pMega == null) return;
         megaReady = waitHttp(pMega, "http://127.0.0.1:17410/health", 25000);
-        if (!megaReady && !stopping && gen == runGeneration.get()) {
+        if (!megaReady && !stopping && !permanentlyStopped && gen == runGeneration.get()) {
             lastError = "mega-bridge :17410 yanit vermedi (loglari kontrol edin)";
             LogBuffer.add("mega-bridge", "ERROR: " + lastError);
         } else if (megaReady) {
@@ -405,14 +451,14 @@ public final class NodeProcessManager {
         final Process proc;
         final long startMs;
         synchronized (lifecycleLock) {
-            if (stopping || gen != runGeneration.get()) {
+            if (stopping || permanentlyStopped || gen != runGeneration.get()) {
                 return null;
             }
             stopProcessLocked(name);
             LogBuffer.add(name, "Starting " + scriptName + " (" + nodeOpts + ")");
             startMs = System.currentTimeMillis();
             proc = pb.start();
-            if (stopping || gen != runGeneration.get()) {
+            if (stopping || permanentlyStopped || gen != runGeneration.get()) {
                 try { destroyProcessForcibly(proc); } catch (Throwable ignored) {}
                 return null;
             }
@@ -469,7 +515,7 @@ public final class NodeProcessManager {
                 }
 
                 processes.remove(name, proc);
-                if (!stopping && gen == runGeneration.get()) {
+                if (!stopping && !permanentlyStopped && gen == runGeneration.get()) {
                     markReady(name, false);
                     LogBuffer.add(name, "Exited unexpectedly (code=" + code + ")");
                     notifyState();
@@ -484,12 +530,13 @@ public final class NodeProcessManager {
                             Thread.currentThread().interrupt();
                             return;
                         }
-                        if (!stopping && gen == runGeneration.get()) {
+                        if (!stopping && !permanentlyStopped && gen == runGeneration.get()) {
+                            readerThreads.remove(name, Thread.currentThread());
                             try {
                                 Process restarted = spawnNodeService(name, workDir, scriptName, nodeOpts, gen);
-                                if (restarted != null && !stopping && gen == runGeneration.get()) {
+                                if (restarted != null && !stopping && !permanentlyStopped && gen == runGeneration.get()) {
                                     boolean ok = waitForService(name);
-                                    if (!stopping && gen == runGeneration.get()) {
+                                    if (!stopping && !permanentlyStopped && gen == runGeneration.get()) {
                                         markReady(name, ok);
                                         notifyState();
                                     }
@@ -506,12 +553,12 @@ public final class NodeProcessManager {
         }, "lanettirr-log-" + name);
         reader.setDaemon(true);
         synchronized (lifecycleLock) {
-            if (stopping || gen != runGeneration.get()) {
+            if (stopping || permanentlyStopped || gen != runGeneration.get()) {
                 stopProcessLocked(name);
                 return null;
             }
             Thread prevReader = readerThreads.put(name, reader);
-            if (prevReader != null && prevReader != reader) {
+            if (prevReader != null && prevReader != reader && prevReader != Thread.currentThread()) {
                 prevReader.interrupt();
             }
         }
@@ -572,8 +619,8 @@ public final class NodeProcessManager {
         env.put("BB_DYN_MAX_PER_LANG", is32 ? "6" : "10");
         env.put("BB_DYN_MAX_TOTAL", is32 ? "20" : "32");
         env.put("UV_THREADPOOL_SIZE", is32 ? "8" : "12");
-        env.put("MEGA_PROV_CONC", is32 ? "14" : "18");
-        env.put("MEGA_HTTP_CONC", is32 ? "24" : "30");
+        env.put("MEGA_PROV_CONC", is32 ? "5" : "8");
+        env.put("MEGA_HTTP_CONC", is32 ? "16" : "24");
         env.put("MEGA_FFPROBE_CONC", is32 ? "1" : "2");
         env.put("EGRESS_CACHE_MB", "20");
         env.put("EGRESS_PREFETCH", "0");
@@ -600,6 +647,10 @@ public final class NodeProcessManager {
         if (TvModePrefs.isTvLanAdminEnabled(appContext)) {
             env.put("LAN_ACCESS", "1");
             env.put("LANETTIRR_TV_LAN_ADMIN", "1");
+            String token = tvPairToken;
+            if (token != null && !token.isEmpty()) {
+                env.put("LANETTIRR_TV_PAIR_TOKEN", token);
+            }
         } else if (TvModePrefs.isTvMode(appContext)) {
             env.put("LAN_ACCESS", "0");
         }
@@ -634,20 +685,72 @@ public final class NodeProcessManager {
         return out;
     }
 
+    public void markDestroyed() {
+        synchronized (lifecycleLock) {
+            permanentlyStopped = true;
+            stopping = true;
+            runGeneration.incrementAndGet();
+            tvPairToken = "";
+        }
+    }
+
     public void stopAll() {
         synchronized (lifecycleLock) {
             stopping = true;
             runGeneration.incrementAndGet();
+            tvPairToken = "";
             for (Thread t : readerThreads.values()) {
                 if (t != null) t.interrupt();
             }
             readerThreads.clear();
+            Map<String, Process> toStop = new LinkedHashMap<>();
             String[] order = new String[]{"mega-bridge", "trhub", "kraptor-bridge", "egress"};
             for (String name : order) {
-                stopProcessLocked(name);
+                Process p = processes.remove(name);
+                if (p != null) toStop.put(name, p);
             }
             for (String name : processes.keySet().toArray(new String[0])) {
-                stopProcessLocked(name);
+                Process p = processes.remove(name);
+                if (p != null) toStop.put(name, p);
+            }
+            for (Process p : toStop.values()) {
+                try { p.destroy(); } catch (Throwable ignored) {}
+            }
+            long deadline = System.currentTimeMillis() + 1500L;
+            for (Process p : toStop.values()) {
+                if (!isProcessAlive(p)) continue;
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0L) break;
+                try {
+                    waitForProcess(p, rem);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                } catch (Throwable ignored) {}
+            }
+            boolean anyForced = false;
+            for (Process p : toStop.values()) {
+                if (isProcessAlive(p)) {
+                    anyForced = true;
+                    try { destroyProcessForcibly(p); } catch (Throwable ignored) {}
+                }
+            }
+            if (anyForced) {
+                long forceDeadline = System.currentTimeMillis() + 400L;
+                for (Process p : toStop.values()) {
+                    if (!isProcessAlive(p)) continue;
+                    long rem = forceDeadline - System.currentTimeMillis();
+                    if (rem <= 0L) break;
+                    try {
+                        waitForProcess(p, rem);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    } catch (Throwable ignored) {}
+                }
+            }
+            for (String name : toStop.keySet()) {
+                LogBuffer.add(name, "Stopped");
             }
             egressReady = false;
             kraptorReady = false;
@@ -709,20 +812,20 @@ public final class NodeProcessManager {
 
     private boolean waitTcp(Process proc, int port, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
-        while (!stopping && System.currentTimeMillis() < deadline) {
+        while (!stopping && !permanentlyStopped && System.currentTimeMillis() < deadline) {
             if (proc != null && !isProcessAlive(proc)) return false;
             try (Socket s = new Socket()) {
                 s.connect(new InetSocketAddress("127.0.0.1", port), 350);
                 return true;
             } catch (IOException ignored) {}
-            try { Thread.sleep(250); } catch (InterruptedException e) { return false; }
+            try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
         }
         return false;
     }
 
     private boolean waitHttp(Process proc, String urlStr, long timeoutMs) {
         long deadline = System.currentTimeMillis() + timeoutMs;
-        while (!stopping && System.currentTimeMillis() < deadline) {
+        while (!stopping && !permanentlyStopped && System.currentTimeMillis() < deadline) {
             if (proc != null && !isProcessAlive(proc)) return false;
             HttpURLConnection c = null;
             try {
@@ -736,7 +839,7 @@ public final class NodeProcessManager {
             } finally {
                 if (c != null) c.disconnect();
             }
-            try { Thread.sleep(350); } catch (InterruptedException e) { return false; }
+            try { Thread.sleep(350); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
         }
         return false;
     }

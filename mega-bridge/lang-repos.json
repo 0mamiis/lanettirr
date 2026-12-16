@@ -60,7 +60,7 @@
       },
       {
         "name": "CS3 Multilingual ES",
-        "url": "https://raw.githubusercontent.com/mehmet0303-g/cloudstream-extensions-multilingual/builds/plugins.json"
+        "url": "https://raw.githubusercontent.com/mehmet0303-g/cloudstream-extensions-multilingual/builds/repo.json"
       }
     ]
   },
@@ -239,11 +239,11 @@
     "cs3Repos": [
       {
         "name": "doGiors IT CS3",
-        "url": "https://raw.githubusercontent.com/doGior/doGiorsHadEnough/builds/plugins.json"
+        "url": "https://raw.githubusercontent.com/doGior/doGiorsHadEnough/builds/repo.json"
       },
       {
         "name": "ItaliaInStreaming CS3",
-        "url": "https://raw.githubusercontent.com/Foxu89/ItaliaInStreaming/builds/plugins.json"
+        "url": "https://raw.githubusercontent.com/Foxu89/ItaliaInStreaming/builds/repo.json"
       }
     ]
   },
@@ -290,7 +290,7 @@
     "cs3Repos": [
       {
         "name": "CS Gate PT-BR",
-        "url": "https://raw.githubusercontent.com/adsverify9954/cs-gate-extension/builds/plugins.json"
+        "url": "https://raw.githubusercontent.com/adsverify9954/cs-gate-extension/builds/repo.json"
       }
     ]
   },

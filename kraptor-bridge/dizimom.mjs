@@ -27,18 +27,23 @@ async function req(url, { form, referer, headers = {} } = {}) {
 	return { status: r.status, text: r.body.toString("utf8"), url: r.finalUrl || url };
 }
 
+export const MAIN = "https://www.dizidad.com";
+
 let BASE = null;
 async function base() {
 	if (BASE) return BASE;
-	try { const r = await req("https://www.dizimom.bid/"); BASE = new URL(r.url).origin; } catch {}
-	return (BASE = BASE || "https://www.dizidad.com");
+	try {
+		const r = await req(MAIN + "/", { referer: MAIN + "/" });
+		if (r.status >= 200 && r.status < 400 && r.url) BASE = new URL(r.url).origin;
+	} catch {}
+	return (BASE = BASE || MAIN);
 }
 
 const decode = (s) => s.replace(/&amp;/g, "&").replace(/&#0?39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&#8217;/g, "'").replace(/&#8211;/g, "-").trim();
 
 export async function search(query) {
 	const b = await base();
-	const r = await req(b + "/?s=" + encodeURIComponent(query));
+	const r = await req(b + "/?s=" + encodeURIComponent(query), { referer: b + "/" });
 	const out = [], seen = new Set();
 	for (const m of r.text.matchAll(/categorytitle[\s\S]{0,300}?href="([^"]+)"[^>]*>([^<]+)/g)) {
 		const url = m[1]; if (seen.has(url)) continue; seen.add(url);
@@ -51,7 +56,8 @@ export async function search(query) {
 }
 
 export async function episodes(seriesUrl) {
-	const r = await req(seriesUrl);
+	const b = await base();
+	const r = await req(seriesUrl, { referer: b + "/" });
 	const out = [];
 	for (const m of r.text.matchAll(/bolumust[\s\S]{0,500}?href="([^"]+)"[\s\S]{0,400}?baslik">([^<]+)/g)) {
 		const name = decode(m[2]);
@@ -96,13 +102,13 @@ async function extract(iframe, referer) {
 
 export async function streams(episodeUrl) {
 	const b = await base();
-	const page = await req(episodeUrl);
+	const page = await req(episodeUrl, { referer: b + "/" });
 	const iframes = [];
 	const main = page.text.match(/<div class="video">[\s\S]{0,600}?<iframe[^>]*src="([^"]+)"/)?.[1] || page.text.match(/<iframe[^>]*src="([^"]+)"/)?.[1];
 	if (main) iframes.push(main);
 	for (const m of page.text.matchAll(/<div class="sources">([\s\S]*?)<\/div>/g)) {
 		for (const a of m[1].matchAll(/href="([^"]+)"/g)) {
-			try { const srcUrl = new URL(a[1], episodeUrl).href; const p = await req(srcUrl); const f = p.text.match(/<iframe[^>]*src="([^"]+)"/)?.[1]; if (f && !iframes.includes(f)) iframes.push(f); } catch {}
+			try { const srcUrl = new URL(a[1], episodeUrl).href; const p = await req(srcUrl, { referer: episodeUrl }); const f = p.text.match(/<iframe[^>]*src="([^"]+)"/)?.[1]; if (f && !iframes.includes(f)) iframes.push(f); } catch {}
 		}
 	}
 	const out = [];

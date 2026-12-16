@@ -18,6 +18,8 @@ const MAX_TOTAL_LOG_BYTES = 180 * 1024;
 const MAX_METRIC_KEYS = 50;
 const MAX_PERIOD_DIAG_EVENTS = 50;
 const MAX_LIFETIME_DIAG_EVENTS = 80;
+const STATE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const STATE_DEBOUNCE_MS = 1500;
 
 const TARGET_LOG_FILES = [
   'mega-bridge.out.log',
@@ -54,14 +56,30 @@ function sanitizeLogText(input) {
   out = out.replace(/(\bhttps?:\/\/)([^:@\/\s"'<>]+):([^@\/\s"'<>]+)@/gi, '$1<redacted>:<redacted>@');
   // Local proxy base64 tokens
   out = out.replace(/\/p\/[A-Za-z0-9_.+=-]{16,}(\/)?/g, '/p/<redacted>$1');
+  // Encoded user config path segments (/c/<cfg>/...) which may embed Debrid keys (tordbk, torov)
+  out = out.replace(/(\/c\/)([^\/\s"'<>?]+)(\/)?/g, '$1<redacted>$3');
+  // TV pairing codes and TV session cookies
+  out = out.replace(/([?&]pair=)[0-9a-f]{12,}/gi, '$1<redacted>');
+  out = out.replace(/(\blanettirr_tv_sess=)[^;\s"'<>]+/gi, '$1<redacted>');
   // Secret query params (including Debrid keys & torrent override tokens)
   out = out.replace(/(\b(?:key|[A-Za-z0-9_-]*(?:api[_-]?key|[_-]key|token|auth|cookie|pass(?:word)?|secret|session|jwt)|tordbk|torov|realdebrid|alldebrid|premiumize|torbox|debridlink|easydebrid|offcloud|putio|debrider|highway)(?:=|%3D))([^&|\s"'<>\/]+)/gi, '$1<redacted>');
   // Encoded config path segments on torrent addon hosts (may embed Debrid keys)
   out = out.replace(/(https?:\/\/(?:meteorfortheweebs\.midnightignite\.me|torrentsdb\.com|supreme\.aqvenr\.workers\.dev)\/)([A-Za-z0-9_.+%=\-]{12,})(\/)/gi, '$1<redacted>$3');
+  // Long path-embedded base64url/hex Debrid or config segments (>= 32 chars) on custom torrent addon URLs
+  out = out.replace(/(https?:\/\/[^\/\s"'<>]+\/)([A-Za-z0-9_~%+=\-]{32,})(\/)/gi, '$1<redacted>$3');
+  out = out.replace(/(https?:\/\/[^\/\s"'<>]+\/[^\s"'<>]*\/)([A-Za-z0-9_~%+=\-]{32,})(\/(?:manifest\.json|stream|catalog|meta|subtitles|configure)\b)/gi, '$1<redacted>$3');
   // Authorization / Cookie / Set-Cookie headers
   out = out.replace(/(\b(?:Authorization|Cookie|Set-Cookie)\s*:\s*)([^\r\n]+)/gi, '$1<redacted>');
-  // Bearer tokens
+  // Internal auth headers (X-Lanettirr-Token, X-CS-Host-Token, X-Egress-Token)
+  out = out.replace(/(\bX-(?:Lanettirr|CS-Host|Egress)-Token["']?\s*[:=]\s*["']?)([^\r\n"'&\s,;}]+)/gi, '$1<redacted>');
+  // Bearer and Basic credentials
   out = out.replace(/(\bBearer\s+)[A-Za-z0-9._~+\/=-]{8,}/gi, '$1<redacted>');
+  out = out.replace(/(\bBasic\s+)[A-Za-z0-9+\/=]{6,}/gi, '$1<redacted>');
+  // Private IPv4-mapped IPv6 (must run before IPv4 redaction so ::ffff: prefix is removed too)
+  out = out.replace(/(?:(?:\b0{1,4}:){5}|::)ffff:(?:192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b/gi, '<private-ip>');
+  // IPv6 ULA (fc00::/7) and link-local (fe80::/10) addresses
+  out = out.replace(/\bf[cd][0-9a-f]{2}:[0-9a-f]*:[0-9a-f:]*(?:%[A-Za-z0-9._-]+)?(?![0-9a-f:])/gi, '<private-ip>');
+  out = out.replace(/\bfe[89ab][0-9a-f]:[0-9a-f]*:[0-9a-f:]*(?:%[A-Za-z0-9._-]+)?(?![0-9a-f:])/gi, '<private-ip>');
   // Private LAN / Tailscale IPv4 addresses (keep 127.0.0.1)
   out = out.replace(/\b192\.168\.\d{1,3}\.\d{1,3}\b/g, '<private-ip>');
   out = out.replace(/\b10\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/g, '<private-ip>');
@@ -162,6 +180,154 @@ function createTelemetryManager(opts = {}) {
   let period = makeMetricBucket();
   const lifetimeDiagEvents = [];
   let periodDiagEvents = [];
+
+  const explicitStateFile = typeof opts.stateFile === 'string' && opts.stateFile.trim() ? opts.stateFile.trim() : '';
+  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
+  const persistEnabled = explicitStateFile
+    ? (opts.persist !== false)
+    : (opts.persist !== false && !isTestEnv && typeof opts.dataDir === 'string' && Boolean(opts.dataDir.trim()));
+  const stateFilePath = explicitStateFile
+    || (persistEnabled ? path.join(opts.dataDir.trim(), 'telemetry-state.json') : '');
+  const stateDebounceMs = (Number.isFinite(opts.persistDebounceMs) && opts.persistDebounceMs >= 0)
+    ? opts.persistDebounceMs
+    : STATE_DEBOUNCE_MS;
+
+  let persistTimer = null;
+  let persistDirty = false;
+  let persistInFlight = null;
+
+  function buildPersistedRingSnapshot() {
+    return {
+      version: 1,
+      savedAt: Date.now(),
+      hubRequests: metrics.hubRequests,
+      hubErrors: metrics.hubErrors,
+      zeroStreamRequests: metrics.zeroStreamRequests,
+      totalStreamsReturned: metrics.totalStreamsReturned,
+      providerErrors: Object.assign({}, metrics.providerErrors),
+      muxEvents: Object.assign({}, metrics.muxEvents),
+      recentEvents: lifetimeDiagEvents.slice(-MAX_LIFETIME_DIAG_EVENTS),
+    };
+  }
+
+  function loadPersistedRingState() {
+    if (!persistEnabled || !stateFilePath) return;
+    try {
+      const raw = fs.readFileSync(stateFilePath, 'utf8');
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object') return;
+      const savedAt = Number(data.savedAt);
+      if (!Number.isFinite(savedAt) || savedAt <= 0) return;
+      const ageMs = Date.now() - savedAt;
+      if (ageMs > STATE_MAX_AGE_MS || ageMs < -60 * 1000) return;
+      if (Number.isFinite(data.hubRequests) && data.hubRequests > 0) {
+        metrics.hubRequests = Math.round(data.hubRequests);
+      }
+      if (Number.isFinite(data.hubErrors) && data.hubErrors > 0) {
+        metrics.hubErrors = Math.round(data.hubErrors);
+      }
+      if (Number.isFinite(data.zeroStreamRequests) && data.zeroStreamRequests > 0) {
+        metrics.zeroStreamRequests = Math.round(data.zeroStreamRequests);
+      }
+      if (Number.isFinite(data.totalStreamsReturned) && data.totalStreamsReturned > 0) {
+        metrics.totalStreamsReturned = Math.round(data.totalStreamsReturned);
+      }
+      if (data.providerErrors && typeof data.providerErrors === 'object') {
+        for (const [k, v] of Object.entries(data.providerErrors).slice(0, MAX_METRIC_KEYS)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            const cleanK = sanitizeProviderName(k).slice(0, 48);
+            if (cleanK) metrics.providerErrors[cleanK] = Math.round(v);
+          }
+        }
+      }
+      if (data.muxEvents && typeof data.muxEvents === 'object') {
+        for (const [k, v] of Object.entries(data.muxEvents).slice(0, MAX_METRIC_KEYS)) {
+          if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+            const cleanK = String(k || '').trim().slice(0, 48);
+            if (cleanK) metrics.muxEvents[cleanK] = Math.round(v);
+          }
+        }
+      }
+      if (Array.isArray(data.recentEvents)) {
+        const items = data.recentEvents.slice(-MAX_LIFETIME_DIAG_EVENTS);
+        for (const ev of items) {
+          if (!ev || typeof ev !== 'object' || typeof ev.kind !== 'string') continue;
+          const cleanKind = ev.kind.trim().slice(0, 32);
+          if (!cleanKind) continue;
+          const item = {
+            t: typeof ev.t === 'string' ? ev.t.slice(0, 40) : new Date(savedAt).toISOString(),
+            kind: cleanKind,
+          };
+          if (typeof ev.slug === 'string' && ev.slug) item.slug = ev.slug.trim().slice(0, 16);
+          if (typeof ev.provider === 'string' && ev.provider) {
+            const cp = sanitizeProviderName(ev.provider).slice(0, 64);
+            if (cp) item.provider = cp;
+          }
+          if (typeof ev.media === 'string' && ev.media) item.media = sanitizeLogText(ev.media.trim()).slice(0, 64);
+          if (Number.isFinite(ev.ms) && ev.ms >= 0) item.ms = Math.round(ev.ms);
+          if (Number.isInteger(ev.status) && ev.status > 0) item.status = ev.status;
+          if (typeof ev.msg === 'string' && ev.msg) item.msg = sanitizeLogText(ev.msg.trim()).slice(0, 180);
+          lifetimeDiagEvents.push(item);
+        }
+      }
+    } catch {}
+  }
+
+  async function writePersistedRingStateNow() {
+    if (!persistEnabled || !stateFilePath) return false;
+    persistDirty = false;
+    const payload = JSON.stringify(buildPersistedRingSnapshot());
+    const dir = path.dirname(stateFilePath);
+    const tmpPath = stateFilePath + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
+    try {
+      await fs.promises.mkdir(dir, { recursive: true });
+      await fs.promises.writeFile(tmpPath, payload, 'utf8');
+      await fs.promises.rename(tmpPath, stateFilePath);
+      return true;
+    } catch {
+      try { await fs.promises.unlink(tmpPath); } catch {}
+      return false;
+    }
+  }
+
+  function flushPersistedState() {
+    if (!persistEnabled || !stateFilePath) return Promise.resolve(false);
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    const run = async () => {
+      if (persistInFlight) {
+        await persistInFlight.catch(() => {});
+      }
+      let ok = await writePersistedRingStateNow();
+      while (persistDirty) {
+        ok = await writePersistedRingStateNow();
+      }
+      return ok;
+    };
+    const p = run();
+    persistInFlight = p;
+    p.finally(() => {
+      if (persistInFlight === p) persistInFlight = null;
+    });
+    return p;
+  }
+
+  function schedulePersistRingState() {
+    if (!persistEnabled || !stateFilePath) return;
+    persistDirty = true;
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      if (persistDirty) {
+        flushPersistedState().catch(() => {});
+      }
+    }, stateDebounceMs);
+    if (typeof persistTimer.unref === 'function') persistTimer.unref();
+  }
+
+  loadPersistedRingState();
 
   function getIngestConfig() {
     return resolveIngestUrl(ingestOverride);
@@ -268,6 +434,7 @@ function createTelemetryManager(opts = {}) {
         b.hubMsBySlug[sk].c += 1;
       }
     }
+    schedulePersistRingState();
   }
 
   function recordFeatureRequest(feature, count = 1) {
@@ -300,11 +467,13 @@ function createTelemetryManager(opts = {}) {
     const clean = sanitizeProviderName(kind);
     incrementBoundedMap(metrics.providerErrors, clean);
     incrementBoundedMap(period.providerErrors, clean);
+    schedulePersistRingState();
   }
 
   function recordMuxEvent(kind) {
     incrementBoundedMap(metrics.muxEvents, kind);
     incrementBoundedMap(period.muxEvents, kind);
+    schedulePersistRingState();
   }
 
   function recordDiagEvent({ kind, slug, provider, media, ms, status, msg } = {}) {
@@ -327,6 +496,7 @@ function createTelemetryManager(opts = {}) {
     if (lifetimeDiagEvents.length > MAX_LIFETIME_DIAG_EVENTS) lifetimeDiagEvents.shift();
     periodDiagEvents.push(item);
     if (periodDiagEvents.length > MAX_PERIOD_DIAG_EVENTS) periodDiagEvents.shift();
+    schedulePersistRingState();
   }
 
   function snapshotFromBucket(b, includeExtraMux) {
@@ -380,6 +550,10 @@ function createTelemetryManager(opts = {}) {
 
   function getMetricsSnapshot() {
     return snapshotFromBucket(metrics, true);
+  }
+
+  function getRecentEvents() {
+    return lifetimeDiagEvents.slice(-MAX_LIFETIME_DIAG_EVENTS);
   }
 
   function findLogFiles() {
@@ -770,6 +944,7 @@ function createTelemetryManager(opts = {}) {
     if (startupTimer) { clearTimeout(startupTimer); startupTimer = null; }
     if (periodicTimer) { clearInterval(periodicTimer); periodicTimer = null; }
     if (consentTimer) { clearTimeout(consentTimer); consentTimer = null; }
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
   }
 
   function getUiState() {
@@ -798,6 +973,8 @@ function createTelemetryManager(opts = {}) {
     recordMuxEvent,
     recordDiagEvent,
     getMetricsSnapshot,
+    getRecentEvents,
+    flushPersistedState,
     collectSanitizedLogs,
     getLogFilesSummary,
     setConsent,

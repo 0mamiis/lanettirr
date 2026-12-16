@@ -1,6 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -848,4 +849,561 @@ test('Tier-1 EN providers stay ahead of untried generic providers after 1-2 empt
   };
   assert.equal(bridge.hasHubLangDub(enWithSub, 'en'), true);
   assert.equal(bridge.hasHubLangDub({ name: '1080p · Turkish Sub · DiziBox', title: 'Turkish Sub', _origLang: 'en', _subLangs: ['tr'] }, 'tr'), false);
+});
+
+test('Tier-0 4K EN providers beat slower Tier-1 providers on cold scan', () => {
+  const s4k = bridge.providerPriorityScore({ meta: { id: '4khdhub', name: '4KHDHub' } });
+  const sMn = bridge.providerPriorityScore({ meta: { id: 'movienerds', name: 'MovieNerds' } });
+  const sMm = bridge.providerPriorityScore({ meta: { id: 'multimovies', name: 'MultiMovies' } });
+  const sGen = bridge.providerPriorityScore({ meta: { id: 'untested-generic-site', name: 'UntestedGeneric' } });
+  assert.ok(sMn < sMm, 'Tier-0 4K providers should precede slower Tier-1 providers');
+  assert.ok(s4k < sGen, '4khdhub should remain ahead of generic untried providers');
+  assert.ok(sMm < sGen, 'Tier-1 providers should precede generic untried providers');
+});
+
+test('framextv is prioritized as Tier-0 4K EN and native Turkish survives dubOnly while 206 Content-Length does not fake bitrate', () => {
+  const pFrame = { meta: { id: 'framextv', name: 'FrameXTV' } };
+  const pMm = { meta: { id: 'multimovies', name: 'MultiMovies' } };
+  assert.equal(bridge.isColdTier04kEn(pFrame), true);
+  assert.ok(bridge.providerPriorityScore(pFrame) < bridge.providerPriorityScore(pMm));
+
+  assert.equal(
+    bridge.hasHubLangDub({ name: '1080p · Turkish · DiziPal', title: 'Esref Tek S01E01', _origLang: 'tr' }, 'tr'),
+    true
+  );
+
+  const mkRes = (status, hdrs) => ({
+    status,
+    headers: { get: (k) => hdrs[String(k).toLowerCase()] ?? null },
+  });
+  assert.equal(bridge.sizeFromHeaders(mkRes(206, { 'content-length': '65536' })), null);
+  assert.equal(bridge.sizeFromHeaders(mkRes(206, { 'content-range': 'bytes 0-65535/*', 'content-length': '65536' })), null);
+  assert.equal(bridge.sizeFromHeaders(mkRes(206, { 'content-range': 'bytes 0-65535/4200000', 'content-length': '65536' })), 4200000);
+  assert.equal(bridge.sizeFromHeaders(mkRes(200, { 'content-length': '4200000' })), 4200000);
+});
+
+test('GET /manifest.json responds immediately without blocking on ensureProviders', async () => {
+  const server = http.createServer(bridge.handleHttpRequest);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const t0 = Date.now();
+    const res = await new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: '/saved/manifest.json', method: 'GET' }, r => {
+        let body = '';
+        r.setEncoding('utf8');
+        r.on('data', chunk => { body += chunk; });
+        r.on('end', () => resolve({ status: r.statusCode, body }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    const elapsedMs = Date.now() - t0;
+    assert.equal(res.status, 200);
+    const man = JSON.parse(res.body);
+    assert.ok(Array.isArray(man.resources) && man.resources.some(r => (typeof r === 'object' ? r.name : r) === 'stream'));
+    assert.ok(elapsedMs < 1500, 'manifest.json should respond immediately, took ' + elapsedMs + 'ms');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('mega-bridge applies tightened 32-bit low-memory scan concurrency and provider caps', () => {
+  const idxPath = path.resolve(process.cwd(), 'mega-bridge/index.js');
+  const snippet = 'const b = require(' + JSON.stringify(idxPath) + '); console.log(JSON.stringify(b.getRuntimeTuning()));';
+  const run = spawnSync(
+    process.execPath,
+    ['-e', snippet],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        LANETTIRR_NO_AUTOSTART: '1',
+        NODE_ENV: 'test',
+        IS_LOW_MEM: '1',
+        IS_ANDROID_APK: '1',
+        MEGA_FORCE_32BIT: '1',
+        MEGA_PROV_CONC: '12',
+        MEGA_EMPTY_PROV_CAP_MS: '',
+        MEGA_COLD_PROV_CAP_MS: '',
+        MEGA_TIER1_COLD_CAP_MS: '',
+      },
+    }
+  );
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const tuning = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
+  assert.equal(tuning.IS_LOW_MEM, true);
+  assert.equal(tuning.IS_32BIT_ARCH, true);
+  assert.equal(tuning.DEFAULT_PROV_CONC, 5);
+  assert.equal(tuning.MAX_PROV_CONC, 5);
+  assert.equal(tuning.EMPTY_PROV_CAP_MS, 3500);
+  assert.equal(tuning.COLD_PROV_CAP_MS, 5000);
+  assert.equal(tuning.TIER1_COLD_CAP_MS, 8500);
+});
+
+test('Contract #2 / SEC-3: TV LAN admin requires QR pairing cookie with HttpOnly SameSite=Lax and rejects unpaired LAN peers', async () => {
+  const prevLan = process.env.LANETTIRR_TV_LAN_ADMIN;
+  const prevPair = process.env.LANETTIRR_TV_PAIR_TOKEN;
+  const pairToken = 'tvpairtoken_0123456789abcdef';
+  process.env.LANETTIRR_TV_LAN_ADMIN = '1';
+  process.env.LANETTIRR_TV_PAIR_TOKEN = pairToken;
+  const runMockReq = async (urlPath, headers = {}, remoteAddress = '192.168.1.50') => {
+    let status = 0;
+    let resHeaders = {};
+    const chunks = [];
+    const req = {
+      method: 'GET',
+      url: urlPath,
+      headers: { host: '192.168.1.10:17410', ...headers },
+      socket: { remoteAddress },
+    };
+    const res = {
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code, hdrs = {}) {
+        status = code;
+        resHeaders = {};
+        for (const [k, v] of Object.entries(hdrs)) resHeaders[k.toLowerCase()] = v;
+        this.headersSent = true;
+      },
+      end(chunk) {
+        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+        this.writableEnded = true;
+      },
+      on() {},
+      once() {},
+      removeListener() {},
+    };
+    await bridge.handleHttpRequest(req, res);
+    return { status, headers: resHeaders, body: Buffer.concat(chunks).toString('utf8') };
+  };
+  try {
+    const unpairedReq = {
+      method: 'GET',
+      headers: { host: '192.168.1.10:17410' },
+      socket: { remoteAddress: '192.168.1.50' },
+    };
+    assert.equal(bridge.isAdminAuthenticated(unpairedReq), false);
+    assert.equal(bridge.isAdminRemoteAllowed(unpairedReq), false);
+
+    const rUnpaired = await runMockReq('/configure');
+    assert.equal(rUnpaired.status, 401);
+
+    const rBadPair = await runMockReq('/configure?pair=wrong_token_value');
+    assert.equal(rBadPair.status, 403);
+    assert.equal(rBadPair.headers['set-cookie'], undefined);
+
+    const rGoodPair = await runMockReq('/configure?pair=' + pairToken);
+    assert.equal(rGoodPair.status, 302);
+    assert.equal(rGoodPair.headers.location, '/configure');
+    const setCookie = String(rGoodPair.headers['set-cookie'] || '');
+    assert.match(setCookie, /^lanettirr_tv_sess=[^;]+/);
+    assert.match(setCookie, /;\s*HttpOnly\b/i);
+    assert.match(setCookie, /;\s*SameSite=Lax\b/i);
+    assert.match(setCookie, /;\s*Path=\//i);
+
+    const cookiePair = setCookie.split(';')[0];
+    const pairedReq = {
+      method: 'GET',
+      headers: { host: '192.168.1.10:17410', cookie: cookiePair },
+      socket: { remoteAddress: '192.168.1.50' },
+    };
+    assert.equal(bridge.isAdminAuthenticated(pairedReq), true);
+    assert.equal(bridge.isAdminRemoteAllowed(pairedReq), true);
+
+    const tamperedReq = {
+      method: 'GET',
+      headers: { host: '192.168.1.10:17410', cookie: cookiePair + 'x' },
+      socket: { remoteAddress: '192.168.1.50' },
+    };
+    assert.equal(bridge.isAdminAuthenticated(tamperedReq), false);
+    assert.equal(bridge.isAdminRemoteAllowed(tamperedReq), false);
+
+    const proxiedReq = {
+      method: 'GET',
+      headers: { host: '192.168.1.10:17410', cookie: cookiePair, 'x-forwarded-for': '203.0.113.5' },
+      socket: { remoteAddress: '192.168.1.50' },
+    };
+    assert.equal(bridge.isAdminAuthenticated(proxiedReq), false);
+
+    const rPairedPage = await runMockReq('/configure', { cookie: cookiePair });
+    assert.equal(rPairedPage.status, 200);
+
+    assert.equal(
+      bridge.redactSensitiveUrlForLog('/configure?pair=' + pairToken + '&uilang=tr'),
+      '/configure?pair=<redacted>&uilang=tr'
+    );
+  } finally {
+    if (prevLan === undefined) delete process.env.LANETTIRR_TV_LAN_ADMIN;
+    else process.env.LANETTIRR_TV_LAN_ADMIN = prevLan;
+    if (prevPair === undefined) delete process.env.LANETTIRR_TV_PAIR_TOKEN;
+    else process.env.LANETTIRR_TV_PAIR_TOKEN = prevPair;
+  }
+});
+
+test('Contract #4: fetchCsHostProviders and getCsHostDynProviders both send X-CS-Host-Token and honor BB_PORT', async () => {
+  const seenTokens = [];
+  const csServer = http.createServer((req, res) => {
+    if (req.url === '/providers') {
+      seenTokens.push(String(req.headers['x-cs-host-token'] || ''));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify([{ name: 'DynProv', plugin: 'DynProv', scope: 'dyn', status: 1 }]));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(resolve => csServer.listen(0, '127.0.0.1', resolve));
+  const { port } = csServer.address();
+  const prevCsPort = process.env.CS_PORT;
+  const prevBbPort = process.env.BB_PORT;
+  const prevCsUrl = process.env.CS_HOST_URL;
+  const prevTok = process.env.CS_HOST_TOKEN;
+  delete process.env.CS_PORT;
+  process.env.BB_PORT = String(port);
+  process.env.CS_HOST_URL = 'http://127.0.0.1:' + port;
+  process.env.CS_HOST_TOKEN = 'cs_shared_secret_tok';
+  try {
+    const list1 = await bridge.fetchCsHostProviders(2000);
+    assert.ok(Array.isArray(list1) && list1.length === 1 && list1[0].name === 'DynProv');
+    const list2 = await bridge.getCsHostDynProviders({ force: true });
+    assert.ok(Array.isArray(list2) && list2.length === 1 && list2[0].name === 'DynProv');
+    assert.deepEqual(seenTokens, ['cs_shared_secret_tok', 'cs_shared_secret_tok']);
+  } finally {
+    if (prevCsPort === undefined) delete process.env.CS_PORT; else process.env.CS_PORT = prevCsPort;
+    if (prevBbPort === undefined) delete process.env.BB_PORT; else process.env.BB_PORT = prevBbPort;
+    if (prevCsUrl === undefined) delete process.env.CS_HOST_URL; else process.env.CS_HOST_URL = prevCsUrl;
+    if (prevTok === undefined) delete process.env.CS_HOST_TOKEN; else process.env.CS_HOST_TOKEN = prevTok;
+    await new Promise(resolve => csServer.close(resolve));
+  }
+});
+
+test('SEC-2b: rewritePlaylist refuses to sign internal, loopback, or private URIs when outer srcUrl is external', () => {
+  const hostilePlaylist = [
+    '#EXTM3U',
+    '#EXT-X-TARGETDURATION:6',
+    '#EXT-X-KEY:METHOD=AES-128,URI="http://127.0.0.1:7100/internal/stream/secret.key"',
+    '#EXT-X-MAP:URI="http://169.254.169.254/latest/meta-data/"',
+    '#EXTINF:4.0,',
+    'http://127.0.0.1:7100/internal/stream/0.ts',
+    '#EXTINF:4.0,',
+    'http://localhost:7000/api/backup',
+    '#EXTINF:4.0,',
+    'http://192.168.1.1/private.ts',
+    '#EXTINF:4.0,',
+    'http://[::1]:7000/px/loopback.ts',
+    '#EXTINF:4.0,',
+    'https://cdn.example/public-seg.ts',
+  ].join('\n');
+  const rewritten = bridge.rewritePlaylist(hostilePlaylist, 'https://cdn.example/playlist.m3u8', {}, 'http://127.0.0.1:17410');
+  const tokens = [...rewritten.matchAll(/\/p\/([^/\s"]+)\//g)].map(m => bridge.verifyProxyToken(m[1]));
+  assert.equal(tokens.length, 1, 'only the single public segment should be signed');
+  assert.equal(tokens[0].u, 'https://cdn.example/public-seg.ts');
+  assert.doesNotMatch(rewritten, /127\.0\.0\.1:7100|169\.254\.169\.254|localhost:7000|192\.168\.1\.1|\[::1\]/);
+
+  // Internal hub source playlists may still rewrite internal hub targets
+  const internalPl = '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:4.0,\nhttp://127.0.0.1:7100/stream/seg0.ts';
+  const internalOut = bridge.rewritePlaylist(internalPl, 'http://127.0.0.1:7100/stream/master.m3u8', {}, 'http://127.0.0.1:17410');
+  const internalToks = [...internalOut.matchAll(/\/p\/([^/\s"]+)\//g)].map(m => bridge.verifyProxyToken(m[1]));
+  assert.equal(internalToks.length, 1);
+  assert.equal(internalToks[0].u, 'http://127.0.0.1:7100/stream/seg0.ts');
+});
+
+test('SEC-4: isAllowedAdminHost rejects wildcard cloudflare/shared suffixes and isDirectLoopback rejects DNS-rebound Host headers', () => {
+  const prevPub = process.env.LANETTIRR_PUBLIC_HOST;
+  delete process.env.LANETTIRR_PUBLIC_HOST;
+  try {
+    assert.equal(bridge.isAllowedAdminHost('localhost'), true);
+    assert.equal(bridge.isAllowedAdminHost('127.0.0.1'), true);
+    assert.equal(bridge.isAllowedAdminHost('::1'), true);
+    assert.equal(bridge.isAllowedAdminHost('evil.trycloudflare.com'), false);
+    assert.equal(bridge.isAllowedAdminHost('evil.ts.net'), false);
+    assert.equal(bridge.isAllowedAdminHost('printer.local'), false);
+    assert.equal(bridge.isAllowedAdminHost('attacker.com'), false);
+
+    process.env.LANETTIRR_PUBLIC_HOST = 'my-exact-tunnel.example.com';
+    assert.equal(bridge.isAllowedAdminHost('my-exact-tunnel.example.com'), true);
+    assert.equal(bridge.isAllowedAdminHost('other.example.com'), false);
+
+    assert.equal(
+      bridge.isDirectLoopback({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:17410' } }),
+      true
+    );
+    assert.equal(
+      bridge.isDirectLoopback({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost:17410' } }),
+      true
+    );
+    assert.equal(
+      bridge.isDirectLoopback({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'rebound.attacker.com:17410' } }),
+      false
+    );
+    assert.equal(
+      bridge.isDirectLoopback({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'evil.trycloudflare.com' } }),
+      false
+    );
+    assert.equal(
+      bridge.isDirectLoopback({ socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'my-exact-tunnel.example.com' } }),
+      true
+    );
+  } finally {
+    if (prevPub === undefined) delete process.env.LANETTIRR_PUBLIC_HOST;
+    else process.env.LANETTIRR_PUBLIC_HOST = prevPub;
+  }
+});
+
+test('PERF-2: mega-bridge/index.js does not require cheerio and removes dead cheerio shims', async () => {
+  const idxPath = path.resolve(process.cwd(), 'mega-bridge/index.js');
+  const src = await fs.readFile(idxPath, 'utf8');
+  assert.doesNotMatch(src, /require\(['"]cheerio['"]\)/);
+  assert.doesNotMatch(src, /\bCHEERIO_WRAP\b|\bCHEERIO_SHIM\b/);
+
+  const snippet = [
+    "const Module=require('node:module');",
+    "const orig=Module._load;",
+    "Module._load=function(n,p,m){if(n==='cheerio')throw new Error('cheerio_must_not_be_loaded');return orig.call(this,n,p,m);};",
+    "const b=require(" + JSON.stringify(idxPath) + ");",
+    "console.log(JSON.stringify(b.getRuntimeTuning()));",
+  ].join('');
+  const run = spawnSync(process.execPath, ['-e', snippet], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      LANETTIRR_NO_AUTOSTART: '1',
+      NODE_ENV: 'test',
+      IS_LOW_MEM: '0',
+      IS_ANDROID_APK: '0',
+      IS_TERMUX: '0',
+      MEGA_FORCE_32BIT: '0',
+      MEGA_PROV_CONC: '',
+    },
+  });
+  assert.equal(run.status, 0, run.stderr || run.stdout);
+  const tuning = JSON.parse(run.stdout.trim().split(/\r?\n/).pop());
+  assert.equal(tuning.DEFAULT_PROV_CONC, 16);
+});
+
+test('PERF-3: withFfprobeSlot aborts queued waiters immediately when AbortSignal fires', async () => {
+  const conc = bridge.getRuntimeTuning().MAX_FFPROBE_CONCURRENCY;
+  const blockers = [];
+  const active = [];
+  for (let i = 0; i < conc; i++) {
+    active.push(bridge.withFfprobeSlot(() => new Promise(resolve => blockers.push(resolve))));
+  }
+  const ac = new AbortController();
+  let ranQueued = false;
+  const queued = bridge.withFfprobeSlot(() => { ranQueued = true; return 'ok'; }, ac.signal);
+  ac.abort(new Error('phase_expired'));
+  await assert.rejects(queued, /phase_expired/);
+  assert.equal(ranQueued, false);
+  for (const done of blockers) done('done');
+  await Promise.all(active);
+});
+
+test('PERF-4: probeHlsPlayableForMix coalesces concurrent probes via singleflight, caches results, and reuses hlsHints', async () => {
+  let masterHits = 0;
+  let segHits = 0;
+  // Build a minimal valid MPEG-TS buffer (6 packets of 188 bytes starting with 0x47)
+  const tsBuf = Buffer.alloc(188 * 6, 0);
+  for (let k = 0; k < 6; k++) tsBuf[k * 188] = 0x47;
+  const hlsSrv = http.createServer((req, res) => {
+    if (req.url === '/px/master.m3u8') {
+      masterHits++;
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+        res.end('#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:4.0,\n/px/seg0.ts\n');
+      }, 40);
+      return;
+    }
+    if (req.url === '/px/seg0.ts') {
+      segHits++;
+      res.writeHead(200, { 'Content-Type': 'video/mp2t', 'Content-Length': String(tsBuf.length) });
+      res.end(tsBuf);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(resolve => hlsSrv.listen(0, '127.0.0.1', resolve));
+  const { port } = hlsSrv.address();
+  const prevBridgePort = process.env.BRIDGE_PORT;
+  process.env.BRIDGE_PORT = String(port);
+  try {
+    const url1 = 'http://127.0.0.1:' + port + '/px/master.m3u8';
+    const [r1, r2] = await Promise.all([
+      bridge.probeHlsPlayableForMix({ url: url1 }),
+      bridge.probeHlsPlayableForMix({ url: url1 }),
+    ]);
+    assert.equal(r1.ok, true);
+    assert.equal(r2.ok, true);
+    assert.equal(masterHits, 1, 'concurrent calls must coalesce into one master fetch');
+    assert.equal(segHits, 1, 'concurrent calls must coalesce into one segment fetch');
+
+    const r3 = await bridge.probeHlsPlayableForMix({ url: url1 });
+    assert.equal(r3.ok, true);
+    assert.equal(masterHits, 1, 'cached call must not refetch master');
+    assert.equal(segHits, 1, 'cached call must not refetch segment');
+
+    // With hlsHints.segUrl populated by probeOneStreamMetric, master fetch is skipped completely
+    const url2 = 'http://127.0.0.1:' + port + '/px/master.m3u8?hinted=1';
+    const r4 = await bridge.probeHlsPlayableForMix({
+      url: url2,
+      _hlsHints: { segUrl: 'http://127.0.0.1:' + port + '/px/seg0.ts', segDur: 4, isEncrypted: false },
+    });
+    assert.equal(r4.ok, true);
+    assert.equal(masterHits, 1, 'hinted probe must skip master playlist fetch');
+    assert.equal(segHits, 2, 'hinted probe fetches segment directly');
+  } finally {
+    if (prevBridgePort === undefined) delete process.env.BRIDGE_PORT;
+    else process.env.BRIDGE_PORT = prevBridgePort;
+    await new Promise(resolve => hlsSrv.close(resolve));
+  }
+});
+
+test('PERF-10a & SRC-1: customRepoHealthCache stays bounded and EN provider scoring prioritizes fast 4K hits while demoting timeout providers', () => {
+  bridge.customRepoHealthCache.clear();
+  const now = Date.now();
+  for (let i = 0; i < 100; i++) {
+    bridge.setCustomRepoHealthCache('repo_' + i, { id: 'repo_' + i, status: 'ok', checkedAt: now });
+  }
+  assert.ok(bridge.customRepoHealthCache.size <= 64, 'customRepoHealthCache must remain bounded');
+
+  const fast4kId = 'test_fast_4k_prov';
+  const fastHdId = 'test_fast_hd_prov';
+  const slowTimeoutId = 'test_slow_timeout_prov';
+  bridge.recordProviderPerf(fast4kId, 3, 900, { hits4k: 1, timedOut: false });
+  bridge.recordProviderPerf(fastHdId, 3, 900, { hits4k: 0, timedOut: false });
+  bridge.recordProviderPerf(slowTimeoutId, 0, 8000, { timedOut: true });
+  bridge.recordProviderPerf(slowTimeoutId, 0, 8500, { timedOut: true });
+
+  const sFast4k = bridge.providerPriorityScore({ meta: { id: fast4kId, name: fast4kId } });
+  const sFastHd = bridge.providerPriorityScore({ meta: { id: fastHdId, name: fastHdId } });
+  const sUntried = bridge.providerPriorityScore({ meta: { id: 'test_untried_generic_prov', name: 'Untried' } });
+  const sTimeout = bridge.providerPriorityScore({ meta: { id: slowTimeoutId, name: slowTimeoutId } });
+
+  assert.ok(sFast4k < sFastHd, 'proven fast 4K provider must rank ahead of same-speed non-4K provider');
+  assert.ok(sFastHd < sUntried, 'proven fast provider must rank ahead of untried provider');
+  assert.ok(sUntried < sTimeout, 'chronically timing-out provider must be demoted behind untried providers');
+});
+
+test('PERF-7a: fetchProviderScriptWithCache caches provider scripts on disk and reuses warm entries', async () => {
+  let hits = 0;
+  const scriptBody = 'module.exports = { getStreams: async () => [] };';
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/px/provider-cache-test.js') {
+      hits++;
+      res.writeHead(200, { 'Content-Type': 'application/javascript', ETag: '"v1-etag"' });
+      res.end(scriptBody);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+  const { port } = srv.address();
+  const prevBridgePort = process.env.BRIDGE_PORT;
+  const prevEnable = process.env.LANETTIRR_ENABLE_PROVIDER_CACHE;
+  process.env.BRIDGE_PORT = String(port);
+  process.env.LANETTIRR_ENABLE_PROVIDER_CACHE = '1';
+  const scriptUrl = 'http://127.0.0.1:' + port + '/px/provider-cache-test.js';
+  const cacheKey = crypto.createHash('sha256').update(scriptUrl).digest('hex').slice(0, 32);
+  const cacheDirs = Array.from(new Set([
+    path.join(process.env.NUVIO_DATA_DIR || path.resolve('mega-bridge'), '.provider-script-cache'),
+    path.resolve('mega-bridge', '.provider-script-cache'),
+  ]));
+  try {
+    const first = await bridge.fetchProviderScriptWithCache(scriptUrl, 3000);
+    const second = await bridge.fetchProviderScriptWithCache(scriptUrl, 3000);
+    assert.equal(first, scriptBody);
+    assert.equal(second, scriptBody);
+    assert.equal(hits, 1, 'second cold-start fetch should hit disk cache without network request');
+  } finally {
+    for (const dir of cacheDirs) {
+      await fs.rm(path.join(dir, cacheKey + '.js'), { force: true }).catch(() => {});
+      await fs.rm(path.join(dir, cacheKey + '.meta.json'), { force: true }).catch(() => {});
+      try {
+        const remaining = await fs.readdir(dir);
+        if (remaining.length === 0) await fs.rmdir(dir);
+      } catch {}
+    }
+    if (prevBridgePort === undefined) delete process.env.BRIDGE_PORT;
+    else process.env.BRIDGE_PORT = prevBridgePort;
+    if (prevEnable === undefined) delete process.env.LANETTIRR_ENABLE_PROVIDER_CACHE;
+    else process.env.LANETTIRR_ENABLE_PROVIDER_CACHE = prevEnable;
+    await new Promise(resolve => srv.close(resolve));
+  }
+});
+
+test('MEDIUM #4: syncDynamicCs3 and csHostCallJson honor dynamic CS_PORT and BB_PORT when host URLs are unset and send X-CS-Host-Token', async () => {
+  const seenCs = [];
+  const seenBb = [];
+  const makeMockHost = (log) => http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      log.push({
+        method: req.method,
+        url: req.url,
+        token: String(req.headers['x-cs-host-token'] || ''),
+        body: Buffer.concat(chunks).toString('utf8'),
+      });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, path: req.url }));
+    });
+  });
+  const srvCs = makeMockHost(seenCs);
+  const srvBb = makeMockHost(seenBb);
+  const addrCs = await listen(srvCs);
+  const addrBb = await listen(srvBb);
+  const prevCsPort = process.env.CS_PORT;
+  const prevBbPort = process.env.BB_PORT;
+  const prevCsUrl = process.env.CS_HOST_URL;
+  const prevBbHost = process.env.BB_HOST;
+  const prevTok = process.env.CS_HOST_TOKEN;
+  delete process.env.CS_HOST_URL;
+  delete process.env.BB_HOST;
+  delete process.env.BB_PORT;
+  process.env.CS_PORT = String(addrCs.port);
+  process.env.CS_HOST_TOKEN = 'dyn_port_secret_tok';
+  try {
+    assert.equal(bridge.getCsHostPort(), addrCs.port);
+    assert.equal(bridge.getCsHostBaseUrl(), 'http://127.0.0.1:' + addrCs.port);
+    const syncRes1 = await bridge.syncDynamicCs3([], [], { force: true });
+    assert.equal(syncRes1.ok, true);
+    const callRes1 = await bridge.csHostCallJson('/search?q=matrix', 2000);
+    assert.equal(callRes1.ok, true);
+
+    delete process.env.CS_PORT;
+    process.env.BB_PORT = String(addrBb.port);
+    assert.equal(bridge.getCsHostPort(), addrBb.port);
+    assert.equal(bridge.getCsHostBaseUrl(), 'http://127.0.0.1:' + addrBb.port);
+    const syncRes2 = await bridge.syncDynamicCs3([], [], { force: true, async: true });
+    assert.equal(syncRes2.ok, true);
+    const callRes2 = await bridge.csHostCallJson('/ping', 2000);
+    assert.equal(callRes2.ok, true);
+
+    assert.equal(seenCs.length, 2);
+    assert.equal(seenCs[0].method, 'POST');
+    assert.equal(seenCs[0].url, '/dyn-sync');
+    assert.equal(seenCs[0].token, 'dyn_port_secret_tok');
+    assert.equal(seenCs[1].method, 'GET');
+    assert.ok(seenCs[1].url.startsWith('/search?q=matrix&dl='));
+    assert.equal(seenCs[1].token, 'dyn_port_secret_tok');
+
+    assert.equal(seenBb.length, 2);
+    assert.equal(seenBb[0].method, 'POST');
+    assert.equal(seenBb[0].url, '/dyn-sync?async=1');
+    assert.equal(seenBb[0].token, 'dyn_port_secret_tok');
+    assert.equal(seenBb[1].method, 'GET');
+    assert.equal(seenBb[1].url, '/ping');
+    assert.equal(seenBb[1].token, 'dyn_port_secret_tok');
+  } finally {
+    if (prevCsPort === undefined) delete process.env.CS_PORT; else process.env.CS_PORT = prevCsPort;
+    if (prevBbPort === undefined) delete process.env.BB_PORT; else process.env.BB_PORT = prevBbPort;
+    if (prevCsUrl === undefined) delete process.env.CS_HOST_URL; else process.env.CS_HOST_URL = prevCsUrl;
+    if (prevBbHost === undefined) delete process.env.BB_HOST; else process.env.BB_HOST = prevBbHost;
+    if (prevTok === undefined) delete process.env.CS_HOST_TOKEN; else process.env.CS_HOST_TOKEN = prevTok;
+    await close(srvCs);
+    await close(srvBb);
+  }
 });
