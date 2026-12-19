@@ -1512,7 +1512,7 @@
       "id": "format-live",
       "groupId": "video-format",
       "name": "Live TV / Broadcast",
-      "pattern": "(?i)\\b(live|iptv|broadcast|m3u)\\b",
+      "pattern": "(?i)(\\[live\\]|\\blive[\\s._-]*tv\\b|\\biptv\\b|\\bbroadcast\\b|\\bm3u\\b)",
       "imageURL": "https://raw.githubusercontent.com/farizmohd70/FR-Badges/main/Badges-Neon-Icon/live.png",
       "tagColor": "#00000000",
       "borderColor": "#00000000",

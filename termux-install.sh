@@ -42,7 +42,7 @@ BAK_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t lanettirr-bak)"
 cleanup() { rm -rf "$BAK_DIR" 2>/dev/null || true; }
 trap cleanup EXIT
 
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/custom-mdblist.json mega-bridge/.proxy-hmac-key; do
   if [ -f "$INSTALL_DIR/$rel" ]; then
     mkdir -p "$BAK_DIR/$(dirname "$rel")"
     cp -f "$INSTALL_DIR/$rel" "$BAK_DIR/$rel"
@@ -75,7 +75,7 @@ else
   fi
 fi
 
-for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/.proxy-hmac-key; do
+for rel in .env mega-bridge/saved-config.json mega-bridge/blacklist.json mega-bridge/custom-repos.json mega-bridge/custom-m3u.json mega-bridge/custom-mdblist.json mega-bridge/.proxy-hmac-key; do
   if [ -f "$BAK_DIR/$rel" ]; then
     mkdir -p "$INSTALL_DIR/$(dirname "$rel")"
     cp -f "$BAK_DIR/$rel" "$INSTALL_DIR/$rel"

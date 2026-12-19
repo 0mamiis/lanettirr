@@ -55,11 +55,11 @@
 ### Highlights
 
 - **All-in-One Android APK &amp; OTA Auto-Update (Android 7.0+ / Fire OS 6, 64-bit &amp; 32-bit TV Box)**: Bundled Node.js, FFmpeg, native CloudStream host, D-Pad remote navigation, auto-start on boot, and silent **SHA-256 verified OTA background updates** without reinstalling the APK (toggleable from the config panel).
-- **MIX Hub &amp; Fake Dub Guard**: Live-syncs high-quality video with external dub audio, filters out fake dubs via audio waveform matching, and fails over within the same resolution.
-- **Optional Torrent &amp; Debrid Support (Off by Default)**: Enable Torrentio, Meteor, Peerflix, TorrentsDB, Supreme, Knaben, YTS, and EZTV either inline inside your language hubs or in a separate Torrent Hub, with minimum-seeder filtering and optional Debrid integration.
-- **Global Catalogs &amp; Platform Lists**: Supports **Primary Only** or **Active Languages** catalog modes and **Separate** or **Combined** Movies &amp; Series rows across Trending, New Releases, Top Rated, Netflix, Disney+, Prime Video, Max, Apple TV+, and local streaming platforms for Nuvio, CloudStream (CS3) &amp; Stremio.
+- **MIX Hub &amp; Fake Dub Guard (On by Default)**: Live-syncs high-quality video with external dub audio, filters out fake dubs via audio waveform matching, and fails over within the same resolution.
+- **Optional Torrent &amp; Debrid Support (Off by Default)**: Enable Torrentio, StremThru Torz, Meteor, Peerflix, TorrentsDB, Supreme, Knaben, YTS, and EZTV inline, in a separate Torrent Hub, or both — with minimum-seeder filtering and optional Debrid integration.
+- **Global Catalogs, RPDB &amp; MDBList (On by Default)**: Supports Primary/Active/All language modes, Separate or Combined rows, Trending/Watch Next/Collections, Netflix/Disney+/Prime Video/Max/Apple TV+ &amp; local platforms, plus optional **RPDB poster ratings** and **MDBList** custom rows.
 - **Live TV, Kick &amp; Twitch, and Custom M3U**: Multi-language Live TV channels, live **Kick &amp; Twitch** streams with previews across 46 languages, plus support for adding your own M3U URL or `.m3u` playlist.
-- **Custom Repos, Custom Library &amp; LAN Sync**: Add custom Nuvio/CS3 repos with health checks, expose custom CS3 repos as a Library catalog in Nuvio/Stremio, export/import your full setup as JSON, and share over local Wi-Fi with one-tap QR code for TV Boxes.
+- **Custom Repos, Stremio Addons, Smart DNS &amp; LAN Sync**: Add custom Nuvio, CS3, or **Stremio Addon** repos with live health checks, **Smart DNS (Cloudflare / Quad9 DoH)**, **Player Compatibility Filter** (Dolby Vision / HDR / Remux &amp; max GB), **Auto Failover Speed Test**, JSON export/import, and one-tap QR LAN sync.
 
 ![Android APK](https://img.shields.io/badge/Android_APK_(Recommended)-16a34a?style=for-the-badge&logo=android&logoColor=white)
 

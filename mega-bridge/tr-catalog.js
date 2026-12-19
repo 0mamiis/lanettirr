@@ -1,10 +1,159 @@
 "use strict";
 
 const CATALOG_TTL_MS = 45 * 60 * 1000;
+const WATCH_NEXT_TTL_MS = 5 * 60 * 1000;
 const IMDB_TTL_MS = 12 * 60 * 60 * 1000;
 const NEGATIVE_TTL_MS = 30 * 1000;
 const TMDB_IMG = "https://image.tmdb.org/t/p/w500";
 const TMDB_BG = "https://image.tmdb.org/t/p/w1280";
+function metahubLogoUrl(imdbId) {
+  const raw = String(imdbId || "").trim().toLowerCase();
+  return /^tt\d+$/.test(raw) ? ("https://images.metahub.space/logo/medium/" + raw + "/img") : undefined;
+}
+function pickTmdbLogo(images, prefLang) {
+  const list = images && Array.isArray(images.logos) ? images.logos : [];
+  if (!list.length) return undefined;
+  const pref = String(prefLang || "").toLowerCase().slice(0, 2);
+  const pngs = list.filter(x => x && typeof x.file_path === "string" && x.file_path && !/\.svg$/i.test(x.file_path));
+  const pool = pngs.length ? pngs : list.filter(x => x && typeof x.file_path === "string" && x.file_path);
+  if (!pool.length) return undefined;
+  const langRank = (iso) => {
+    const l = iso ? String(iso).toLowerCase().slice(0, 2) : "";
+    if (pref && l === pref) return 0;
+    if (l === "en") return 1;
+    if (!l) return 2;
+    return 3;
+  };
+  const sorted = pool.slice().sort((a, b) => {
+    const la = langRank(a.iso_639_1), lb = langRank(b.iso_639_1);
+    if (la !== lb) return la - lb;
+    const va = Number(a.vote_average) || 0, vb = Number(b.vote_average) || 0;
+    if (vb !== va) return vb - va;
+    const ca = Number(a.vote_count) || 0, cb = Number(b.vote_count) || 0;
+    if (cb !== ca) return cb - ca;
+    return (Number(b.width) || 0) - (Number(a.width) || 0);
+  });
+  return TMDB_IMG + sorted[0].file_path;
+}
+const RPDB_KEY_RE = /^[A-Za-z0-9_-]{4,64}$/;
+
+function sanitizeRpdbKey(raw) {
+  const s = String(raw || "").trim();
+  if (!s || !RPDB_KEY_RE.test(s)) return "";
+  return s;
+}
+
+function buildRpdbPosterUrl(rpdbKey, info) {
+  const key = sanitizeRpdbKey(rpdbKey);
+  if (!key || !info) return "";
+  const rawId = String(info.imdb_id || info.imdbId || info.id || "").trim();
+  if (/^tt\d+$/i.test(rawId)) {
+    return "https://api.ratingposterdb.com/" + key + "/imdb/poster-default/" + rawId.toLowerCase() + ".jpg?fallback=true";
+  }
+  let tmdbId = String(info.tmdbId || "").trim();
+  if (!tmdbId && /^tmdb:\d+$/i.test(rawId)) tmdbId = rawId.slice(5);
+  if (/^\d+$/.test(tmdbId)) {
+    const kind = (String(info.type || "").toLowerCase() === "series" || String(info.type || "").toLowerCase() === "tv") ? "series" : "movie";
+    return "https://api.ratingposterdb.com/" + key + "/tmdb/poster-default/" + kind + "-" + tmdbId + ".jpg?fallback=true";
+  }
+  return "";
+}
+
+function applyRpdbToMetaObj(meta, rpdbKey) {
+  const key = sanitizeRpdbKey(rpdbKey);
+  if (!key || !meta || typeof meta !== "object") return meta;
+  const url = buildRpdbPosterUrl(key, meta);
+  if (!url) return meta;
+  return Object.assign({}, meta, { poster: url });
+}
+
+function applyRpdbToMetasResult(result, rpdbKey) {
+  const key = sanitizeRpdbKey(rpdbKey);
+  if (!key || !result || !Array.isArray(result.metas)) return result;
+  return Object.assign({}, result, {
+    metas: result.metas.map((m) => applyRpdbToMetaObj(m, key))
+  });
+}
+
+function buildCollectionsJson(opts = {}) {
+  const langs = Array.isArray(opts.langs) ? opts.langs : (opts.langs ? [opts.langs] : ["en"]);
+  const loc = resolveLocale(langs);
+  const isTr = loc.langKey === "tr";
+  const reg = loc.region || "US";
+  const mkDiscover = (title, mediaType, sortBy, filters) => ({
+    title,
+    provider: "tmdb",
+    mediaType,
+    tmdbSourceType: "DISCOVER",
+    sortBy,
+    tmdbId: null,
+    filters: filters || {}
+  });
+  const mkFolder = (id, title, coverEmoji, sources) => ({
+    id,
+    title,
+    tileShape: "POSTER",
+    hideTitle: false,
+    coverEmoji,
+    sources,
+    catalogSources: []
+  });
+
+  const discoverFolders = [
+    mkFolder("lanettirr_col_trending_movies", isTr ? "Trend Filmler" : "Trending Movies", "🔥", [
+      mkDiscover(isTr ? "Trend Filmler" : "Trending Movies", "MOVIE", "popularity.desc", { "vote_count.gte": "100" })
+    ]),
+    mkFolder("lanettirr_col_trending_series", isTr ? "Trend Diziler" : "Trending Series", "📺", [
+      mkDiscover(isTr ? "Trend Diziler" : "Trending Series", "TV", "popularity.desc", { "vote_count.gte": "80" })
+    ]),
+    mkFolder("lanettirr_col_new_releases", isTr ? "Yeni Çıkanlar" : "New Releases", "✨", [
+      mkDiscover(isTr ? "Yeni Filmler" : "New Movies", "MOVIE", "primary_release_date.desc", { "vote_count.gte": "60" })
+    ]),
+    mkFolder("lanettirr_col_top_rated", isTr ? "En Yüksek Puanlılar" : "Top Rated", "⭐", [
+      mkDiscover(isTr ? "En İyi Filmler" : "Top Movies", "MOVIE", "vote_average.desc", { "vote_count.gte": "800" }),
+      mkDiscover(isTr ? "En İyi Diziler" : "Top Series", "TV", "vote_average.desc", { "vote_count.gte": "500" })
+    ]),
+    mkFolder("lanettirr_col_action_scifi", isTr ? "Aksiyon & Bilim Kurgu" : "Action & Sci-Fi", "🚀", [
+      mkDiscover(isTr ? "Aksiyon & Bilim Kurgu" : "Action & Sci-Fi", "MOVIE", "popularity.desc", { with_genres: "28,878", "vote_count.gte": "150" })
+    ])
+  ];
+  if (loc.origLang && loc.origLang !== "en") {
+    discoverFolders.push(
+      mkFolder("lanettirr_col_local_lang", isTr ? "Türk Yapımları" : ((loc.adj || loc.langKey.toUpperCase()) + " Picks"), "🎬", [
+        mkDiscover(isTr ? "Türk Filmleri" : "Local Movies", "MOVIE", "popularity.desc", { with_original_language: loc.origLang, "vote_count.gte": "20" }),
+        mkDiscover(isTr ? "Türk Dizileri" : "Local Series", "TV", "popularity.desc", { with_original_language: loc.origLang, "vote_count.gte": "15" })
+      ])
+    );
+  } else {
+    discoverFolders.push(
+      mkFolder("lanettirr_col_animation", "Animation & Family", "🎨", [
+        mkDiscover("Animation", "MOVIE", "popularity.desc", { with_genres: "16", "vote_count.gte": "150" })
+      ])
+    );
+  }
+
+  const platSpecs = [
+    { id: "netflix", title: "Netflix", emoji: "🟥", prov: "8" },
+    { id: "disney", title: "Disney+", emoji: "🏰", prov: "337" },
+    { id: "prime", title: "Prime Video", emoji: "📦", prov: "119|9" },
+    { id: "max", title: loc.maxName || "Max", emoji: "🟣", prov: loc.maxProv || "1899" },
+    { id: "apple", title: "Apple TV+", emoji: "🍏", prov: "350" },
+  ];
+  if (loc.localProv && loc.localName) {
+    platSpecs.push({ id: "local", title: loc.localName, emoji: "📡", prov: loc.localProv });
+  }
+  const platformFolders = platSpecs.map((ps) =>
+    mkFolder("lanettirr_col_plat_" + ps.id, ps.title, ps.emoji, [
+      mkDiscover(ps.title + (isTr ? " Filmler" : " Movies"), "MOVIE", "popularity.desc", { with_watch_providers: ps.prov, watch_region: reg }),
+      mkDiscover(ps.title + (isTr ? " Diziler" : " Series"), "TV", "popularity.desc", { with_watch_providers: ps.prov, watch_region: reg })
+    ])
+  );
+
+  return [
+    { id: "lanettirr_discover", title: isTr ? "Lanettirr · Keşfet" : "Lanettirr · Discover", folders: discoverFolders },
+    { id: "lanettirr_platforms", title: isTr ? "Lanettirr · Platformlar" : "Lanettirr · Platforms", folders: platformFolders }
+  ];
+}
 
 const GENRE_MAP_TR = {
   movie: {
@@ -112,6 +261,7 @@ function buildItemsForLocale(loc) {
     { key: "tr_trending", slug: "trending", type: "both", idBase: pfx + "trending", name: "Lanettirr · " + (loc.langKey === "tr" ? "Trendler" : "Trending"), useTrending: true, params: { sort_by: "popularity.desc", "vote_count.gte": "50" }, seriesParams: { sort_by: "popularity.desc", without_genres: "10763,10767", "vote_count.gte": "50" } },
     { key: "tr_new", slug: "new", type: "both", idBase: pfx + "new", name: "Lanettirr · " + (loc.langKey === "tr" ? "Yeni Çıkanlar" : "New Releases"), isNewReleases: true, params: { sort_by: "popularity.desc", "vote_count.gte": "20" }, seriesParams: { sort_by: "popularity.desc", without_genres: "10763,10767", "vote_count.gte": "15" } },
     { key: "tr_top", slug: "top", type: "both", idBase: pfx + "top", name: "Lanettirr · " + (loc.langKey === "tr" ? "En Yüksek Puanlılar" : "Top Rated"), params: { sort_by: "vote_average.desc", "vote_count.gte": "500", "vote_average.gte": "7.5" }, seriesParams: { sort_by: "vote_average.desc", without_genres: "10763,10767", "vote_count.gte": "300", "vote_average.gte": "7.5" } },
+    { key: "tr_watchnext", slug: "watchnext", type: "both", idBase: pfx + "watchnext", name: "Lanettirr · " + (loc.langKey === "tr" ? "Sıradaki Öneriler" : "Watch Next"), isWatchNext: true, params: { sort_by: "popularity.desc" } },
     { key: "tr_netflix", slug: "netflix", type: "both", idBase: pfx + "netflix", name: "Lanettirr · Netflix " + rg, params: { watch_region: rg, with_watch_providers: "8", with_watch_monetization_types: "flatrate", sort_by: "popularity.desc" }, seriesParams: { with_networks: "213", without_genres: "10763,10767", sort_by: "popularity.desc" } },
     { key: "tr_disney", slug: "disney", type: "both", idBase: pfx + "disney", name: "Lanettirr · Disney+ " + rg, params: { watch_region: rg, with_watch_providers: "337", with_watch_monetization_types: "flatrate", sort_by: "popularity.desc" }, seriesParams: { with_networks: "2739", without_genres: "10763,10767", sort_by: "popularity.desc" } },
     { key: "tr_prime", slug: "prime", type: "both", idBase: pfx + "prime", name: "Lanettirr · Prime Video " + rg, params: { watch_region: rg, with_watch_providers: "119|9", with_watch_monetization_types: "flatrate", sort_by: "popularity.desc" }, seriesParams: { with_networks: "1024", without_genres: "10763,10767", sort_by: "popularity.desc" } },
@@ -130,6 +280,7 @@ function resolveGenreId(mediaType, genreName) {
 
 function createTrCatalogManager(opts = {}) {
   const tmdbKeys = (Array.isArray(opts.tmdbKeys) ? opts.tmdbKeys : []).filter(Boolean);
+  const getWatchHistoryFn = typeof opts.getWatchHistory === "function" ? opts.getWatchHistory : null;
   const catalogCache = new Map();
   const catalogInflight = new Map();
   const imdbCache = new Map();
@@ -137,7 +288,7 @@ function createTrCatalogManager(opts = {}) {
   const metaCache = new Map();
   const META_TTL_MS = 2 * 60 * 60 * 1000;
   const page1IdsByRow = new Map();
-  const ROW_ORDER = ["tr_trending", "tr_new", "tr_top", "tr_netflix", "tr_disney", "tr_prime", "tr_max", "tr_apple", "tr_local"];
+  const ROW_ORDER = ["tr_trending", "tr_new", "tr_top", "tr_watchnext", "tr_netflix", "tr_disney", "tr_prime", "tr_max", "tr_apple", "tr_local"];
 
   function todayYmd() {
     return new Date().toISOString().slice(0, 10);
@@ -197,6 +348,7 @@ function createTrCatalogManager(opts = {}) {
   function getCatalogDefs(selectedKeys, langs, opts = {}) {
     const langMode = (opts && opts.langMode === "all") ? "all" : "single";
     const mergeTypes = Boolean(opts && opts.mergeTypes);
+    const offCatSet = new Set((Array.isArray(opts && opts.offCat) ? opts.offCat : []).map(x => String(x || "").trim()).filter(Boolean));
     const targetLocales = [];
     const seenLoc = new Set();
     if (langMode === "all" && Array.isArray(langs) && langs.length) {
@@ -224,9 +376,11 @@ function createTrCatalogManager(opts = {}) {
       for (const item of items) {
         if (!activeSet.has(item.key)) continue;
         if (mergeTypes && item.type === "both" && item.idBase) {
+          const mergedId = item.idBase + "_all";
+          if (offCatSet.has(mergedId)) continue;
           defs.push({
             type: "movie",
-            id: item.idBase + "_all",
+            id: mergedId,
             name: item.name + locTag,
             extra: [
               { name: "genre", options: Object.keys(genreMap.movie), isRequired: false },
@@ -239,6 +393,7 @@ function createTrCatalogManager(opts = {}) {
         const types = item.type === "both" ? ["movie", "series"] : [item.type];
         for (const tp of types) {
           const id = item.id || (item.idBase + "_" + tp);
+          if (offCatSet.has(id)) continue;
           const suffix = item.type === "both"
             ? (loc.langKey === "tr" ? (tp === "movie" ? " (Film)" : " (Dizi)") : (tp === "movie" ? " (Movies)" : " (Series)"))
             : "";
@@ -336,10 +491,30 @@ function createTrCatalogManager(opts = {}) {
     const genre = String(extra.genre || "").trim();
     const search = String(extra.search || "").trim();
 
-    const cacheKey = [loc.langKey, catId, mediaType, page, genre, search.toLowerCase()].join("|");
+    let watchSeeds = [];
+    let watchedAllSet = null;
+    if (match.item.isWatchNext && !search) {
+      const rawHist = Array.isArray(extra.watchHistory)
+        ? extra.watchHistory
+        : (getWatchHistoryFn ? getWatchHistoryFn(tmdbType) : []);
+      const histIds = [];
+      const seenHist = new Set();
+      for (const h of (Array.isArray(rawHist) ? rawHist : [])) {
+        const tid = Number(typeof h === "object" && h ? h.tmdbId : h);
+        if (Number.isInteger(tid) && tid > 0 && !seenHist.has(tid)) {
+          seenHist.add(tid);
+          histIds.push(tid);
+        }
+      }
+      watchSeeds = histIds.slice(0, 4);
+      watchedAllSet = seenHist;
+    }
+    const wnSig = match.item.isWatchNext ? ("wn:" + watchSeeds.join(",")) : "";
+    const cacheKey = [loc.langKey, catId, mediaType, page, genre, search.toLowerCase(), wnSig].join("|");
     const hit = catalogCache.get(cacheKey);
     if (hit && Date.now() - hit.t < (hit.ttl || CATALOG_TTL_MS)) {
-      return offsetInPage ? { metas: hit.data.metas.slice(offsetInPage) } : hit.data;
+      const slicedHit = offsetInPage ? { metas: hit.data.metas.slice(offsetInPage) } : hit.data;
+      return extra.rpdbKey ? applyRpdbToMetasResult(slicedHit, extra.rpdbKey) : slicedHit;
     }
 
     let prom = catalogInflight.get(cacheKey);
@@ -348,6 +523,45 @@ function createTrCatalogManager(opts = {}) {
         let data = null;
         if (search) {
           data = await tmdbFetchJson("/search/" + tmdbType, { query: search, page: String(page), include_adult: "false" }, loc.tmdbLang);
+        } else if (match.item.isWatchNext) {
+          let seeds = watchSeeds.slice();
+          let trendFallback = [];
+          if (!seeds.length) {
+            const trd = await tmdbFetchJson("/trending/" + tmdbType + "/week", { page: "1", include_adult: "false" }, loc.tmdbLang);
+            trendFallback = Array.isArray(trd && trd.results) ? trd.results.filter(x => x && x.id) : [];
+            seeds = trendFallback.slice(0, 2).map(x => Number(x.id)).filter(n => Number.isInteger(n) && n > 0);
+          }
+          const lists = await Promise.all(seeds.map(async (sid) => {
+            let rec = await tmdbFetchJson("/" + tmdbType + "/" + sid + "/recommendations", { page: String(page), include_adult: "false" }, loc.tmdbLang);
+            if (!rec || !Array.isArray(rec.results) || !rec.results.length) {
+              rec = await tmdbFetchJson("/" + tmdbType + "/" + sid + "/similar", { page: String(page), include_adult: "false" }, loc.tmdbLang);
+            }
+            return Array.isArray(rec && rec.results) ? rec.results : [];
+          }));
+          const merged = [];
+          const seenId = new Set(watchedAllSet || []);
+          const gid = resolveGenreId(mediaType, genre);
+          const cleanLists = lists.map(arr => arr.filter(it => it && it.id && !seenId.has(it.id) && (!gid || (Array.isArray(it.genre_ids) && it.genre_ids.includes(gid)))));
+          const maxLen = cleanLists.reduce((m, a) => Math.max(m, a.length), 0);
+          for (let i = 0; i < maxLen && merged.length < 20; i++) {
+            for (const arr of cleanLists) {
+              const it = arr[i];
+              if (!it || !it.id || seenId.has(it.id)) continue;
+              seenId.add(it.id);
+              merged.push(it);
+              if (merged.length >= 20) break;
+            }
+          }
+          if (!merged.length && trendFallback.length) {
+            for (const it of trendFallback) {
+              if (!it || !it.id || seenId.has(it.id)) continue;
+              if (gid && (!Array.isArray(it.genre_ids) || !it.genre_ids.includes(gid))) continue;
+              seenId.add(it.id);
+              merged.push(it);
+              if (merged.length >= 20) break;
+            }
+          }
+          data = { results: merged };
         } else if (match.item.useTrending && !genre) {
           data = await tmdbFetchJson("/trending/" + tmdbType + "/week", { page: String(page), include_adult: "false" }, loc.tmdbLang);
         } else {
@@ -421,6 +635,7 @@ function createTrCatalogManager(opts = {}) {
               name: title,
               poster: it.poster_path ? (TMDB_IMG + it.poster_path) : undefined,
               background: it.backdrop_path ? (TMDB_BG + it.backdrop_path) : undefined,
+              logo: metahubLogoUrl(imdb),
               description: it.overview || "",
               releaseInfo: year,
               imdbRating: it.vote_average ? Number(it.vote_average).toFixed(1) : undefined
@@ -430,7 +645,7 @@ function createTrCatalogManager(opts = {}) {
         await Promise.all(workers);
         const out = { metas: metas.filter(Boolean) };
         if (catalogCache.size > 150) catalogCache.delete(catalogCache.keys().next().value);
-        catalogCache.set(cacheKey, { t: Date.now(), ttl: CATALOG_TTL_MS, data: out });
+        catalogCache.set(cacheKey, { t: Date.now(), ttl: match.item.isWatchNext ? WATCH_NEXT_TTL_MS : CATALOG_TTL_MS, data: out });
         return out;
       })().finally(() => {
         catalogInflight.delete(cacheKey);
@@ -438,10 +653,11 @@ function createTrCatalogManager(opts = {}) {
       catalogInflight.set(cacheKey, prom);
     }
     const out = await prom;
-    return offsetInPage ? { metas: out.metas.slice(offsetInPage) } : out;
+    const sliced = offsetInPage ? { metas: out.metas.slice(offsetInPage) } : out;
+    return extra.rpdbKey ? applyRpdbToMetasResult(sliced, extra.rpdbKey) : sliced;
   }
 
-  async function getTitleMeta(type, rawId, langs) {
+  async function getTitleMeta(type, rawId, langs, metaOpts = {}) {
     const mediaType = String(type || "movie").toLowerCase() === "series" ? "series" : "movie";
     const tmdbType = mediaType === "series" ? "tv" : "movie";
     const idStr = String(rawId || "").trim();
@@ -449,7 +665,11 @@ function createTrCatalogManager(opts = {}) {
     const loc = resolveLocale(langs);
     const ck = [loc.langKey, mediaType, idStr.toLowerCase()].join("|");
     const hit = metaCache.get(ck);
-    if (hit && Date.now() - hit.t < (hit.ttl || META_TTL_MS)) return hit.data;
+    if (hit && Date.now() - hit.t < (hit.ttl || META_TTL_MS)) {
+      return (metaOpts && metaOpts.rpdbKey && hit.data && hit.data.meta)
+        ? { meta: applyRpdbToMetaObj(hit.data.meta, metaOpts.rpdbKey) }
+        : hit.data;
+    }
 
     let tmdbId = null;
     let imdbId = null;
@@ -469,9 +689,10 @@ function createTrCatalogManager(opts = {}) {
     }
     if (!tmdbId) return { meta: null };
 
-    let detail = await tmdbFetchJson("/" + tmdbType + "/" + tmdbId, { append_to_response: "credits,external_ids,videos" }, loc.tmdbLang);
+    const imgLangs = (loc.langKey && loc.langKey !== "en") ? (loc.langKey + ",en,null") : "en,null";
+    let detail = await tmdbFetchJson("/" + tmdbType + "/" + tmdbId, { append_to_response: "credits,external_ids,videos,images", include_image_language: imgLangs }, loc.tmdbLang);
     if (!detail || !detail.id) {
-      detail = await tmdbFetchJson("/" + tmdbType + "/" + tmdbId, { append_to_response: "credits,external_ids,videos" }, "en-US");
+      detail = await tmdbFetchJson("/" + tmdbType + "/" + tmdbId, { append_to_response: "credits,external_ids,videos,images", include_image_language: "en,null" }, "en-US");
     }
     if (!detail || !detail.id) return { meta: null };
 
@@ -501,11 +722,13 @@ function createTrCatalogManager(opts = {}) {
 
     const meta = {
       id: finalId,
+      tmdbId: Number(detail.id) || undefined,
       imdb_id: finalImdb || undefined,
       type: mediaType,
       name: title,
       poster: detail.poster_path ? (TMDB_IMG + detail.poster_path) : undefined,
       background: detail.backdrop_path ? (TMDB_BG + detail.backdrop_path) : undefined,
+      logo: pickTmdbLogo(detail.images, loc.langKey) || metahubLogoUrl(finalImdb),
       description: overview,
       releaseInfo: releaseInfo || undefined,
       imdbRating: detail.vote_average ? Number(detail.vote_average).toFixed(1) : undefined,
@@ -559,7 +782,7 @@ function createTrCatalogManager(opts = {}) {
     const out = { meta };
     if (metaCache.size > 300) metaCache.delete(metaCache.keys().next().value);
     metaCache.set(ck, { t: Date.now(), ttl: META_TTL_MS, data: out });
-    return out;
+    return (metaOpts && metaOpts.rpdbKey) ? { meta: applyRpdbToMetaObj(meta, metaOpts.rpdbKey) } : out;
   }
 
   function buildNuvioTrCatalogJs(origin, prefix) {
@@ -591,8 +814,22 @@ function createTrCatalogManager(opts = {}) {
     getCatalogDefs,
     getCatalogMetas,
     getTitleMeta,
-    buildNuvioTrCatalogJs
+    buildNuvioTrCatalogJs,
+    sanitizeRpdbKey,
+    buildRpdbPosterUrl,
+    applyRpdbToMetaObj,
+    applyRpdbToMetasResult,
+    buildCollectionsJson
   };
 }
 
-module.exports = { createTrCatalogManager, DEFAULT_TR_CATALOG_KEYS, resolveLocale };
+module.exports = {
+  createTrCatalogManager,
+  DEFAULT_TR_CATALOG_KEYS,
+  resolveLocale,
+  sanitizeRpdbKey,
+  buildRpdbPosterUrl,
+  applyRpdbToMetaObj,
+  applyRpdbToMetasResult,
+  buildCollectionsJson
+};

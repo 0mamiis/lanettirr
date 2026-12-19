@@ -51,6 +51,7 @@ function isAllowedLocalSyncUrl(u) {
   const port = u.port || (u.protocol === 'https:' ? '443' : '80');
   if (host !== '127.0.0.1') return false;
   const p = String(u.pathname || '');
+  if (p.includes('..') || /%2e/i.test(p)) return false;
   const tlPort = TL_PORT_STR();
   if (port === tlPort && /^\/webtorrent\//.test(p)) return true;
   return ALLOWED_SYNC_LOCAL_PORTS.has(port) && ALLOWED_SYNC_LOCAL_PATH.test(p);
@@ -97,24 +98,26 @@ async function resolveSafeSyncSource(raw, maxRedirects = 5) {
   if (isAllowedLocalSyncUrl(u)) return u.href;
   let cur = u.href;
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    let curU; try { curU = new URL(cur); } catch { return null; }
+    if (isAllowedLocalSyncUrl(curU)) return null;
     if (!(await isSafeSyncSourceAsync(cur))) return null;
     let r;
     try {
-      r = await pinnedFetch(cur, { method: 'GET', headers: { Range: 'bytes=0-0' }, redirect: 'manual', timeoutMs: 10000, isAllowedLocal: isAllowedLocalSyncUrl });
+      r = await pinnedFetch(cur, { method: 'GET', headers: { Range: 'bytes=0-0' }, redirect: 'manual', timeoutMs: 10000, isAllowedLocal: null });
     } catch {
       return null;
     }
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
       try { await r.cancel(); } catch {}
-      if (!loc) return await toPinnedFfmpegUrl(cur, isAllowedLocalSyncUrl);
+      if (!loc) return await toPinnedFfmpegUrl(cur, null);
       let nxt;
       try { nxt = new URL(loc, cur).href; } catch { return null; }
       cur = nxt;
       continue;
     }
     try { await r.cancel(); } catch {}
-    return await toPinnedFfmpegUrl(cur, isAllowedLocalSyncUrl);
+    return await toPinnedFfmpegUrl(cur, null);
   }
   return null;
 }
@@ -394,7 +397,11 @@ function normalizeCopy(x) {
 }
 
 const THRESH = { audio: { corr: 0.22, margin: 0.07 }, video: { corr: 0.3, margin: 0.1 }, sub: { corr: 0.18, margin: 0.06 } };
-export function isValid(r) { const t = THRESH[r.method]; return r.corr >= t.corr && r.margin >= t.margin; }
+export function isValid(r) {
+  if (!r || !Object.prototype.hasOwnProperty.call(THRESH, r.method)) return false;
+  const t = THRESH[r.method];
+  return r.corr >= t.corr && r.margin >= t.margin;
+}
 
 // Groups measurements that agree within tolMs and picks the best group.
 export function decide(results, tolMs = 90) {
@@ -436,7 +443,7 @@ export async function probeLanguages(src, timeoutMs = 40000) {
       killTimer.unref?.();
       resolve([]);
     }, timeoutMs);
-    p.stdout.on('data', d => { out += d; });
+    p.stdout.on('data', d => { if (out.length < 65536) out += String(d).slice(0, 65536 - out.length); });
     p.on('error', () => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve([]); });
     p.on('close', () => { clearTimeout(timer); if (killTimer) clearTimeout(killTimer); resolve(out.split(/\r?\n/).map(s => s.trim().toLowerCase()).filter(Boolean)); });
   });

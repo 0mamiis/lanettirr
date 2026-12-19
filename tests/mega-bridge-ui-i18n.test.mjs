@@ -130,3 +130,158 @@ test('BUG-10: configure HTML renders CS3 custom catalog toggle controls and has 
   const missing = staticIds.filter(id => !fullHtml.includes('id="' + id + '"'));
   assert.deepEqual(missing, [], 'all static getElementById targets must exist in rendered HTML');
 });
+
+test('configure HTML renders mixP2pOn toggle unchecked by default and checked when mixP2pEqual is enabled', () => {
+  const langCatalog = require('../mega-bridge/lang-repos.json');
+  const htmlOff = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], mixOn: true, mixP2pEqual: false }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlOn = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], mixOn: true, mixP2pEqual: true }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  assert.match(htmlOff, /id="mixP2pOn"\s*\/>/);
+  assert.match(htmlOn, /id="mixP2pOn"\s+checked\s*\/>/);
+});
+
+test('configure HTML shows single-language Mix Hub warning only when mixOn is enabled with fewer than 2 languages', () => {
+  const langCatalog = require('../mega-bridge/lang-repos.json');
+  const htmlSingleOn = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en'], mixOn: true, mixMode: 'mixhub' }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlDualOn = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], mixOn: true, mixMode: 'mixhub' }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlSingleOff = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en'], mixOn: false, mixMode: 'mixhub' }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlHubSingleTr = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['tr'], mixOn: true, mixMode: 'hub' }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlHubSingleEn = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en'], mixOn: true, mixMode: 'hub' }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  assert.match(htmlSingleOn, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
+  assert.doesNotMatch(htmlSingleOn, /id="mixOnQuick"\s+checked/);
+  assert.doesNotMatch(htmlSingleOn, /id="mixRefreshHint"/);
+  assert.match(htmlDualOn, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
+  assert.match(htmlSingleOff, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
+  assert.match(htmlHubSingleTr, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
+  assert.match(htmlHubSingleEn, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
+});
+
+test("configure HTML renders Watch Next chip, Catalog Language custom selector, Catalog Visibility panel, Torrent Both mode, and Auto Failover speed bar", () => {
+  const langCatalog = require("../mega-bridge/lang-repos.json");
+  const html = renderConfigureHtml(
+    "http://127.0.0.1:17410",
+    {
+      langs: ["en", "tr"],
+      failover: true,
+      failoverAuto: true,
+      failoverSec: 10,
+      torOn: true,
+      torMode: "both",
+      trCat: true,
+      trCatLangs: "custom",
+      trCatLang: "tr",
+      trCatList: ["tr_trending", "tr_watchnext"],
+    },
+    langCatalog,
+    { repos: [] },
+    { uiLang: "tr", netSpeedState: { ok: true, mbps: 92.4, rttMs: 28, recommendedSec: 10 } }
+  );
+  assert.match(html, /data-trcat="tr_watchnext"/);
+  assert.match(html, /data-trcatlang="custom" class="is-active"/);
+  assert.match(html, /id="trCatLangSel"/);
+  assert.match(html, /id="sec-catalog-vis"/);
+  assert.match(html, /id="ltvLangVisBox"/);
+  assert.match(html, /id="ktLangVisBox"/);
+  assert.match(html, /data-tormode="both" class="is-active"/);
+  assert.match(html, /data-val="auto" data-i18n="failoverAutoChip"/);
+  assert.match(html, /id="failoverAutoBar"/);
+  assert.match(html, /id="failoverRetestBtn"/);
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.ok(scripts.length >= 1);
+  for (const m of scripts) assert.doesNotThrow(() => new Function(m[1]));
+});
+
+test("configure HTML merges Advanced into Settings and deduplicates General and Sources panes", () => {
+  const langCatalog = require("../mega-bridge/lang-repos.json");
+  const out = renderConfigureHtml(
+    "http://127.0.0.1:17410",
+    { langs: ["en", "tr"], torOn: true, torMode: "both", trCat: true, liveTv: true, kickTwitch: true },
+    langCatalog,
+    { repos: [] },
+    { uiLang: "tr" }
+  );
+  assert.doesNotMatch(out, /id="pane-gelismis"/);
+  assert.doesNotMatch(out, /data-pane="gelismis"/);
+  assert.match(out, /LEGACY_PANES\s*=\s*\{\s*gelismis:\s*"siralama"\s*\}/);
+  const iGenel = out.indexOf('id="pane-genel"');
+  const iKaynak = out.indexOf('id="pane-kaynaklar"');
+  const iAyar = out.indexOf('id="pane-siralama"');
+  const iDestek = out.indexOf('id="pane-destek"');
+  assert.ok(iGenel > 0 && iKaynak > iGenel && iAyar > iKaynak && iDestek > iAyar);
+  const genelHtml = out.slice(iGenel, iKaynak);
+  const kaynakHtml = out.slice(iKaynak, iAyar);
+  const ayarHtml = out.slice(iAyar, iDestek);
+  for (const id of ["sec-langs", "sec-quals", "sec-livetv-cat", "mixOnQuick", "liveTvOn", "ktOn", "trCatOn", "torOn"]) assert.ok(genelHtml.includes('id="' + id + '"'), "Genel has " + id);
+  for (const id of ["ltvCatChips", "ktPlatChips", "trCatLangSel", "ltvLangVisBox", "ktLangVisBox", "torSettingsBox"]) assert.ok(!genelHtml.includes('id="' + id + '"'), "Genel excludes " + id);
+  assert.ok(!kaynakHtml.includes('id="sec-catalog-vis"'), "Kaynaklar excludes sec-catalog-vis");
+  for (const id of ["reposPanel", "sec-tor-sources", "sec-livetv-sources", "sec-kt-sources", "sec-custom-repos", "sec-custom-m3u"]) assert.ok(kaynakHtml.includes('id="' + id + '"'), "Kaynaklar has " + id);
+  for (const id of ["settingsJumpBar", "sec-sort", "sec-limits", "sec-catalog-vis", "catCfgGlobalBox", "catCfgLiveBox", "catCfgKtBox", "trCatOnAlt", "liveTvOnAlt", "ktOnAlt", "trCatLangSel", "catVisGlobalRows", "ltvCatChips", "ltvLangVisBox", "ktPlatChips", "ktLangVisBox", "sec-mix", "sec-tor-settings", "torOnPanel", "torSettingsBox", "sec-blacklist", "failoverAutoBar", "sec-system", "sec-backup"]) assert.ok(ayarHtml.includes('id="' + id + '"'), "Ayarlar has " + id);
+  assert.match(ayarHtml, /data-tormode="both" class="is-active"/);
+  assert.doesNotMatch(out, /id="mixRefreshHint"/);
+  assert.match(out, /\.mix-ctrl\{[^}]*justify-content:flex-end/);
+  assert.match(out, /mountArcSelect\(torDebridSel,\s*\{\s*full:\s*true,\s*minWidth:\s*190\s*\}\)/);
+  assert.match(out, /allBtn\.dataset\.ktall\s*=\s*"1"/);
+  assert.match(out, /ktall=1/);
+});
+
+test('configure HTML exposes custom Stremio option, RPDB key input, collections link, and live provider health controls', () => {
+  const langCatalog = require('../mega-bridge/lang-repos.json');
+  const out = renderConfigureHtml(
+    'http://127.0.0.1:17410',
+    { langs: ['tr', 'en'], trCat: true, rpdb: 't0-free-rpdb' },
+    langCatalog,
+    {},
+    { uiLang: 'tr' }
+  );
+  assert.match(out, /data-crtype="stremio"/);
+  assert.match(out, /id="rpdbKeyInp"[^>]*value="t0-free-rpdb"/);
+  assert.match(out, /id="rpdbFreeBtn"/);
+  assert.match(out, /id="colLinkUrl"/);
+  assert.match(out, /id="colCopyBtn"/);
+  assert.match(out, /id="healthRefreshBtn"/);
+  assert.match(out, /\/api\/provider-health/);
+  assert.match(out, /\/saved\/collections\.json/);
+  assert.doesNotMatch(out, /showStatus\(/);
+});
+
+test('configure HTML renders device presets, player compat filters, DoH, Debrid tester, diagnostics probe, and MDBList', () => {
+  const langCatalog = require('../mega-bridge/lang-repos.json');
+  const out = renderConfigureHtml(
+    'http://127.0.0.1:17410',
+    { langs: ['tr', 'en'], trCat: true, torOn: true, torDebrid: 'realdebrid', noDv: true, noHdr: true, noRemux: true, maxGb: 15 },
+    langCatalog,
+    {},
+    { uiLang: 'tr', dohState: { mode: 'cloudflare', envLocked: false } }
+  );
+  assert.match(out, /id="devicePresetBar"/);
+  assert.match(out, /data-devpreset="cinema4k"/);
+  assert.match(out, /data-devpreset="lighttv"/);
+  assert.match(out, /data-devpreset="fasttr"/);
+  assert.match(out, /id="noDvOn"[^>]*checked/);
+  assert.match(out, /id="noHdrOn"[^>]*checked/);
+  assert.match(out, /id="noRemuxOn"[^>]*checked/);
+  assert.match(out, /id="maxGbSel"/);
+  assert.match(out, /id="torDebridTestBtn"/);
+  assert.match(out, /id="dohModeSeg"/);
+  assert.match(out, /data-doh="cloudflare" class="is-active"/);
+  assert.match(out, /id="diagProbeBox"/);
+  assert.match(out, /id="diagRunBtn"/);
+  assert.match(out, /id="mdbSection"/);
+  assert.match(out, /id="mdbAddBtn"/);
+});
+
+test('configure HTML uses Arc UI tokens, arc-select, weights 400/500, and zero HeroUI/gradient/uppercase/em-dash remnants', () => {
+  const out = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'] }, {}, {}, { uiLang: 'tr' });
+  const css = (out.match(/<style[^>]*>([\s\S]*?)<\/style>/i) || ['', ''])[1];
+  assert.doesNotMatch(out, /\bhui-/i);
+  assert.doesNotMatch(out, /HeroSelect/);
+  assert.match(out, /\.arc-select__trigger/);
+  assert.match(out, /mountArcSelect\(/);
+  assert.match(css, /--surface-raised:/);
+  assert.match(css, /--control-thumb-shadow:/);
+  assert.match(css, /--font-display:/);
+  assert.match(css, /--font-body:/);
+  assert.doesNotMatch(css, /font-weight:\s*(?:600|650|700|750|800|900|bold)\b/i);
+  assert.doesNotMatch(css, /text-transform:\s*uppercase/i);
+  assert.doesNotMatch(css, /(?:linear|radial)-gradient/i);
+  assert.doesNotMatch(out, /\u2014/);
+});

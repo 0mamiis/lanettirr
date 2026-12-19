@@ -44,7 +44,7 @@ test('release and Android helper scripts do not contain developer-specific absol
 
 test('.gitignore protects custom runtime state and rotated old logs', () => {
   const rules = read('.gitignore').split(/\r?\n/).map(line => line.trim());
-  for (const expected of ['mega-bridge/custom-repos.json', 'mega-bridge/custom-m3u.json', '*.log.old']) {
+  for (const expected of ['mega-bridge/custom-repos.json', 'mega-bridge/custom-m3u.json', 'mega-bridge/custom-mdblist.json', '*.log.old']) {
     assert.ok(rules.includes(expected), 'missing ignore rule: ' + expected);
   }
 });
@@ -89,6 +89,11 @@ test('cross-module entrypoints, release copying and Android boot permission stay
   const windowsUpdater = read('scripts/update.ps1');
   assert.match(windowsUpdater, /mega-bridge[\\/]custom-repos\.json/);
   assert.match(windowsUpdater, /mega-bridge[\\/]custom-m3u\.json/);
+  assert.match(windowsUpdater, /mega-bridge[\\/]custom-mdblist\.json/);
+  assert.match(updater, /mega-bridge\/custom-mdblist\.json/);
+  assert.match(read('termux-install.sh'), /mega-bridge\/custom-mdblist\.json/);
+  assert.match(read('scripts/auto-release.cjs'), /mega-bridge\/custom-mdblist\.json/);
+  assert.match(npmJava, /"mega-bridge\/custom-mdblist\.json"/);
 
   const manifest = read('android-app/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /<uses-permission[^>]+android:name="android\.permission\.RECEIVE_BOOT_COMPLETED"/);

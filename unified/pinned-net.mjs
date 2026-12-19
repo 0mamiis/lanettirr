@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns';
+import fs from 'node:fs';
 import http from 'node:http';
+import http2 from 'node:http2';
 import https from 'node:https';
 import net from 'node:net';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import tls from 'node:tls';
+import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
 export function parseIpv6Groups(raw) {
@@ -35,8 +39,10 @@ export function parseIpv6Groups(raw) {
 }
 
 export function isPrivV4(ip) {
-  const p = String(ip || '').split('.').map(Number);
-  return p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
+  const parts = String(ip || '').split('.');
+  if (parts.length !== 4 || parts.some((s) => !/^(?:0|[1-9]\d{0,2})$/.test(s))) return true;
+  const p = parts.map(Number);
+  return p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)
     || p[0] === 0 || p[0] === 10 || p[0] === 127
     || (p[0] === 100 && p[1] >= 64 && p[1] <= 127)
     || (p[0] === 169 && p[1] === 254)
@@ -84,8 +90,350 @@ export function isBlockedHostname(rawHost) {
 const PINNED_DNS_POS_TTL_MS = 60_000;
 const PINNED_DNS_NEG_TTL_MS = 25_000;
 const PINNED_DNS_TIMEOUT_MS = 3_500;
+const DOH_TIMEOUT_MS = 2_500;
 const pinnedDnsCache = new Map();
 const pinnedDnsInflight = new Map();
+const VALID_DOH_MODES = new Set(['off', 'cloudflare', 'quad9', 'google', 'custom']);
+const DOH_PROVIDERS = {
+  cloudflare: { kind: 'json', ips: ['1.1.1.1', '1.0.0.1'], sni: 'cloudflare-dns.com', pathPrefix: '/dns-query?type=A&name=' },
+  google: { kind: 'json', ips: ['8.8.8.8', '8.8.4.4'], sni: 'dns.google', pathPrefix: '/resolve?type=A&name=' },
+  quad9: { kind: 'h2wire', ips: ['9.9.9.9', '149.112.112.112'], sni: 'dns.quad9.net', pathPrefix: '/dns-query?dns=' },
+};
+let explicitDohMode = null;
+let explicitDohCustomUrl = null;
+let dohFileState = { checkedAt: 0, mtimeMs: -1, mode: 'off', customUrl: '' };
+const PINNED_NET_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+export function normalizeDohMode(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'cf' || s === '1.1.1.1') return 'cloudflare';
+  if (s === 'q9' || s === '9.9.9.9') return 'quad9';
+  if (s === '8.8.8.8') return 'google';
+  return VALID_DOH_MODES.has(s) ? s : 'off';
+}
+
+export function sanitizeCustomDohUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s || s.length > 256) return '';
+  let u;
+  try { u = new URL(s); } catch { return ''; }
+  if (u.protocol !== 'https:') return '';
+  if (u.username || u.password) return '';
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host || isBlockedHostname(host)) return '';
+  const ipV = net.isIP(host);
+  if (ipV && isPrivIp(host)) return '';
+  u.hash = '';
+  return u.href;
+}
+
+function readDohModeFromSavedFile() {
+  const now = Date.now();
+  if (now - dohFileState.checkedAt < 3000) return dohFileState;
+  dohFileState.checkedAt = now;
+  try {
+    const dataDir = process.env.NUVIO_DATA_DIR || path.resolve(PINNED_NET_DIR, '..', 'mega-bridge');
+    const cfgPath = path.join(dataDir, 'saved-config.json');
+    if (!fs.existsSync(cfgPath)) { dohFileState.mode = 'off'; dohFileState.customUrl = ''; return dohFileState; }
+    const st = fs.statSync(cfgPath);
+    if (st.mtimeMs === dohFileState.mtimeMs) return dohFileState;
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    dohFileState.mtimeMs = st.mtimeMs;
+    dohFileState.mode = normalizeDohMode(parsed && parsed.dohMode);
+    dohFileState.customUrl = sanitizeCustomDohUrl(parsed && parsed.dohCustomUrl);
+  } catch {}
+  return dohFileState;
+}
+
+export function getDohMode() {
+  const envRaw = String(process.env.LANETTIRR_DOH || '').trim();
+  if (envRaw) return normalizeDohMode(envRaw);
+  if (explicitDohMode !== null) return explicitDohMode;
+  return readDohModeFromSavedFile().mode;
+}
+
+export function getDohCustomUrl() {
+  const envUrl = String(process.env.LANETTIRR_DOH_URL || '').trim();
+  if (envUrl) return sanitizeCustomDohUrl(envUrl);
+  if (explicitDohCustomUrl !== null) return explicitDohCustomUrl;
+  return readDohModeFromSavedFile().customUrl;
+}
+
+export function isDohEnvLocked() {
+  return Boolean(String(process.env.LANETTIRR_DOH || '').trim());
+}
+
+export function clearPinnedDnsCache() {
+  pinnedDnsCache.clear();
+}
+
+export function setDohMode(mode, customUrl) {
+  const norm = mode === null ? null : normalizeDohMode(mode);
+  const cleanUrl = customUrl === undefined ? explicitDohCustomUrl : (customUrl === null ? null : sanitizeCustomDohUrl(customUrl));
+  if (explicitDohMode !== norm || explicitDohCustomUrl !== cleanUrl) {
+    explicitDohMode = norm;
+    explicitDohCustomUrl = cleanUrl;
+    pinnedDnsCache.clear();
+  }
+  return getDohMode();
+}
+
+export function encodeDnsQueryA(domain) {
+  const labels = String(domain || '').replace(/\.+$/, '').split('.').filter(Boolean);
+  const parts = [Buffer.from([0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])];
+  for (const lb of labels) {
+    const b = Buffer.from(lb, 'ascii');
+    if (!b.length || b.length > 63) return null;
+    parts.push(Buffer.from([b.length]), b);
+  }
+  parts.push(Buffer.from([0x00, 0x00, 0x01, 0x00, 0x01]));
+  return Buffer.concat(parts);
+}
+
+export function decodeDnsResponseA(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return [];
+  const rcode = buf[3] & 0x0f;
+  if (rcode !== 0) return [];
+  const qdcount = buf.readUInt16BE(4);
+  const ancount = buf.readUInt16BE(6);
+  let off = 12;
+  const skipName = () => {
+    let steps = 0;
+    while (off < buf.length && steps++ < 64) {
+      const len = buf[off];
+      if (len === 0) { off += 1; return true; }
+      if ((len & 0xc0) === 0xc0) { off += 2; return true; }
+      off += 1 + len;
+    }
+    return false;
+  };
+  for (let i = 0; i < qdcount; i++) {
+    if (!skipName()) return [];
+    off += 4;
+    if (off > buf.length) return [];
+  }
+  const ips = [];
+  for (let i = 0; i < ancount && off + 10 <= buf.length; i++) {
+    if (!skipName() || off + 10 > buf.length) break;
+    const type = buf.readUInt16BE(off);
+    const rdlen = buf.readUInt16BE(off + 8);
+    off += 10;
+    if (off + rdlen > buf.length) break;
+    if (type === 1 && rdlen === 4) {
+      ips.push([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]].join('.'));
+    }
+    off += rdlen;
+  }
+  return ips;
+}
+
+function queryDohJsonDirect(ip, sni, reqPath, timeoutMs = DOH_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    const req = https.request({
+      host: ip,
+      port: 443,
+      path: reqPath,
+      method: 'GET',
+      servername: sni,
+      timeout: timeoutMs,
+      headers: { Host: sni, Accept: 'application/dns-json', 'User-Agent': 'Lanettirr-DoH/1.0' },
+    }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); return finish(null); }
+      let raw = '';
+      res.on('data', (c) => { if (raw.length < 32768) raw += c.toString('utf8'); });
+      res.on('error', () => finish(null));
+      res.on('end', () => {
+        try {
+          const j = JSON.parse(raw);
+          if (!j || j.Status !== 0 || !Array.isArray(j.Answer)) return finish([]);
+          const ips = j.Answer
+            .filter((a) => a && Number(a.type) === 1 && typeof a.data === 'string' && net.isIP(a.data) === 4)
+            .map((a) => a.data);
+          finish(ips);
+        } catch { finish(null); }
+      });
+    });
+    req.on('error', () => finish(null));
+    req.on('timeout', () => { try { req.destroy(); } catch {} finish(null); });
+    req.end();
+  });
+}
+
+function queryDohH2WireDirect(ip, sni, domain, timeoutMs = DOH_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    const q = encodeDnsQueryA(domain);
+    if (!q) return resolve(null);
+    let done = false;
+    let client = null;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      try { if (client) client.close(); } catch {}
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      try { if (client) client.destroy(); } catch {}
+      finish(null);
+    }, timeoutMs);
+    if (timer.unref) timer.unref();
+    try {
+      client = http2.connect('https://' + ip + ':443', { servername: sni });
+      client.on('error', () => { clearTimeout(timer); finish(null); });
+      const req = client.request({
+        ':method': 'GET',
+        ':path': '/dns-query?dns=' + q.toString('base64url'),
+        ':authority': sni,
+        accept: 'application/dns-message',
+        'user-agent': 'Lanettirr-DoH/1.0',
+      });
+      let status = 0;
+      const chunks = [];
+      let totalLen = 0;
+      req.on('response', (hdrs) => { status = Number(hdrs[':status'] || 0); });
+      req.on('data', (c) => {
+        if (totalLen < 16384) { chunks.push(c); totalLen += c.length; }
+      });
+      req.on('end', () => {
+        clearTimeout(timer);
+        if (status !== 200) return finish(null);
+        finish(decodeDnsResponseA(Buffer.concat(chunks)));
+      });
+      req.on('error', () => { clearTimeout(timer); finish(null); });
+      req.on('aborted', () => { clearTimeout(timer); finish(null); });
+      req.on('close', () => { if (!done) { clearTimeout(timer); finish(null); } });
+      req.end();
+    } catch {
+      clearTimeout(timer);
+      finish(null);
+    }
+  });
+}
+
+function queryDohCustomDirect(rawUrl, domain, timeoutMs = DOH_TIMEOUT_MS) {
+  const clean = sanitizeCustomDohUrl(rawUrl);
+  if (!clean) return Promise.resolve(null);
+  const q = encodeDnsQueryA(domain);
+  if (!q) return Promise.resolve(null);
+  return (async () => {
+    let u;
+    try { u = new URL(clean); } catch { return null; }
+    const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+    const port = Number(u.port) || 443;
+    let targetIp = '';
+    const ipV = net.isIP(host);
+    if (ipV) {
+      if (isPrivIp(host)) return null;
+      targetIp = host;
+    } else {
+      let addrs = null;
+      let tm = null;
+      try {
+        addrs = await Promise.race([
+          dns.promises.lookup(host, { all: true, verbatim: true }),
+          new Promise((_, rej) => { tm = setTimeout(() => rej(new Error('doh_host_timeout')), Math.min(timeoutMs, 2000)); if (tm.unref) tm.unref(); }),
+        ]);
+      } catch { return null; } finally { if (tm) clearTimeout(tm); }
+      if (!Array.isArray(addrs) || !addrs.length || !addrs.every((a) => a && a.address && !isPrivIp(a.address))) return null;
+      const pick = addrs.find((a) => a.family === 4) || addrs[0];
+      targetIp = pick.address;
+    }
+    const reqPath = (u.pathname || '/dns-query') + (u.search || '');
+    const doWire = (method) => new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (!done) { done = true; resolve(v); } };
+      const pathWithQ = method === 'GET'
+        ? (reqPath + (reqPath.includes('?') ? '&' : '?') + 'dns=' + q.toString('base64url'))
+        : reqPath;
+      const headers = {
+        host: u.host,
+        accept: 'application/dns-message',
+        'user-agent': 'Lanettirr-DoH/1.0',
+        ...(method === 'POST' ? { 'content-type': 'application/dns-message', 'content-length': String(q.length) } : {}),
+      };
+      const req = https.request({
+        host: targetIp,
+        port,
+        path: pathWithQ,
+        method,
+        servername: ipV ? undefined : host,
+        headers,
+        timeout: timeoutMs,
+      }, (res) => {
+        if (res.statusCode === 405 && method === 'POST') {
+          res.resume();
+          return finish({ retryGet: true });
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          return finish(null);
+        }
+        const chunks = [];
+        let totalLen = 0;
+        res.on('data', (c) => { if (totalLen < 16384) { chunks.push(c); totalLen += c.length; } });
+        res.on('end', () => finish(decodeDnsResponseA(Buffer.concat(chunks))));
+        res.on('error', () => finish(null));
+      });
+      req.on('timeout', () => { try { req.destroy(); } catch {} finish(null); });
+      req.on('error', () => finish(null));
+      if (method === 'POST') req.write(q);
+      req.end();
+    });
+    const r1 = await doWire('POST');
+    if (r1 && r1.retryGet) return await doWire('GET');
+    return Array.isArray(r1) ? r1 : null;
+  })();
+}
+
+export async function resolveHostViaDoh(host, mode, timeoutMs = DOH_TIMEOUT_MS, customUrlOverride) {
+  const norm = normalizeDohMode(mode);
+  if (norm === 'custom') {
+    const url = customUrlOverride !== undefined ? sanitizeCustomDohUrl(customUrlOverride) : getDohCustomUrl();
+    if (!url) return null;
+    const ips = await queryDohCustomDirect(url, host, timeoutMs);
+    if (Array.isArray(ips) && ips.length > 0) return ips.map((addr) => ({ address: addr, family: 4 }));
+    if (Array.isArray(ips) && ips.length === 0) return [];
+    return null;
+  }
+  const prov = DOH_PROVIDERS[norm];
+  if (!prov) return null;
+  for (const ip of prov.ips) {
+    const ips = prov.kind === 'h2wire'
+      ? await queryDohH2WireDirect(ip, prov.sni, host, timeoutMs)
+      : await queryDohJsonDirect(ip, prov.sni, prov.pathPrefix + encodeURIComponent(host), timeoutMs);
+    if (Array.isArray(ips) && ips.length > 0) {
+      return ips.map((addr) => ({ address: addr, family: 4 }));
+    }
+    if (Array.isArray(ips) && ips.length === 0) {
+      return [];
+    }
+  }
+  return null;
+}
+
+export async function testDohResolver(mode, testHost = 'api.themoviedb.org', customUrlOverride) {
+  const norm = normalizeDohMode(mode);
+  const started = Date.now();
+  if (norm === 'off') {
+    try {
+      const addrs = await dns.promises.lookup(testHost, { all: true, verbatim: true });
+      const pub = (addrs || []).filter((a) => a && a.address && !isPrivIp(a.address));
+      return { ok: pub.length > 0, mode: 'off', ms: Math.max(1, Date.now() - started), ip: pub[0] ? pub[0].address : '' };
+    } catch (e) {
+      return { ok: false, mode: 'off', ms: Math.max(1, Date.now() - started), error: e && e.message ? e.message : 'dns_failed' };
+    }
+  }
+  const addrs = await resolveHostViaDoh(testHost, norm, DOH_TIMEOUT_MS, customUrlOverride);
+  const pub = Array.isArray(addrs) ? addrs.filter((a) => a && a.address && !isPrivIp(a.address)) : [];
+  return {
+    ok: pub.length > 0,
+    mode: norm,
+    ms: Math.max(1, Date.now() - started),
+    ip: pub[0] ? pub[0].address : '',
+    ...(pub.length ? {} : { error: 'DoH yanıt vermedi' }),
+  };
+}
 
 export async function resolvePublicHost(rawHost) {
   const host = String(rawHost || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
@@ -96,45 +444,57 @@ export async function resolvePublicHost(rawHost) {
     return { address: host, family: v };
   }
   const now = Date.now();
-  const cached = pinnedDnsCache.get(host);
+  const dohMode = getDohMode();
+  const dohCustom = dohMode === 'custom' ? getDohCustomUrl() : '';
+  const cacheKey = dohMode + '|' + dohCustom + '|' + host;
+  const cached = pinnedDnsCache.get(cacheKey);
   if (cached && now < cached.exp) return cached.val;
-  const inflight = pinnedDnsInflight.get(host);
+  const inflight = pinnedDnsInflight.get(cacheKey);
   if (inflight) return inflight;
   const job = (async () => {
     let timer = null;
     try {
-      const lookupP = dns.promises.lookup(host, { all: true, verbatim: true });
-      lookupP.catch(() => {});
-      const addrs = await Promise.race([
-        lookupP,
-        new Promise((_, rej) => {
-          timer = setTimeout(() => rej(new Error('dns_timeout')), PINNED_DNS_TIMEOUT_MS);
-          timer.unref?.();
-        }),
-      ]);
+      let addrs = null;
+      if (dohMode !== 'off') {
+        const dohAddrs = await resolveHostViaDoh(host, dohMode, DOH_TIMEOUT_MS);
+        if (Array.isArray(dohAddrs) && dohAddrs.length > 0) {
+          addrs = dohAddrs;
+        }
+      }
       if (!Array.isArray(addrs) || addrs.length === 0) {
-        pinnedDnsCache.set(host, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
+        const lookupP = dns.promises.lookup(host, { all: true, verbatim: true });
+        lookupP.catch(() => {});
+        addrs = await Promise.race([
+          lookupP,
+          new Promise((_, rej) => {
+            timer = setTimeout(() => rej(new Error('dns_timeout')), PINNED_DNS_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]);
+      }
+      if (!Array.isArray(addrs) || addrs.length === 0) {
+        pinnedDnsCache.set(cacheKey, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
         return null;
       }
       if (!addrs.every((a) => a && a.address && !isPrivIp(a.address))) {
-        pinnedDnsCache.set(host, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
+        pinnedDnsCache.set(cacheKey, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
         return null;
       }
       const pick = addrs.find((a) => a.family === 4) || addrs[0];
       const val = { address: pick.address, family: pick.family || net.isIP(pick.address) || 4 };
-      pinnedDnsCache.set(host, { val, exp: Date.now() + PINNED_DNS_POS_TTL_MS });
+      pinnedDnsCache.set(cacheKey, { val, exp: Date.now() + PINNED_DNS_POS_TTL_MS });
       while (pinnedDnsCache.size > 512) pinnedDnsCache.delete(pinnedDnsCache.keys().next().value);
       return val;
     } catch {
-      pinnedDnsCache.set(host, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
+      pinnedDnsCache.set(cacheKey, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
       while (pinnedDnsCache.size > 512) pinnedDnsCache.delete(pinnedDnsCache.keys().next().value);
       return null;
     } finally {
       if (timer) clearTimeout(timer);
-      pinnedDnsInflight.delete(host);
+      pinnedDnsInflight.delete(cacheKey);
     }
   })();
-  pinnedDnsInflight.set(host, job);
+  pinnedDnsInflight.set(cacheKey, job);
   return job;
 }
 
@@ -592,7 +952,7 @@ async function rewriteHlsPlaylist(text, baseUrl, port, token) {
   };
   const lines = text.split(/\r?\n/);
   const outLines = [];
-  const uriAttrRe = /([,:]\s*URI=")([^"]*)(")/gi;
+  const uriAttrRe = /([,:\s]URI=)(?:"([^"]*)"|'([^']*)'|([^,\s]+))/gi;
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) {
@@ -610,8 +970,9 @@ async function rewriteHlsPlaylist(text, baseUrl, port, token) {
       let lastIdx = 0;
       for (const m of matches) {
         rebuilt += line.slice(lastIdx, m.index);
-        const rewritten = await rewriteUri(m[2]);
-        rebuilt += m[1] + rewritten + m[3];
+        const rawUri = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] || ''));
+        const rewritten = await rewriteUri(rawUri);
+        rebuilt += m[1] + '"' + rewritten + '"';
         lastIdx = m.index + m[0].length;
       }
       rebuilt += line.slice(lastIdx);
@@ -704,7 +1065,7 @@ async function ensureMediaProxy() {
           delete outH['content-length'];
         }
         if (up.status >= 200 && up.status < 300) {
-          const { buf: firstChunk, ended } = await peekStream(stream, 64);
+          const { buf: firstChunk, ended } = await peekStream(stream, 1024);
           if (hasExtM3uMagic(firstChunk)) {
             let fullBuf;
             let replyStatus = up.status;

@@ -253,13 +253,15 @@ function isPrivateIp(ip) {
   if (!ip) return true;
   if (net.isIPv4(ip)) {
     const [a, b, c] = ip.split(".").map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)) || a >= 224;
+    return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 192 && b === 168) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113) || a >= 224;
   }
   const g = expandIpv6Groups(ip);
   if (!g) return true;
   const allZeroPrefix = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0;
   if (allZeroPrefix && g[4] === 0 && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
   if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0 || (g[0] & 0xfe00) === 0xfc00 || (g[0] & 0xff00) === 0xff00) return true;
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true;
+  if (g[0] === 0x2001 && g[1] === 0x0002 && g[2] === 0) return true;
   if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
   // IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), SIIT (::ffff:0:0:0/96)
   if (allZeroPrefix && ((g[4] === 0 && (g[5] === 0xffff || g[5] === 0)) || (g[4] === 0xffff && g[5] === 0))) {
@@ -289,8 +291,8 @@ async function isPublicHttpUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl || ""));
     if (u.protocol !== "http:" && u.protocol !== "https:") return false;
-    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) return false;
+    const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+    if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host === "metadata.google.internal" || host === "metadata") return false;
     if (net.isIP(host)) return !isPrivateIp(host);
     const addrs = await dns.promises.lookup(host, { all: true }).catch(() => []);
     return addrs.length > 0 && addrs.every(a => !isPrivateIp(a.address));
@@ -379,9 +381,9 @@ function parseM3u(text) {
         let safeCh = false;
         try {
           const cu = new URL(line);
-          const chHost = String(cu.hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
-          if (chHost && chHost !== "localhost" && !chHost.endsWith(".localhost") && chHost !== "metadata.google.internal" && chHost !== "metadata") {
-            safeCh = !(net.isIP(chHost) && isPrivateOrLoopbackIp(chHost));
+          const chHost = String(cu.hostname || "").replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
+          if (chHost && chHost !== "localhost" && !chHost.endsWith(".localhost") && !chHost.endsWith(".local") && !chHost.endsWith(".internal") && chHost !== "metadata.google.internal" && chHost !== "metadata") {
+            safeCh = !(net.isIP(chHost) && isPrivateIp(chHost));
           }
         } catch {}
         if (safeCh) { cur.url = line; out.push(cur); }
@@ -597,6 +599,18 @@ function createLiveTvManager(opts = {}) {
         ],
       };
     }) : [];
+    if (includeTv && opts && opts.ltvAll && !offSet.has("all")) {
+      base.push({
+        type: "tv",
+        id: "lanettirr_tv_all",
+        name: "Lanettirr Live TV · All",
+        extra: [
+          { name: "genre", options: genreOpts, isRequired: false },
+          { name: "search", isRequired: false },
+          { name: "skip", isRequired: false },
+        ],
+      });
+    }
     const ktPlatsOpt = Array.isArray(opts && opts.ktPlats) ? opts.ktPlats.map(x => String(x || "").toLowerCase().trim()).filter(Boolean) : [];
     const ktGenreOpts = ktPlatsOpt.length ? KT_GENRES.filter(g => ktPlatsOpt.includes(g.toLowerCase())) : KT_GENRES;
     const kt = [];
@@ -621,6 +635,18 @@ function createLiveTvManager(opts = {}) {
           ],
         });
       }
+      if (opts.ktAll && !offSet.has("kt_all") && !offSet.has("kt:all")) {
+        kt.push({
+          type: "tv",
+          id: "lanettirr_tv_kt_all",
+          name: "Kick & Twitch · All",
+          extra: [
+            { name: "genre", options: ktGenreOpts, isRequired: false },
+            { name: "search", isRequired: false },
+            { name: "skip", isRequired: false },
+          ],
+        });
+      }
     }
     const custom = includeTv ? loadCustomM3uLists().map(m => ({
       type: "tv",
@@ -636,9 +662,13 @@ function createLiveTvManager(opts = {}) {
   }
 
   async function fetchKickLiveForLang(langCode) {
-    const base = toKickLang(langCode);
+    const isAll = String(langCode || "").toLowerCase().trim() === "all";
+    const base = isAll ? "all" : toKickLang(langCode);
     if (!base) return [];
-    const j = await h2GetJson("https://web.kick.com", "/api/v1/livestreams?language=" + encodeURIComponent(base) + "&limit=100&sort=viewer_count_desc", 6500, safeCurlOverride ? { safeCurlBuffer: safeCurlOverride } : undefined);
+    const reqPath = isAll
+      ? "/api/v1/livestreams?limit=100&sort=viewer_count_desc"
+      : ("/api/v1/livestreams?language=" + encodeURIComponent(base) + "&limit=100&sort=viewer_count_desc");
+    const j = await h2GetJson("https://web.kick.com", reqPath, 6500, safeCurlOverride ? { safeCurlBuffer: safeCurlOverride } : undefined);
     const rows = (j && j.data && Array.isArray(j.data.livestreams)) ? j.data.livestreams : [];
     const out = [];
     for (const item of rows) {
@@ -653,7 +683,7 @@ function createLiveTvManager(opts = {}) {
         slug,
         ktPlatform: "Kick",
         ktHandle: slugRaw,
-        ktLang: base,
+        ktLang: isAll ? (String(item.language || "all").toLowerCase() || "all") : base,
         lang: "kt",
         name,
         category: "Kick",
@@ -672,8 +702,9 @@ function createLiveTvManager(opts = {}) {
   }
 
   async function fetchTwitchLiveForLang(langCode) {
-    const twLang = toTwitchLang(langCode);
-    if (!twLang) return [];
+    const isAll = String(langCode || "").toLowerCase().trim() === "all";
+    const twLang = isAll ? "" : toTwitchLang(langCode);
+    if (!isAll && !twLang) return [];
     const out = [];
     const seen = new Set();
     let cursor = null;
@@ -688,10 +719,15 @@ function createLiveTvManager(opts = {}) {
             "Content-Type": "application/json",
             "User-Agent": KT_UA,
           },
-          body: JSON.stringify({
-            query: "query($lang:[Language!],$after:Cursor){ streams(first:30, after:$after, options:{broadcasterLanguages:$lang}) { pageInfo { hasNextPage } edges { cursor node { title viewersCount broadcaster { login displayName profileImageURL(width:300) } game { name } previewImageURL(width:640,height:360) } } } }",
-            variables: { lang: [twLang], after: cursor },
-          }),
+          body: JSON.stringify(isAll
+            ? {
+                query: "query($after:Cursor){ streams(first:30, after:$after) { pageInfo { hasNextPage } edges { cursor node { title viewersCount broadcaster { login displayName profileImageURL(width:300) } game { name } previewImageURL(width:640,height:360) } } } }",
+                variables: { after: cursor },
+              }
+            : {
+                query: "query($lang:[Language!],$after:Cursor){ streams(first:30, after:$after, options:{broadcasterLanguages:$lang}) { pageInfo { hasNextPage } edges { cursor node { title viewersCount broadcaster { login displayName profileImageURL(width:300) } game { name } previewImageURL(width:640,height:360) } } } }",
+                variables: { lang: [twLang], after: cursor },
+              }),
           signal: AbortSignal.timeout(5500),
         });
         if (!r.ok) break;
@@ -717,7 +753,7 @@ function createLiveTvManager(opts = {}) {
             slug,
             ktPlatform: "Twitch",
             ktHandle: login,
-            ktLang: twLang.toLowerCase(),
+            ktLang: isAll ? "all" : twLang.toLowerCase(),
             lang: "kt",
             name,
             category: "Twitch",
@@ -743,7 +779,8 @@ function createLiveTvManager(opts = {}) {
   }
 
   async function getKickTwitchChannelsForLang(langCode) {
-    const base = toKickLang(langCode) || "tr";
+    const isAll = String(langCode || "").toLowerCase().trim() === "all";
+    const base = isAll ? "all" : (toKickLang(langCode) || "tr");
     const cacheKey = "kt_" + base;
     const hit = langCache.get(cacheKey);
     if (hit && Date.now() - hit.t < (hit.ttl || KT_TTL_MS)) return hit.list;
@@ -938,6 +975,57 @@ function createLiveTvManager(opts = {}) {
     if (c.startsWith("m3u_")) return getChannelsForCustomM3u(c.slice(4));
     if (c === "kt") return getKickTwitchChannelsForLang("tr");
     if (c.startsWith("kt_")) return getKickTwitchChannelsForLang(c.slice(3));
+    if (c === "all") {
+      const src = loadSources();
+      const seenIds = new Set();
+      const out = [];
+      for (const ch of (Array.isArray(src.curated) ? src.curated : [])) {
+        if (!ch || ch.disabled === true) continue;
+        const chLang = String(ch.lang || "").toLowerCase().trim();
+        if (!chLang) continue;
+        const slug = String(ch.id || normChannelKey(ch.name)).toLowerCase().replace(/[^a-z0-9_-]/g, "");
+        if (!slug) continue;
+        const id = "ltv:" + chLang + ":" + slug;
+        if (seenIds.has(id)) continue;
+        const streams = [];
+        const seenUrls = new Set();
+        for (const s of (Array.isArray(ch.streams) ? ch.streams : [])) {
+          if (!s || !s.url || s.disabled === true || seenUrls.has(s.url)) continue;
+          seenUrls.add(s.url);
+          streams.push({
+            url: String(s.url),
+            label: String(s.label || "Official"),
+            res: Number(s.res) || parseRes(s.label || ch.name) || 720,
+            curated: true,
+            https: /^https:/i.test(s.url),
+            not247: false,
+            headers: s.headers && typeof s.headers === "object" ? s.headers : null,
+          });
+        }
+        if (!streams.length) continue;
+        seenIds.add(id);
+        out.push({
+          id,
+          slug,
+          lang: chLang,
+          name: String(ch.name || slug),
+          category: GENRES.includes(ch.category) ? ch.category : normalizeCategory(ch.category, ch.name),
+          logo: ch.logo || defaultPosterDataUri(ch.name),
+          curated: true,
+          bestRes: streams[0]?.res || 0,
+          streams,
+        });
+      }
+      for (const [k, v] of langCache.entries()) {
+        if (!k || k === "all" || k.startsWith("kt") || k.startsWith("m3u_") || !v || !Array.isArray(v.list)) continue;
+        for (const ch of v.list) {
+          if (!ch || !ch.id || seenIds.has(ch.id)) continue;
+          seenIds.add(ch.id);
+          out.push(ch);
+        }
+      }
+      return out.slice(0, MAX_CHANNELS_PER_LANG * 2);
+    }
     loadSources();
     if (!hasLangSupport(c)) return [];
     const hit = langCache.get(c);
@@ -1194,8 +1282,8 @@ function createLiveTvManager(opts = {}) {
         signal: ac.signal,
       });
       if (!r.ok) { await r.cancel(); return null; }
-      const finalHost = (() => { try { return new URL(r.url).hostname.toLowerCase(); } catch { return ""; } })();
-      if (!/(^|.)youtube.com$/i.test(finalHost)) { await r.cancel(); return null; }
+      const finalHost = (() => { try { return new URL(r.url).hostname.replace(/\.+$/, "").toLowerCase(); } catch { return ""; } })();
+      if (!/(^|\.)youtube\.com$/i.test(finalHost)) { await r.cancel(); return null; }
       const html = await r.text();
       const apiKey = (html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/) || [])[1];
       const videoId = (html.match(/rel="canonical"\s+href="https:\/\/www\.youtube\.com\/watch\?v=([a-zA-Z0-9_-]{11})"/) || [])[1]

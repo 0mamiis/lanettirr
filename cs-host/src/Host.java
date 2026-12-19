@@ -450,7 +450,8 @@ public class Host {
             unloaded++;
           }
         }
-        int loaded = 0, reused = 0, failed = 0;
+        int loaded = 0, reused = 0, skipped = 0, failed = 0;
+        long now = System.currentTimeMillis();
         List<PendingPlugin> toLoad = new ArrayList<>();
         for (Map.Entry<String, JsonNode> de : desiredNode.entrySet()) {
           String name = de.getKey();
@@ -472,6 +473,11 @@ public class Host {
             reused++;
             continue;
           }
+          Long failedAt = FAILED_KEYS.get(key);
+          if (failedAt != null && (now - failedAt) < FAILED_KEY_TTL_MS) {
+            skipped++;
+            continue;
+          }
           toLoad.add(new PendingPlugin(p, name, key, hash, url, status, old, "dyn", rUrl, dLangs, false));
         }
         prefetchPluginBytes(toLoad);
@@ -479,20 +485,22 @@ public class Host {
           try {
             if (item.downloadError != null) throw item.downloadError;
             loadPlugin(item.node, item.name, item.key, item.hash, item.url, item.status, item.old, item.scope, item.repoUrl, item.dynLangs, item.bytes);
+            FAILED_KEYS.remove(item.key);
             loaded++;
           }
           catch (Throwable t) {
+            FAILED_KEYS.put(item.key, now);
             failed++;
-            log("dyn plugin " + item.name + " FAILED: " + t.getMessage());
+            log("dyn plugin " + item.name + " FAILED: " + rootCauseString(t));
           }
         }
         int activeDyn = 0;
         for (Entry e : REG.values()) if ("dyn".equals(e.scope) && e.error == null) activeDyn++;
         if (loaded > 0 || unloaded > 0) { evictOkHttpPools(); System.gc(); }
         lastDynSync = System.currentTimeMillis();
-        lastDynSyncNote = "loaded=" + loaded + " reused=" + reused + " unloaded=" + unloaded + " failed=" + failed + " activeDyn=" + activeDyn;
+        lastDynSyncNote = "loaded=" + loaded + " reused=" + reused + " unloaded=" + unloaded + (skipped > 0 ? " skipped=" + skipped : "") + " failed=" + failed + " activeDyn=" + activeDyn;
         log("dyn-sync: " + lastDynSyncNote);
-        res.put("ok", true); res.put("loaded", loaded); res.put("reused", reused); res.put("unloaded", unloaded); res.put("failed", failed); res.put("activeDyn", activeDyn); res.put("byLang", byLangCount);
+        res.put("ok", true); res.put("loaded", loaded); res.put("reused", reused); res.put("unloaded", unloaded); res.put("skipped", skipped); res.put("failed", failed); res.put("activeDyn", activeDyn); res.put("byLang", byLangCount);
         return res;
       } catch (Throwable t) {
         lastDynSyncNote = "error: " + t;
@@ -536,7 +544,7 @@ public class Host {
   }
 
   static Path[] pluginCachePaths(String key) throws IOException {
-    String safeKey = key.replace("..", "_").replaceAll("^\\.+", "");
+    String safeKey = key.replace("..", "_").replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("^\\.+", "");
     if (safeKey.isEmpty()) safeKey = "plugin";
     Path cacheRoot = CACHE.toAbsolutePath().normalize();
     Path cs3 = cacheRoot.resolve(safeKey + ".cs3").normalize();
@@ -582,7 +590,7 @@ public class Host {
   }
 
   static void loadPlugin(JsonNode p, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs, byte[] prefetched) throws Exception {
-    String safeKey = key.replace("..", "_").replaceAll("^\\.+", "");
+    String safeKey = key.replace("..", "_").replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("^\\.+", "");
     if (safeKey.isEmpty()) safeKey = "plugin";
     Path[] paths = pluginCachePaths(key);
     Path cacheRoot = paths[0], cs3 = paths[1], jar = paths[2];
@@ -657,7 +665,51 @@ public class Host {
     }
   }
 
+  static String rootCauseString(Throwable t) {
+    Throwable cur = t;
+    int depth = 0;
+    while (cur != null && cur.getCause() != null && depth < 6
+        && (cur instanceof InvocationTargetException || cur instanceof ExceptionInInitializerError)) {
+      cur = cur.getCause();
+      depth++;
+    }
+    if (cur == null) return "unknown";
+    String msg = cur.getMessage();
+    return (msg == null || msg.isBlank()) ? cur.getClass().getName() : (cur.getClass().getSimpleName() + ": " + msg);
+  }
+
+  static long totalPhysicalMemoryBytes() {
+    try {
+      Object osBean = java.lang.management.ManagementFactory.getOperatingSystemMXBean();
+      for (String mName : new String[]{"getTotalMemorySize", "getTotalPhysicalMemorySize"}) {
+        try {
+          Method m = osBean.getClass().getMethod(mName);
+          m.setAccessible(true);
+          Object val = m.invoke(osBean);
+          if (val instanceof Number && ((Number) val).longValue() > 0) return ((Number) val).longValue();
+        } catch (Throwable ignored) {}
+      }
+    } catch (Throwable ignored) {}
+    return -1L;
+  }
+
   static void dex2jar(Path in, Path out) throws Exception {
+    String explicitXmx = System.getenv("BB_DEX2JAR_XMX");
+    String xmx;
+    if (explicitXmx != null && !explicitXmx.isBlank()) {
+      xmx = explicitXmx.trim();
+    } else if (IS_TERMUX || IS_LOW_MEM) {
+      xmx = "256m";
+    } else {
+      long totalMem = totalPhysicalMemoryBytes();
+      xmx = totalMem >= (3500L * 1024L * 1024L) ? "2048m" : (totalMem >= (2000L * 1024L * 1024L) ? "1024m" : "256m");
+    }
+    String err = runDex2JarOnce(in, out, xmx);
+    if (err == null) return;
+    throw new IOException(err);
+  }
+
+  static String runDex2JarOnce(Path in, Path out, String xmx) throws Exception {
     boolean win = System.getProperty("os.name").toLowerCase().contains("win");
     Path d2jDir = Paths.get(env("BB_DEX2JAR", "tools/dex-tools-v2.4")).toAbsolutePath();
     Path libDir = d2jDir.resolve("lib");
@@ -665,7 +717,19 @@ public class Host {
     if (Files.isDirectory(libDir)) {
       String javaBin = Paths.get(System.getProperty("java.home"), "bin", win ? "java.exe" : "java").toString();
       String cp = libDir.toString() + File.separator + "*";
-      pb = new ProcessBuilder(javaBin, "-Xms32m", "-Xmx256m", "-XX:+UseSerialGC", "-cp", cp, "com.googlecode.dex2jar.tools.Dex2jarCmd", "-f", "-o", out.toAbsolutePath().toString(), in.toAbsolutePath().toString());
+      List<String> cmd = new ArrayList<>();
+      cmd.add(javaBin);
+      cmd.add("-Xms32m");
+      cmd.add("-Xmx" + xmx);
+      if ("256m".equals(xmx)) cmd.add("-XX:+UseSerialGC");
+      cmd.add("-cp");
+      cmd.add(cp);
+      cmd.add("com.googlecode.dex2jar.tools.Dex2jarCmd");
+      cmd.add("-f");
+      cmd.add("-o");
+      cmd.add(out.toAbsolutePath().toString());
+      cmd.add(in.toAbsolutePath().toString());
+      pb = new ProcessBuilder(cmd);
       Map<String, String> envMap = pb.environment();
       envMap.remove("JAVA_TOOL_OPTIONS");
       envMap.remove("_JAVA_OPTIONS");
@@ -674,7 +738,7 @@ public class Host {
       pb = new ProcessBuilder(tool.toAbsolutePath().toString(), "-f", "-o", out.toAbsolutePath().toString(), in.toAbsolutePath().toString());
       Map<String, String> envMap = pb.environment();
       envMap.remove("JAVA_TOOL_OPTIONS");
-      envMap.put("_JAVA_OPTIONS", "-Xms64m -Xmx256m");
+      envMap.put("_JAVA_OPTIONS", "-Xms64m -Xmx" + xmx);
     }
     Files.createDirectories(CACHE);
     Path tmpOut = Files.createTempFile(CACHE, "d2j-", ".log");
@@ -685,8 +749,9 @@ public class Host {
       boolean ok = pr.waitFor(120, TimeUnit.SECONDS);
       if (!ok) { pr.destroyForcibly(); pr.waitFor(5, TimeUnit.SECONDS); }
       String outp = Files.exists(tmpOut) ? new String(Files.readAllBytes(tmpOut), StandardCharsets.UTF_8) : "";
-      if (!ok) throw new IOException("dex2jar timeout: " + outp);
-      if (pr.exitValue() != 0 || !Files.exists(out)) throw new IOException("dex2jar failed: " + outp);
+      if (!ok) return "dex2jar timeout: " + outp;
+      if (pr.exitValue() != 0 || !Files.exists(out)) return "dex2jar failed: " + outp;
+      return null;
     } finally {
       try { Files.deleteIfExists(tmpOut); } catch (Throwable ignored) {}
     }
@@ -761,8 +826,8 @@ public class Host {
     if (sch == null || !sch.equalsIgnoreCase("https")) throw new IOException("HTTPS required: " + u);
     String host = u.getHost();
     if (host == null || host.isBlank()) throw new IOException("missing host");
-    String lh = host.toLowerCase(Locale.ROOT);
-    if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) {
+    String lh = host.toLowerCase(Locale.ROOT).replaceAll("\\.+$", "");
+    if (lh.isEmpty() || lh.equals("localhost") || lh.endsWith(".localhost") || lh.endsWith(".local") || lh.endsWith(".internal") || lh.equals("metadata.google.internal") || lh.equals("metadata")) {
       throw new IOException("forbidden host: " + host);
     }
     InetAddress[] addrs = InetAddress.getAllByName(host);

@@ -953,7 +953,7 @@ public final class CsHostNativeServer {
     }
 
     private void loadPlugin(JsonNode p, String name, String key, String hash, String url, int status, Entry old, String scope, String repoUrl, Set<String> dynLangs) throws Exception {
-        String safeKey = key.replace("..", "_").replaceAll("^\\.+", "");
+        String safeKey = key.replace("..", "_").replaceAll("[^A-Za-z0-9._-]", "_").replaceAll("^\\.+", "");
         if (safeKey.isEmpty()) safeKey = "plugin";
         File cacheRoot = cacheDir.getCanonicalFile();
         File cs3 = new File(cacheRoot, safeKey + ".cs3").getCanonicalFile();
@@ -1114,8 +1114,8 @@ public final class CsHostNativeServer {
         }
         String host = u.getHost();
         if (host == null || host.trim().isEmpty()) throw new IOException("missing host");
-        String lh = host.toLowerCase(Locale.ROOT);
-        if (lh.equals("localhost") || lh.endsWith(".localhost") || lh.equals("metadata.google.internal") || lh.equals("metadata")) {
+        String lh = host.toLowerCase(Locale.ROOT).replaceAll("\\.+$", "");
+        if (lh.isEmpty() || lh.equals("localhost") || lh.endsWith(".localhost") || lh.endsWith(".local") || lh.endsWith(".internal") || lh.equals("metadata.google.internal") || lh.equals("metadata")) {
             throw new IOException("forbidden host: " + host);
         }
         InetAddress[] addrs = InetAddress.getAllByName(host);
@@ -1148,25 +1148,45 @@ public final class CsHostNativeServer {
             }
             @Override public Socket createSocket(String host, int port) throws IOException {
                 Socket raw = new Socket();
-                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-                return base.createSocket(raw, host, port, true);
+                try {
+                    raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                    return base.createSocket(raw, host, port, true);
+                } catch (IOException | RuntimeException ex) {
+                    try { raw.close(); } catch (Throwable ignored) {}
+                    throw ex;
+                }
             }
             @Override public Socket createSocket(String host, int port, InetAddress localHost, int localPort) throws IOException {
                 Socket raw = new Socket();
-                raw.bind(new InetSocketAddress(localHost, localPort));
-                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-                return base.createSocket(raw, host, port, true);
+                try {
+                    raw.bind(new InetSocketAddress(localHost, localPort));
+                    raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                    return base.createSocket(raw, host, port, true);
+                } catch (IOException | RuntimeException ex) {
+                    try { raw.close(); } catch (Throwable ignored) {}
+                    throw ex;
+                }
             }
             @Override public Socket createSocket(InetAddress host, int port) throws IOException {
                 Socket raw = new Socket();
-                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-                return base.createSocket(raw, host.getHostName(), port, true);
+                try {
+                    raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                    return base.createSocket(raw, host.getHostName(), port, true);
+                } catch (IOException | RuntimeException ex) {
+                    try { raw.close(); } catch (Throwable ignored) {}
+                    throw ex;
+                }
             }
             @Override public Socket createSocket(InetAddress address, int port, InetAddress localAddress, int localPort) throws IOException {
                 Socket raw = new Socket();
-                raw.bind(new InetSocketAddress(localAddress, localPort));
-                raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
-                return base.createSocket(raw, address.getHostName(), port, true);
+                try {
+                    raw.bind(new InetSocketAddress(localAddress, localPort));
+                    raw.connect(new InetSocketAddress(pinnedAddr, port), connectTimeoutMs);
+                    return base.createSocket(raw, address.getHostName(), port, true);
+                } catch (IOException | RuntimeException ex) {
+                    try { raw.close(); } catch (Throwable ignored) {}
+                    throw ex;
+                }
             }
         };
     }

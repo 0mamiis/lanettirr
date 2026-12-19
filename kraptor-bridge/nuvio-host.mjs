@@ -246,6 +246,7 @@ async function nodeFetch(p, ua, ctx) {
 	else if (p.bodyKind === "base64" && p.bodyBase64) body = Buffer.from(String(p.bodyBase64), "base64");
 	let curMethod = method, curBody = body;
 	let curHeaders = { ...headers };
+	const manualRedirect = String(p.redirect || "").toLowerCase() === "manual";
 	for (let hop = 0; hop < 8; hop++) {
 		if (ctx?.signal?.aborted || ctx?.isDone?.()) throw new Error("aborted");
 		setDiag(ctx, "dns", url.hostname);
@@ -259,7 +260,7 @@ async function nodeFetch(p, ua, ctx) {
 		const fetchSig = ctx?.signal ? AbortSignal.any([ctrl.signal, ctx.signal]) : ctrl.signal;
 		try {
 			const res = await pinnedFetch(url.toString(), { method: curMethod, headers: curHeaders, body: curBody, redirect: "manual", signal: fetchSig, timeoutMs: hopTimeoutMs, maxBytes: MAX_BODY });
-			if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
+			if (!manualRedirect && res.status >= 300 && res.status < 400 && res.headers.get("location")) {
 				try { await res.cancel(); } catch {}
 				const nextUrl = new URL(res.headers.get("location"), url);
 				if (!/^https?:$/.test(nextUrl.protocol)) throw new Error("bad redirect");
@@ -485,6 +486,7 @@ async function curlFetch(p, ua, ctx) {
 	if (!/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(curMethod)) curMethod = "GET";
 	let curHeaders = { ...(p.headers || {}) };
 	let curInput = null;
+	const manualRedirect = String(p.redirect || "").toLowerCase() === "manual";
 	if (p.bodyKind === "text" && p.body) curInput = Buffer.from(String(p.body), "utf8");
 	else if (p.bodyKind === "base64" && p.bodyBase64) curInput = Buffer.from(String(p.bodyBase64), "base64");
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nvh-"));
@@ -572,7 +574,7 @@ async function curlFetch(p, ua, ctx) {
 		const status = m ? Number(m[1]) : 0;
 		const redir = m ? m[2].trim() : "";
 		if (status === 0) throw new Error("host_timeout");
-		if (status >= 300 && status < 400 && redir) {
+		if (!manualRedirect && status >= 300 && status < 400 && redir) {
 			const nextUrl = new URL(redir, curUrl);
 			if (!/^https?:$/.test(nextUrl.protocol)) throw new Error("bad redirect");
 			if (nextUrl.origin !== curUrl.origin) curHeaders = stripSensitiveHeaders(curHeaders);
@@ -583,7 +585,15 @@ async function curlFetch(p, ua, ctx) {
 		const blocks = headersText.split(/\r?\n\r?\n/).filter((b) => /^HTTP\//.test(b.trim()));
 		const last = blocks[blocks.length - 1] || "";
 		const headers = {};
-		for (const line of last.split(/\r?\n/).slice(1)) { const i = line.indexOf(":"); if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim(); }
+		for (const line of last.split(/\r?\n/).slice(1)) {
+			const i = line.indexOf(":");
+			if (i > 0) {
+				const hk = line.slice(0, i).trim().toLowerCase();
+				const hv = line.slice(i + 1).trim();
+				if (hk === "set-cookie" && headers[hk]) headers[hk] += ", " + hv;
+				else headers[hk] = hv;
+			}
+		}
 		return { returnValue: true, ok: status >= 200 && status < 300, status, statusText: "", url: curUrl.toString(), headers, body: body.toString("utf8"), bodyBase64: body.toString("base64") };
 	}
 	throw new Error("too many redirects");

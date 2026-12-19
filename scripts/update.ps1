@@ -94,8 +94,10 @@ function Test-IsProtectedRelativePath {
         'cloudflared.exe',
         'mega-bridge/saved-config.json',
         'mega-bridge/blacklist.json',
+        'mega-bridge/notifications-state.json',
         'mega-bridge/custom-repos.json',
         'mega-bridge/custom-m3u.json',
+        'mega-bridge/custom-mdblist.json',
         'mega-bridge/.proxy-hmac-key',
         'saved-config.json',
         'blacklist.json',
@@ -171,7 +173,7 @@ $tempWork = Join-Path $env:TEMP ("lanettirr-upd-" + [Guid]::NewGuid().ToString("
 $backupDir = Join-Path $tempWork "backup"
 $rollbackDir = Join-Path $tempWork "rollback"
 $rollbackFiles = New-Object System.Collections.Generic.List[string]
-$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json", "mega-bridge\custom-repos.json", "mega-bridge\custom-m3u.json", "mega-bridge\.proxy-hmac-key", "saved-config.json", "blacklist.json", ".proxy-hmac-key")
+$preserveFiles = @(".env", "mega-bridge\saved-config.json", "mega-bridge\blacklist.json", "mega-bridge\notifications-state.json", "mega-bridge\custom-repos.json", "mega-bridge\custom-m3u.json", "mega-bridge\custom-mdblist.json", "mega-bridge\.proxy-hmac-key", "saved-config.json", "blacklist.json", ".proxy-hmac-key")
 $stoppedForUpdate = $false
 $copyPhaseStarted = $false
 
@@ -370,7 +372,7 @@ try {
     Write-UpdateStatus -Running $true -Stage "install" -Percent 75 -Message "Checking dependencies..."
     if (-not $SkipNpm) {
         $trChanged = (-not (Test-Path -LiteralPath (Join-Path $Root "trhub\node_modules"))) -or ($trPkgBefore -ne (Get-FileSha256Safe (Join-Path $Root "trhub\package.json"))) -or ($trLockBefore -ne (Get-FileSha256Safe (Join-Path $Root "trhub\package-lock.json")))
-        $mbChanged = (-not (Test-Path -LiteralPath (Join-Path $Root "mega-bridge\node_modules"))) -or ($mbPkgBefore -ne (Get-FileSha256Safe (Join-Path $Root "mega-bridge\package.json"))) -or ($mbLockBefore -ne (Get-FileSha256Safe (Join-Path $Root "mega-bridge\package-lock.json")))
+        $mbChanged = (-not (Test-Path -LiteralPath (Join-Path $Root "mega-bridge\node_modules"))) -or (-not (Test-Path -LiteralPath (Join-Path $Root "mega-bridge\node_modules\torrent-stream"))) -or ($mbPkgBefore -ne (Get-FileSha256Safe (Join-Path $Root "mega-bridge\package.json"))) -or ($mbLockBefore -ne (Get-FileSha256Safe (Join-Path $Root "mega-bridge\package-lock.json")))
         if ((-not $NoRestart) -and (-not $stoppedForUpdate) -and ($trChanged -or $mbChanged)) {
             $stopPre = Join-Path $Root "scripts\stop-all.ps1"
             if (Test-Path -LiteralPath $stopPre) {

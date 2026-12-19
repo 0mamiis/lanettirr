@@ -268,7 +268,12 @@ export function buildCurlArgs(url, {
 	if (headOnly) {
 		args.push("-D", "-", "-o", DEV_NULL);
 		if (range) {
-			args.push("-r", cleanHeaderValue(range), "--max-filesize", "65536");
+			const cleanRange = cleanHeaderValue(range).replace(/^bytes=/i, "");
+			if (/^(?:\d+-\d*|\d*-\d+)(?:,(?:\d+-\d*|\d*-\d+))*$/.test(cleanRange)) {
+				args.push("-r", cleanRange, "--max-filesize", "65536");
+			} else {
+				args.push("-I");
+			}
 		} else {
 			args.push("-I");
 		}
@@ -293,9 +298,26 @@ export function buildCurlArgs(url, {
 		args.push("--data-raw", typeof body === "string" ? body : String(body));
 	}
 	if (Array.isArray(extraArgs) && extraArgs.length) {
-		for (const a of extraArgs) {
-			if (a === "-L" || a === "--location" || a === "--location-trusted") continue;
-			args.push(String(a));
+		const blockedStandalone = new Set(["-L", "--location", "--location-trusted", "-O", "--remote-name", "--next", "-:", "-k", "--insecure"]);
+		const blockedWithVal = new Set([
+			"-K", "--config", "-o", "--output", "-D", "--dump-header", "-T", "--upload-file",
+			"-c", "--cookie-jar", "-b", "--cookie", "--proto", "--proto-redir", "--resolve",
+			"--connect-to", "-x", "--proxy", "--preproxy", "--noproxy", "--unix-socket",
+			"--abstract-unix-socket", "--interface", "--dns-servers", "--doh-url",
+			"--cacert", "--capath", "--url", "--trace", "--trace-ascii", "--trace-config",
+		]);
+		for (let i = 0; i < extraArgs.length; i++) {
+			const s = String(extraArgs[i] ?? "");
+			if (!s || /[\r\n\0]/.test(s)) continue;
+			const eqIdx = s.indexOf("=");
+			const flag = eqIdx > 0 ? s.slice(0, eqIdx) : s;
+			if (blockedStandalone.has(flag)) continue;
+			if (blockedWithVal.has(flag)) {
+				if (eqIdx < 0 && i + 1 < extraArgs.length) i++;
+				continue;
+			}
+			if (/^-(?:[KoDTcbx]|L)/.test(s) && s.length > 2 && !s.startsWith("--")) continue;
+			args.push(s);
 		}
 	}
 	if (!headOnly) {

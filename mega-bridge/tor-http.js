@@ -56,6 +56,39 @@ function createTorrentHttpBridge(opts = {}) {
 
   const registry = new Map(); // token -> { infoHash, fileIdx, fileName, trackers, sizeBytes, createdAt }
   const engines = new Map();  // infoHash -> { engine, readyPromise, ready, files, lastAccess, tmpDir, activeStreams }
+  const registryFile = path.join(cacheRoot, "registry.json");
+
+  function loadPersistedRegistry() {
+    try {
+      if (!fs.existsSync(registryFile)) return;
+      const parsed = JSON.parse(fs.readFileSync(registryFile, "utf8"));
+      const entries = Array.isArray(parsed && parsed.entries) ? parsed.entries : [];
+      for (const item of entries.slice(-240)) {
+        if (!item || typeof item.token !== "string" || !/^[a-f0-9]{40}$/i.test(String(item.infoHash || ""))) continue;
+        registry.set(item.token, {
+          infoHash: String(item.infoHash).toLowerCase(),
+          fileIdx: Number.isInteger(item.fileIdx) && item.fileIdx >= 0 ? item.fileIdx : null,
+          fileName: String(item.fileName || "").trim(),
+          trackers: normalizeTrackers(item.trackers),
+          sizeBytes: Number(item.sizeBytes) || 0,
+          createdAt: Number(item.createdAt) || Date.now(),
+        });
+      }
+    } catch {}
+  }
+
+  function persistRegistry() {
+    try {
+      fs.mkdirSync(cacheRoot, { recursive: true });
+      const entries = [];
+      for (const [token, meta] of registry.entries()) {
+        entries.push({ token, infoHash: meta.infoHash, fileIdx: meta.fileIdx, fileName: meta.fileName, trackers: meta.trackers, sizeBytes: meta.sizeBytes, createdAt: meta.createdAt });
+      }
+      const tmp = registryFile + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify({ entries: entries.slice(-240) }));
+      fs.renameSync(tmp, registryFile);
+    } catch {}
+  }
 
   function resolveTorrentStreamFn() {
     return injectedTorrentStream || getTorrentStream();
@@ -82,6 +115,7 @@ function createTorrentHttpBridge(opts = {}) {
     try {
       const entries = await fs.promises.readdir(cacheRoot, { withFileTypes: true });
       await Promise.all(entries.map((dirent) => {
+        if (!dirent.isDirectory()) return Promise.resolve();
         const fullPath = path.resolve(cacheRoot, dirent.name);
         if (isActiveTmpDir(fullPath)) return Promise.resolve();
         return removeDirAsync(fullPath);
@@ -112,7 +146,7 @@ function createTorrentHttpBridge(opts = {}) {
     const hash = String(infoHash || "").trim().toLowerCase();
     if (!/^[a-f0-9]{40}$/i.test(hash)) return null;
     const idxPart = Number.isInteger(fileIdx) && fileIdx >= 0 ? String(fileIdx) : "auto";
-    const token = hash.slice(0, 20) + "_" + idxPart;
+    const token = hash + "_" + idxPart;
     if (registry.size > 240) {
       const oldestKey = registry.keys().next().value;
       if (oldestKey) registry.delete(oldestKey);
@@ -125,6 +159,7 @@ function createTorrentHttpBridge(opts = {}) {
       sizeBytes: Number(sizeBytes) || 0,
       createdAt: Date.now(),
     });
+    persistRegistry();
     return token;
   }
 
@@ -235,7 +270,26 @@ function createTorrentHttpBridge(opts = {}) {
       res.end();
       return;
     }
-    const meta = registry.get(String(token || "").trim());
+    const tok = String(token || "").trim();
+    let meta = registry.get(tok);
+    if (!meta) {
+      const m = /^([a-f0-9]{40})_(\d+|auto)$/i.exec(tok);
+      if (m) {
+        meta = {
+          infoHash: m[1].toLowerCase(),
+          fileIdx: m[2] === "auto" ? null : parseInt(m[2], 10),
+          fileName: "",
+          trackers: DEFAULT_TRACKERS.slice(),
+          sizeBytes: 0,
+          createdAt: Date.now(),
+        };
+        if (registry.size > 240) {
+          const oldestKey = registry.keys().next().value;
+          if (oldestKey) registry.delete(oldestKey);
+        }
+        registry.set(tok, meta);
+      }
+    }
     if (!meta) {
       res.writeHead(404, Object.assign({ "Content-Type": "text/plain" }, CORS_HEADERS));
       res.end("Torrent token not found");
@@ -364,6 +418,7 @@ function createTorrentHttpBridge(opts = {}) {
     rs.pipe(res);
   }
 
+  loadPersistedRegistry();
   const startupSweepPromise = sweepOrphanedCacheDirs();
 
   const gcTimer = setInterval(() => {

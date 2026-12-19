@@ -30,7 +30,7 @@ public final class LanettirrService extends Service {
     public static final String ACTION_OTA_UPDATE = "com.lanettirr.app.OTA_UPDATE";
     public static final String EXTRA_TARGET_VERSION = "target_version";
 
-    private static final String CHANNEL_ID = "lanettirr_service";
+    private static final String CHANNEL_ID = "lanettirr_service_silent";
     private static final int NOTIF_ID = 17410;
 
     public static final class StatusSnapshot {
@@ -470,10 +470,6 @@ public final class LanettirrService extends Service {
         final StatusSnapshot snap = new StatusSnapshot(phase, csR, egR, krR, trR, mgR, csPlug, detail, error);
         currentState = snap;
 
-        if ("EXTRACTING".equals(phase) || "STARTING".equals(phase) || "RUNNING".equals(phase) || "ERROR".equals(phase)) {
-            updateNotification(detail);
-        }
-
         MAIN.post(() -> {
             for (StateListener l : LISTENERS) {
                 try { l.onStateChanged(snap); } catch (Throwable ignored) {}
@@ -483,15 +479,21 @@ public final class LanettirrService extends Service {
 
     private void ensureChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel ch = new NotificationChannel(
-                CHANNEL_ID,
-                "Lanettirr Sunucu",
-                NotificationManager.IMPORTANCE_LOW
-            );
-            ch.setDescription("Lanettirr yerel medya sunucusu durumu");
-            ch.setShowBadge(false);
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.createNotificationChannel(ch);
+            if (nm != null) {
+                try { nm.deleteNotificationChannel("lanettirr_service"); } catch (Throwable ignored) {}
+                NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_ID,
+                    "Lanettirr Arka Plan",
+                    NotificationManager.IMPORTANCE_MIN
+                );
+                ch.setDescription("Sessiz arka plan servisi");
+                ch.setShowBadge(false);
+                ch.setSound(null, null);
+                ch.enableLights(false);
+                ch.enableVibration(false);
+                nm.createNotificationChannel(ch);
+            }
         }
     }
 
@@ -514,6 +516,7 @@ public final class LanettirrService extends Service {
          .setContentTitle("Lanettirr")
          .setContentText(text)
          .setOngoing(true)
+         .setPriority(Notification.PRIORITY_MIN)
          .setContentIntent(openPi)
          .addAction(new Notification.Action.Builder(0, "Durdur", stopPi).build());
 
@@ -536,13 +539,6 @@ public final class LanettirrService extends Service {
         }
     }
 
-    private void updateNotification(String text) {
-        if (destroyed) return;
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.notify(NOTIF_ID, buildNotification(text));
-        } catch (Throwable ignored) {}
-    }
 
     private synchronized void acquireLocks() {
         try {

@@ -42,7 +42,6 @@
     "falsisdev/anthology::TrDiziİzle",
     "falsisdev/anthology::TvDiziler",
     "falsisdev/anthology::YabancıDizi",
-    "bigbullapp-cs::YouTube Dizi & Film",
     "falsisdev/anthology::AnimeciX",
     "bigbullapp-cs::AnimeciX",
     "falsisdev/anthology::Anizm",
@@ -104,7 +103,20 @@
     "onrcvndev/nuvio-plugin-tr::Animexe",
     "onrcvndev/nuvio-plugin-tr::Anizm",
     "onrcvndev/nuvio-plugin-tr::HDFilmizleBest",
-    "onrcvndev/nuvio-plugin-tr::PowerSinema"
+    "onrcvndev/nuvio-plugin-tr::PowerSinema",
+    "mhr-1453/nuvio-mhr-1453::Filmmodu",
+    "mhr-1453/nuvio-mhr-1453::HDFilmDelisi",
+    "mhr-1453/nuvio-mhr-1453::Anizium",
+    "mhr-1453/nuvio-mhr-1453::AnimeciX",
+    "mhr-1453/nuvio-mhr-1453::JetFilmIzle",
+    "mhr-1453/nuvio-mhr-1453::CizgiVeDizi",
+    "mhr-1453/nuvio-mhr-1453::FilmIzyon",
+    "mhr-1453/nuvio-mhr-1453::FullHDFilmizlesene",
+    "mrrewilh/mecra::LiderFilm",
+    "mrrewilh/mecra::DiziYou",
+    "mrrewilh/mecra::YabancıDizi",
+    "mrrewilh/mecra::ÇizgiMax",
+    "mrrewilh/mecra::WebFilmİzle"
   ],
   "nuvioRepos": [
     {
@@ -157,6 +169,15 @@
     },
     {
       "url": "https://raw.githubusercontent.com/onrcvndev/nuvio-plugin-tr/main/manifest.json",
+      "enabled": true
+    },
+    {
+      "url": "https://raw.githubusercontent.com/mhr-1453/nuvio-mhr-1453/main/manifest.json",
+      "enabled": true
+    },
+    {
+      "name": "Mecra (TR)",
+      "url": "https://raw.githubusercontent.com/mrrewilh/mecra/main/manifest.json",
       "enabled": true
     }
   ],

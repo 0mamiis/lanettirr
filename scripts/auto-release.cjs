@@ -34,7 +34,7 @@ function readTrim(rel) {
 }
 
 function collectJsFiles(dir, relBase = '', out = []) {
-  const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.build-cache', '.codex-attachments', 'build']);
+  const SKIP_DIRS = new Set(['node_modules', '.git', '.runtime', '.build-cache', '.codex-attachments', '.agents', '.claude', '.codex', 'build']);
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.isDirectory()) {
       if (SKIP_DIRS.has(ent.name)) continue;
@@ -127,7 +127,7 @@ function bumpPatchVersion() {
   return { cur, next, nextCode };
 }
 
-const SYNC_EXCLUDE_TOP = new Set(['.git', '.runtime', '.codex-attachments', 'android-app', 'cs3-plugin', 'node_modules']);
+const SYNC_EXCLUDE_TOP = new Set(['.git', '.runtime', '.codex-attachments', '.agents', '.claude', '.codex', '.mcp.json', 'android-app', 'cs3-plugin', 'node_modules']);
 const SYNC_PROTECTED_FILES = new Set([
   '.env',
   'cloudflared.exe',
@@ -136,7 +136,9 @@ const SYNC_PROTECTED_FILES = new Set([
   'mega-bridge/blacklist.json',
   'mega-bridge/custom-repos.json',
   'mega-bridge/custom-m3u.json',
+  'mega-bridge/custom-mdblist.json',
   'mega-bridge/telemetry-state.json',
+  'mega-bridge/notifications-state.json',
   'mega-bridge/telemetry-meta.json',
   'mega-bridge/.proxy-hmac-key',
   'mega-bridge/.admin-csrf-token',

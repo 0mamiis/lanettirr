@@ -365,6 +365,19 @@ async function meta(type, imdb) {
 	return { name: m.name, year, tr };
 }
 
+const IGNORABLE_REQ_SUFFIX_RE = /^(?:us|uk|au|ca|tr|tv|series|the|mini|miniseries|movie|film|(?:19|20)\d{2})(?:\s+(?:us|uk|au|ca|tr|tv|series|the|mini|miniseries|movie|film|(?:19|20)\d{2}))*$/;
+const IGNORABLE_SITE_NOISE_RE = /^(?:izle|full|hd|uhd|4k|1080p|720p|480p|turkce|turkish|dublaj|dub|altyazi|altyazili|sub|dual|film|filmi|dizi|dizisi|tv|series|movie|us|uk|au|ca|tr|yerli|yabanci|sansursuz|online|tek|parca|(?:19|20)\d{2})(?:\s+(?:izle|full|hd|uhd|4k|1080p|720p|480p|turkce|turkish|dublaj|dub|altyazi|altyazili|sub|dual|film|filmi|dizi|dizisi|tv|series|movie|us|uk|au|ca|tr|yerli|yabanci|sansursuz|online|tek|parca|(?:19|20)\d{2}))*$/;
+function isIgnorableSiteSuffix(extra, year) {
+	const cleaned = String(extra || "").replace(/\b(?:\d{1,2}\s*sezon|sezon\s*\d{1,2}|season\s*\d{1,2})\b/g, " ").replace(/\s+/g, " ").trim();
+	if (!cleaned) return true;
+	if (!IGNORABLE_SITE_NOISE_RE.test(cleaned)) return false;
+	if (year) {
+		const yrs = cleaned.match(/\b(?:19|20)\d{2}\b/g);
+		if (yrs && yrs.some((y) => Math.abs(Number(y) - Number(year)) > 1)) return false;
+	}
+	return true;
+}
+
 function pick(results, titles, year) {
 	const ts = titles.filter(Boolean).map(norm).filter(Boolean);
 	let best = null, bestScore = 0;
@@ -373,7 +386,16 @@ function pick(results, titles, year) {
 		let s = 0;
 		for (const t of ts) for (const n of names) {
 			let c = 0;
-			if (n === t) c = 100; else if (n.startsWith(t + " ") || t.startsWith(n + " ")) c = 60;
+			if (n === t) {
+				c = 100;
+			} else if (n.startsWith(t + " ")) {
+				const extra = n.slice(t.length + 1).trim();
+				if (ts.some((alt) => alt !== t && extra === alt)) c = 95;
+				else if (isIgnorableSiteSuffix(extra, year)) c = 60;
+			} else if (t.startsWith(n + " ")) {
+				const missing = t.slice(n.length + 1).trim();
+				if (IGNORABLE_REQ_SUFFIX_RE.test(missing)) c = 60;
+			}
 			if (c > s) s = c;
 		}
 		if (!s) continue;
@@ -477,7 +499,9 @@ function rewritePlaylist(text, base, r, o, { strictPublic = false } = {}) {
 		if (t.startsWith("#")) {
 			nextIsPlaylist = /^#EXT-X-STREAM-INF/.test(t);
 			const ext = /^#EXT-X-KEY|^#EXT-X-SESSION-KEY/.test(t) ? "/k.key" : /^#EXT-X-MAP/.test(t) ? "/i.mp4" : "/p.m3u8";
-			return line.replace(/URI="([^"]+)"/gi, (mm, u) => {
+			return line.replace(/([,:\s]URI=)(?:"([^"]*)"|'([^']*)'|([^,\s]+))/gi, (mm, prefix, u1, u2, u3) => {
+				const u = u1 !== undefined ? u1 : (u2 !== undefined ? u2 : (u3 || ""));
+				if (!u) return mm;
 				let resolved;
 				try {
 					resolved = new URL(u, base).toString();
@@ -493,7 +517,7 @@ function rewritePlaylist(text, base, r, o, { strictPublic = false } = {}) {
 					if (/\.vtt(\?|#|$)/i.test(resolved)) uriExt = "/s.vtt";
 					else if (/\.srt(\?|#|$)/i.test(resolved)) uriExt = "/s.srt";
 				}
-				return 'URI="' + pxUrl(resolved, r, o, uriExt) + '"';
+				return prefix + '"' + pxUrl(resolved, r, o, uriExt) + '"';
 			});
 		}
 		let abs;
@@ -933,20 +957,20 @@ async function proxyUpstream(req, res, { path: reqPath, target, q, ph, fetchFn =
 			return await pipeIterToRes(req, res, up, outHeaders, null, null);
 		}
 
-		// Peek up to 64 bytes from the (decompressed) stream to detect #EXTM3U playlists without buffering large files.
+		// Peek up to 1024 bytes from the (decompressed) stream to detect #EXTM3U playlists without buffering large files.
 		const decStream = getDecodedStream(up);
 		activeStream = decStream;
 		const iter = decStream[Symbol.asyncIterator]();
 		const peekChunks = [];
 		let peekLen = 0;
-		while (peekLen < 64) {
+		while (peekLen < 1024) {
 			const next = await iter.next();
 			if (next.done) break;
 			const c = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
 			if (c.length) { peekChunks.push(c); peekLen += c.length; }
 		}
 		const prefixBuf = peekChunks.length === 0 ? Buffer.alloc(0) : (peekChunks.length === 1 ? peekChunks[0] : Buffer.concat(peekChunks, peekLen));
-		const headProbe = prefixBuf.subarray(0, 64).toString("utf8").replace(/^\uFEFF/, "").trimStart();
+		const headProbe = prefixBuf.subarray(0, 1024).toString("utf8").replace(/^\uFEFF/, "").trimStart();
 		if (headProbe.startsWith("#EXTM3U")) {
 			let body;
 			if (st === 206) {

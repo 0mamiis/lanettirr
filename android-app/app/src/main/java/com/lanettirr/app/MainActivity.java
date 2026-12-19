@@ -67,7 +67,6 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private static final String CONFIGURE_URL = "http://127.0.0.1:17410/configure";
     private static final String NUVIO_LOCAL_URL = "http://127.0.0.1:17410/saved/nuvio-repo/manifest.json";
     private static final int CONFIGURE_PORT = 17410;
-    private static final int REQ_NOTIF = 1001;
     private static final int REQ_FILE_CHOOSER = 1002;
     private static final int REQ_CREATE_DOCUMENT = 1003;
     private static final int MAX_CLIPBOARD_LEN = 16384;
@@ -79,30 +78,30 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
     private String pendingSaveFileName;
 
     private static final Set<String> ALLOWED_EXTERNAL_SCHEMES = Collections.unmodifiableSet(
-        new HashSet<>(Arrays.asList("http", "https", "stremio", "nuvio"))
+        new HashSet<>(Arrays.asList("http", "https", "stremio", "nuvio", "cloudstreamrepo"))
     );
 
-    // Nuvio OLED Dark palette (matches mega-bridge/configure-ui.js)
-    private static final int BG_ROOT = 0xFF0D0D0D;
-    private static final int BG_SURFACE = 0xFF1A1A1A;
-    private static final int BG_SURFACE_2 = 0xFF222222;
-    private static final int BG_SURFACE_3 = 0xFF2C2C2C;
-    private static final int BG_CODE = 0xFF131313;
-    private static final int BORDER = 0xFF252A2A;
-    private static final int BORDER_STRONG = 0xFF3A4040;
-    private static final int FG = 0xFFF5F7F8;
-    private static final int FG_2 = 0xFFB8BEC5;
-    private static final int FG_MUTED = 0xFF969CA3;
-    private static final int PRIMARY = 0xFFF5F5F5;
-    private static final int PRIMARY_PRESSED = 0xFFDCDCDC;
-    private static final int PRIMARY_FG = 0xFF111111;
-    private static final int OK = 0xFF66BB6A;
-    private static final int OK_SOFT = 0x2466BB6A;
-    private static final int WARN = 0xFFFFC857;
-    private static final int WARN_SOFT = 0x24FFC857;
-    private static final int DANGER = 0xFFE36A8A;
-    private static final int DANGER_SOFT = 0x24E36A8A;
-    private static final int NEUTRAL_SOFT = 0xFF222222;
+    // ArcUI Dark + Amber palette (matches mega-bridge/configure-ui.js)
+    private static final int BG_ROOT = 0xFF09090B;
+    private static final int BG_SURFACE = 0xFF111113;
+    private static final int BG_SURFACE_2 = 0xFF18181B;
+    private static final int BG_SURFACE_3 = 0xFF27272A;
+    private static final int BG_CODE = 0xFF141417;
+    private static final int BORDER = 0xFF27272A;
+    private static final int BORDER_STRONG = 0xFF3F3F46;
+    private static final int FG = 0xFFFAFAFA;
+    private static final int FG_2 = 0xFFD4D4D8;
+    private static final int FG_MUTED = 0xFFA1A1AA;
+    private static final int PRIMARY = 0xFFF59E0B;
+    private static final int PRIMARY_PRESSED = 0xFFD97706;
+    private static final int PRIMARY_FG = 0xFF111113;
+    private static final int OK = 0xFF22C55E;
+    private static final int OK_SOFT = 0x2422C55E;
+    private static final int WARN = 0xFFF59E0B;
+    private static final int WARN_SOFT = 0x24F59E0B;
+    private static final int DANGER = 0xFFEF4444;
+    private static final int DANGER_SOFT = 0x24EF4444;
+    private static final int NEUTRAL_SOFT = 0xFF18181B;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout topBar;
@@ -214,7 +213,6 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         super.onCreate(savedInstanceState);
         configureSystemBars();
         buildUi();
-        requestNotifPermissionIfNeeded();
         LanettirrService.addListener(this);
 
         if (!autoStarted && !LanettirrService.wasUserStopped() && !LanettirrService.getState().isActive()) {
@@ -407,14 +405,6 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
             getWindow().setStatusBarColor(BG_ROOT);
             getWindow().setNavigationBarColor(BG_ROOT);
         } catch (Throwable ignored) {}
-    }
-
-    private void requestNotifPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
-            }
-        }
     }
 
     private int dp(int v) {

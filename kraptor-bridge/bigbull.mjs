@@ -50,7 +50,28 @@ export async function providers(opts) {
   return v;
 }
 
-function pickResult(results, titles, year) {
+const IGNORABLE_REQ_SUFFIX_RE = /^(?:us|uk|au|ca|tr|tv|series|the|mini|miniseries|movie|film|(?:19|20)\d{2})(?:\s+(?:us|uk|au|ca|tr|tv|series|the|mini|miniseries|movie|film|(?:19|20)\d{2}))*$/;
+const IGNORABLE_SITE_NOISE_RE = /^(?:izle|full|hd|uhd|4k|1080p|720p|480p|turkce|turkish|dublaj|dub|altyazi|altyazili|sub|dual|film|filmi|dizi|dizisi|tv|series|movie|us|uk|au|ca|tr|yerli|yabanci|sansursuz|online|tek|parca|(?:19|20)\d{2})(?:\s+(?:izle|full|hd|uhd|4k|1080p|720p|480p|turkce|turkish|dublaj|dub|altyazi|altyazili|sub|dual|film|filmi|dizi|dizisi|tv|series|movie|us|uk|au|ca|tr|yerli|yabanci|sansursuz|online|tek|parca|(?:19|20)\d{2}))*$/;
+
+function stripSiteNoiseTail(extra) {
+  return String(extra || '')
+    .replace(/\b(?:\d{1,2}\s*sezon|sezon\s*\d{1,2}|season\s*\d{1,2})\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isIgnorableSiteSuffix(extra, year) {
+  const cleaned = stripSiteNoiseTail(extra);
+  if (!cleaned) return true;
+  if (!IGNORABLE_SITE_NOISE_RE.test(cleaned)) return false;
+  if (year) {
+    const yrs = cleaned.match(/\b(?:19|20)\d{2}\b/g);
+    if (yrs && yrs.some((y) => Math.abs(Number(y) - Number(year)) > 1)) return false;
+  }
+  return true;
+}
+
+export function pickResult(results, titles, year) {
   const ts = titles.filter(Boolean).map(norm).filter(Boolean);
   let best = null, bestScore = 0;
   for (const r of (results || []).slice(0, 25)) {
@@ -58,7 +79,16 @@ function pickResult(results, titles, year) {
     let s = 0;
     for (const t of ts) {
       let c = 0;
-      if (n === t) c = 100; else if (n.startsWith(t + ' ') || t.startsWith(n + ' ')) c = 70;
+      if (n === t) {
+        c = 100;
+      } else if (n.startsWith(t + ' ')) {
+        const extra = n.slice(t.length + 1).trim();
+        if (ts.some((alt) => alt !== t && (extra === alt || stripSiteNoiseTail(extra) === alt))) c = 95;
+        else if (isIgnorableSiteSuffix(extra, year)) c = 70;
+      } else if (t.startsWith(n + ' ')) {
+        const missing = t.slice(n.length + 1).trim();
+        if (IGNORABLE_REQ_SUFFIX_RE.test(missing)) c = 70;
+      }
       if (c > s) s = c;
     }
     if (!s) continue;

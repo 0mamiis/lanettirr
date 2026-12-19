@@ -72,6 +72,12 @@ function escapeDoubleQuoted(str) {
   return String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
+function escapeShellDoubleQuoted(str) {
+  return String(str)
+    .replace(/[\r\n\0]+/g, '')
+    .replace(/([\\"$`])/g, '\\$1');
+}
+
 function runExecFile(execFileFn, file, args, options = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -234,7 +240,7 @@ function buildTermuxBootScript(startSh) {
   return [
     '#!/data/data/com.termux/files/usr/bin/sh',
     'termux-wake-lock 2>/dev/null || true',
-    'exec bash "' + escapeDoubleQuoted(startSh) + '"',
+    'exec bash "' + escapeShellDoubleQuoted(startSh) + '"',
     '',
   ].join('\n');
 }

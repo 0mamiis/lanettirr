@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-15T16:48:18.212Z",
+  "updatedAt": "2026-12-19",
   "curated": [
     {
       "id": "trt1",
@@ -1898,19 +1898,6 @@
       ]
     },
     {
-      "id": "ml_24news",
-      "lang": "ml",
-      "name": "24 News",
-      "category": "News",
-      "logo": "https://sund-images.sunnxt.com/202222/300x300_24News_202222_d63feca0-79ae-47ea-b75a-66c17d456f4c.png",
-      "streams": [
-        {
-          "url": "https://mumt07.tangotv.in/zHjX9OFlTWENTYFOURNEWS/index.m3u8",
-          "label": "24 News Official"
-        }
-      ]
-    },
-    {
       "id": "ml_amritatv",
       "lang": "ml",
       "name": "Amrita TV",
@@ -2275,19 +2262,6 @@
       ]
     },
     {
-      "id": "zh_cn_breadtv",
-      "lang": "zh_cn",
-      "name": "Bread TV",
-      "category": "General",
-      "logo": "https://bread-tv.com/uploads/allimg/241202/9_1836542371.png",
-      "streams": [
-        {
-          "url": "https://video.bread-tv.com:8091/hls-live24/online/index.m3u8",
-          "label": "Bread TV Official"
-        }
-      ]
-    },
-    {
       "id": "zh_cn_guangzhoutv",
       "lang": "zh_cn",
       "name": "Guangzhou TV",
@@ -2349,19 +2323,6 @@
         {
           "url": "https://especial7tv.gestec-video.com/hls/7TVSEVILLA.m3u8",
           "label": "7TV Sevilla Official"
-        }
-      ]
-    },
-    {
-      "id": "es_es_7tvjerez",
-      "lang": "es_es",
-      "name": "7TV Jerez",
-      "category": "General",
-      "logo": "https://i.imgur.com/rnzMR9R.png",
-      "streams": [
-        {
-          "url": "https://streaming004.gestec-video.com/hls/7TVJEREZ.m3u8",
-          "label": "7TV Jerez Official"
         }
       ]
     },
@@ -4312,19 +4273,6 @@
         {
           "url": "https://stmv2.srvif.com/nicktoons/nicktoons/playlist.m3u8",
           "label": "Nickelodeon (Brazil) Official"
-        }
-      ]
-    },
-    {
-      "id": "pt_br_boasnovas",
-      "lang": "pt_br",
-      "name": "Boas Novas",
-      "category": "General",
-      "logo": "https://i.imgur.com/ZqhizdP.png",
-      "streams": [
-        {
-          "url": "https://cdn.jmvstream.com/w/LVW-9375/LVW9375_6i0wPBCHYc/playlist.m3u8",
-          "label": "Boas Novas Official"
         }
       ]
     },
@@ -7449,19 +7397,6 @@
       ]
     },
     {
-      "id": "el_verginatv",
-      "lang": "el",
-      "name": "Vergina TV",
-      "category": "News",
-      "logo": "https://i.imgur.com/abQmFoH.png",
-      "streams": [
-        {
-          "url": "https://verginanews.gr:8443/hls_live/stream1.m3u8",
-          "label": "Vergina TV Official"
-        }
-      ]
-    },
-    {
       "id": "el_starkentrikiselladas",
       "lang": "el",
       "name": "Star Kentrikis Elladas",
@@ -7757,19 +7692,6 @@
         {
           "url": "https://cloudfront44.lexanetwork.com:1344/freerelay/kanizsavtv.sdp/playlist.m3u8",
           "label": "Kanizsa TV Official"
-        }
-      ]
-    },
-    {
-      "id": "hu_misatvhungarian576i",
-      "lang": "hu",
-      "name": "MISA TV Hungarian (576i)",
-      "category": "General",
-      "logo": "https://i.imgur.com/2RxQNm6.png",
-      "streams": [
-        {
-          "url": "https://vidl.youniverse.name:5050/MSTV/hungarian_360p/playlist.m3u8",
-          "label": "MISA TV Hungarian (576i) Official"
         }
       ]
     },
@@ -10829,19 +10751,6 @@
       ]
     },
     {
-      "id": "ur_humtv",
-      "lang": "ur",
-      "name": "Hum TV",
-      "category": "Entertainment",
-      "logo": "https://i.ibb.co/Tx4GfKT5/Hum-TV-HD.png",
-      "streams": [
-        {
-          "url": "https://g4wlkwx8l23a-hls-live.5centscdn.com/HUM/271ddf829afeece44d8732757fba1a66.sdp/playlist_dvr.m3u8",
-          "label": "Hum TV Official"
-        }
-      ]
-    },
-    {
       "id": "ur_jeremiahtv",
       "lang": "ur",
       "name": "Jeremiah TV",
@@ -11973,19 +11882,6 @@
       ]
     },
     {
-      "id": "pa_knockbhakti",
-      "lang": "pa",
-      "name": "Knock Bhakti",
-      "category": "General",
-      "logo": "https://jiotvimages.cdn.jio.com/dare_images/images/KnockBhakti.png",
-      "streams": [
-        {
-          "url": "https://knocktv2.wiseplayout.com/Knock_Bhakti_EST/master.m3u8",
-          "label": "Knock Bhakti Official"
-        }
-      ]
-    },
-    {
       "id": "pa_gtcnews",
       "lang": "pa",
       "name": "GTC News",
@@ -12060,19 +11956,6 @@
         {
           "url": "https://cdn.ottlive.co.in/gtcpunjabi/index.m3u8",
           "label": "GTC Punjabi Official"
-        }
-      ]
-    },
-    {
-      "id": "pa_saang",
-      "lang": "pa",
-      "name": "Saang",
-      "category": "General",
-      "logo": "https://papaji.freetvindia.com/media/Saang_TV.png",
-      "streams": [
-        {
-          "url": "https://samitaorigin.tangotv.in/SAANGTV/SAMITAORIGIN/index.m3u8",
-          "label": "Saang Official"
         }
       ]
     },
@@ -12545,19 +12428,6 @@
       ]
     },
     {
-      "id": "ta_arputharyesutv",
-      "lang": "ta",
-      "name": "Arputhar Yesu TV",
-      "category": "General",
-      "logo": "https://arputharyesutv.net/wp-content/uploads/2022/07/AR-LOGO-PNG.png",
-      "streams": [
-        {
-          "url": "https://account33.livebox.co.in/jesushelpshls/live.m3u8",
-          "label": "Arputhar Yesu TV Official"
-        }
-      ]
-    },
-    {
       "id": "ta_hebrontv",
       "lang": "ta",
       "name": "Hebron TV",
@@ -12775,19 +12645,6 @@
         {
           "url": "https://gemtv.circle7stream.com/gem/fcce47a8559e30755582c396ce7fce9e.sdp/playlist.m3u8",
           "label": "Gem TV Official"
-        }
-      ]
-    },
-    {
-      "id": "ta_sathiyamtv",
-      "lang": "ta",
-      "name": "Sathiyam TV",
-      "category": "News",
-      "logo": "https://dtil.tmsimg.com/assets/s143765_ld_h15_aa.png?lock=720x540",
-      "streams": [
-        {
-          "url": "https://mumt07.tangotv.in/zHjX9OFlSATHIYAMTV/index.m3u8",
-          "label": "Sathiyam TV Official"
         }
       ]
     },
@@ -13156,19 +13013,6 @@
       ]
     },
     {
-      "id": "te_vissatv",
-      "lang": "te",
-      "name": "Vissa TV",
-      "category": "Entertainment",
-      "logo": "https://xstreamcp-assets-msp.streamready.in/assets/LIVETV/LIVECHANNEL/LIVETV_LIVETVCHANNEL_VISSA_TV/images/LOGO_HD/image.png",
-      "streams": [
-        {
-          "url": "https://mumt07.tangotv.in/zHjX9OFlVISSATV/index.m3u8",
-          "label": "Vissa TV Official"
-        }
-      ]
-    },
-    {
       "id": "te_rajmusixtelugu",
       "lang": "te",
       "name": "Raj Musix Telugu",
@@ -13308,19 +13152,6 @@
         {
           "url": "https://cdn.pishow.tv/ott/live/385/master.m3u8",
           "label": "T News Official"
-        }
-      ]
-    },
-    {
-      "id": "te_mojotv",
-      "lang": "te",
-      "name": "Mojo TV",
-      "category": "News",
-      "logo": "https://upload.wikimedia.org/wikipedia/en/1/19/MOJO_TV_LOGO.png",
-      "streams": [
-        {
-          "url": "https://mumt07.tangotv.in/zHjX9OFlMOJOTV/index.m3u8",
-          "label": "Mojo TV Official"
         }
       ]
     },
@@ -13884,19 +13715,6 @@
       ]
     },
     {
-      "id": "kn_sirikannadaalltime",
-      "lang": "kn",
-      "name": "Siri Kannada All Time",
-      "category": "Entertainment",
-      "logo": "https://i.imgur.com/IR0BrEX.jpeg",
-      "streams": [
-        {
-          "url": "https://mumt07.tangotv.in/zHjX9OFlSIRIKANNADAALLTIME/index.m3u8",
-          "label": "Siri Kannada All Time Official"
-        }
-      ]
-    },
-    {
       "id": "kn_powertvindia",
       "lang": "kn",
       "name": "Power TV (India)",
@@ -13945,19 +13763,6 @@
         {
           "url": "https://cdn.pishow.tv/ott/live/1507/master.m3u8",
           "label": "Raj News Kannada Official"
-        }
-      ]
-    },
-    {
-      "id": "kn_tv5kannada",
-      "lang": "kn",
-      "name": "TV5 Kannada",
-      "category": "News",
-      "logo": "https://dtil.tmsimg.com/assets/s144024_ld_h15_aa.png?lock=720x540",
-      "streams": [
-        {
-          "url": "https://mumt07.tangotv.in/zHjX9OFlTV5KANNADA/index.m3u8",
-          "label": "TV5 Kannada Official"
         }
       ]
     },
@@ -17536,32 +17341,6 @@
       ]
     },
     {
-      "id": "it_etnaespressochannel",
-      "lang": "it",
-      "name": "Etna Espresso Channel",
-      "category": "News",
-      "logo": "https://i.imgur.com/lSI5QgV.png",
-      "streams": [
-        {
-          "url": "https://5db313b643fd8.streamlock.net/Etnachannelponte/Etnachannelponte/playlist.m3u8",
-          "label": "Etna Espresso Channel Official"
-        }
-      ]
-    },
-    {
-      "id": "it_primatvitaly",
-      "lang": "it",
-      "name": "Prima TV (Italy)",
-      "category": "General",
-      "logo": "https://i.imgur.com/HE9c8Sk.png",
-      "streams": [
-        {
-          "url": "https://5db313b643fd8.streamlock.net/PrimaTV/PrimaTV/playlist.m3u8",
-          "label": "Prima TV (Italy) Official"
-        }
-      ]
-    },
-    {
       "id": "it_kisskisstv",
       "lang": "it",
       "name": "Kiss Kiss TV",
@@ -19967,19 +19746,6 @@
       ]
     },
     {
-      "id": "es_canal8visiontv",
-      "lang": "es",
-      "name": "Canal 8 Vision TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/mKju6hk.png",
-      "streams": [
-        {
-          "url": "https://tigocloudgen.desdeparaguay.net/satelitaltv/satelitaltv/playlist.m3u8",
-          "label": "Canal 8 Vision TV Official"
-        }
-      ]
-    },
-    {
       "id": "es_beinsportsxtraenespanol",
       "lang": "es",
       "name": "beIN SPORTS XTRA en Espanol",
@@ -20301,19 +20067,6 @@
         {
           "url": "https://live.gideo.video/americateve2/master.m3u8",
           "label": "America TeVe Official"
-        }
-      ]
-    },
-    {
-      "id": "es_canaltrv",
-      "lang": "es",
-      "name": "Canal TRV",
-      "category": "General",
-      "logo": "https://i.imgur.com/g5QKQ2E.png",
-      "streams": [
-        {
-          "url": "https://stream.ontvmx.com/ontv/CNMLXR0Z6FPtGdjcI4/playlist.m3u8",
-          "label": "Canal TRV Official"
         }
       ]
     },
@@ -22853,19 +22606,6 @@
       ]
     },
     {
-      "id": "uk_channel7ukraine",
-      "lang": "uk",
-      "name": "Channel 7 Ukraine",
-      "category": "General",
-      "logo": "https://i.imgur.com/9Ll0BIo.png",
-      "streams": [
-        {
-          "url": "http://cdn10.live-tv.od.ua:8081/7tvod/7tvod-abr/7tvod/7tvod/playlist.m3u8",
-          "label": "Channel 7 Ukraine Official"
-        }
-      ]
-    },
-    {
       "id": "uk_itv",
       "lang": "uk",
       "name": "ITV",
@@ -23031,19 +22771,6 @@
         {
           "url": "https://stream.irt.ua/memfs/8fac7cbb-3356-4a03-bb77-4439b727ebd2.m3u8",
           "label": "IRT Official"
-        }
-      ]
-    },
-    {
-      "id": "uk_novosilkytv",
-      "lang": "uk",
-      "name": "Novosilky TV",
-      "category": "Cinema",
-      "logo": "https://i.postimg.cc/13kpSHfR/91d432dd-b9c5-40de-a711-7e8c7349abae.jpg",
-      "streams": [
-        {
-          "url": "https://filmtvgroup.hopto.org:8080/NovosilkiTB/index.m3u8",
-          "label": "Novosilky TV Official"
         }
       ]
     },
@@ -23750,19 +23477,6 @@
       ]
     },
     {
-      "id": "fi_hero",
-      "lang": "fi",
-      "name": "Hero",
-      "category": "General",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/b/bd/Hero_color_RGB.png",
-      "streams": [
-        {
-          "url": "https://live-fi.tvkaista.net/hero/live.m3u8?src=freetv",
-          "label": "Hero Official"
-        }
-      ]
-    },
-    {
       "id": "fi_frii",
       "lang": "fi",
       "name": "Frii",
@@ -23850,19 +23564,6 @@
         {
           "url": "https://irrtv2.digitacdn.net/live/ott/irrtv/playlist.m3u8?organizationId=229401409&suiteItemId=230439940",
           "label": "Alfa Ⓢ Official"
-        }
-      ]
-    },
-    {
-      "id": "fi_tapahtumatveveo",
-      "lang": "fi",
-      "name": "TapahtumaTV Eveo",
-      "category": "General",
-      "logo": "https://i.imgur.com/sR8nA8w.png",
-      "streams": [
-        {
-          "url": "https://live-fi.tvkaista.net/tapahtumatv-eveo/live.m3u8?src=freetv",
-          "label": "TapahtumaTV Eveo Official"
         }
       ]
     },
@@ -24731,6 +24432,47 @@
         {
           "url": "https://stream41.radyotelekom.com.tr/stream/m3u8/1632c450b50fcb279d0b3cba7aa547f0/1632c450b50fcb279d0b3cba7aa547f0.m3u8",
           "label": "F Müzik Official"
+        }
+      ]
+    },
+    {
+      "id": "fi_ebs",
+      "lang": "fi",
+      "name": "EbS (Europe by Satellite)",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b7/Flag_of_Europe.svg/320px-Flag_of_Europe.svg.png",
+      "streams": [
+        {
+          "url": "https://streams.prd.commavservices.eu/live/ebs/index.m3u8",
+          "label": "EU Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "hu_ebs",
+      "lang": "hu",
+      "name": "EbS (Europe by Satellite)",
+      "category": "News",
+      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b7/Flag_of_Europe.svg/320px-Flag_of_Europe.svg.png",
+      "streams": [
+        {
+          "url": "https://streams.prd.commavservices.eu/live/ebs/index.m3u8",
+          "label": "EU Official",
+          "res": 1080
+        }
+      ]
+    },
+    {
+      "id": "ms_upinipin",
+      "lang": "ms",
+      "name": "Upin & Ipin Channel",
+      "category": "Kids",
+      "logo": "",
+      "streams": [
+        {
+          "url": "https://ta-sg1.vidinfra.com/ta-sg1/68569c4d-0568-4933-83b2-f3b3bc32fe45/master.m3u8",
+          "label": "Official FTA"
         }
       ]
     }

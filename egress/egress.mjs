@@ -246,7 +246,7 @@ const pxEvict = () => {
 setInterval(pxEvict, 60000).unref();
 const pxKey = (q) => JSON.stringify([q.get('u'), q.get('r') || '', q.get('o') || '']);
 function pxHeaders(q) {
-  const h = { 'user-agent': PX_UA, accept: '*/*' };
+  const h = { 'user-agent': PX_UA, accept: '*/*', 'accept-encoding': 'identity' };
   const r = String(q.get('r') || '').replace(/[\r\n\0]+/g, '').trim();
   const o = String(q.get('o') || '').replace(/[\r\n\0]+/g, '').trim();
   if (r) h.referer = r;
@@ -271,7 +271,7 @@ function pxFull(q) {
         throw err;
       }
       const cl = parseInt(r.headers.get('content-length') || '0', 10);
-      if (cl > PX_MAX_ITEM_BYTES) { try { await r.body?.cancel(); } catch {} return { tooLarge: true }; }
+      if (cl > PX_MAX_ITEM_BYTES || r.headers.get('content-encoding')) { try { await r.body?.cancel(); } catch {} return { tooLarge: true }; }
       if (!r.body) return { status: r.status, ct: r.headers.get('content-type'), buf: Buffer.alloc(0) };
       const rd = r.body.getReader(); const chunks = []; let total = 0;
       while (true) {
@@ -331,8 +331,7 @@ async function localPx(req, res) {
       throw err;
     }
     const out = { ...cors, 'content-type': r.headers.get('content-type') || 'video/mp2t', 'cache-control': 'no-store' };
-    for (const k of ['content-length', 'content-range', 'accept-ranges']) { const v = r.headers.get(k); if (v) out[k] = v; }
-    if (r.headers.get('content-encoding')) delete out['content-length'];
+    for (const k of ['content-length', 'content-range', 'accept-ranges', 'content-encoding']) { const v = r.headers.get(k); if (v) out[k] = v; }
     res.writeHead(r.status, out);
     if (!r.body || req.method === 'HEAD') { try { await r.cancel?.(); await r.body?.cancel?.(); } catch {} return res.end(); }
     const rd = r.body.getReader();
@@ -354,7 +353,17 @@ async function localPx(req, res) {
 const server = http.createServer(async (req, res) => {
   if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') { res.writeHead(403); return res.end('forbidden'); }
   if (!isEgressAuthorized(req)) { res.writeHead(407, { 'proxy-authenticate': 'Bearer realm="egress"' }); return res.end('proxy auth required'); }
-  if (req.url.startsWith('/px')) return localPx(req, res);
+  if (req.url.startsWith('/px')) {
+    const rawHost = String(req.headers.host || '').trim();
+    if (rawHost) {
+      let hName = '';
+      try { hName = new URL('http://' + rawHost).hostname.replace(/^\[|\]$/g, '').toLowerCase(); } catch {}
+      if (hName !== '127.0.0.1' && hName !== 'localhost' && hName !== '::1') {
+        res.writeHead(403); return res.end('forbidden host');
+      }
+    }
+    return localPx(req, res);
+  }
   let target;
   try { target = new URL(req.url); } catch { res.writeHead(400); return res.end('absolute URI required'); }
   if (!isSafeTargetUrl(target.href)) { res.writeHead(403); return res.end('forbidden target'); }

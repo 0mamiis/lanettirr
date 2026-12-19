@@ -18,8 +18,15 @@ const MAX_TOTAL_LOG_BYTES = 180 * 1024;
 const MAX_METRIC_KEYS = 50;
 const MAX_PERIOD_DIAG_EVENTS = 50;
 const MAX_LIFETIME_DIAG_EVENTS = 80;
+const PROXY_ERR_DEDUP_WINDOW_MS = 60 * 1000;
+const MAX_PROXY_ERR_DEDUP_KEYS = 64;
 const STATE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const STATE_DEBOUNCE_MS = 1500;
+const NOTIF_STARTUP_DELAY_MS = 45 * 1000;
+const NOTIF_POLL_MS = 30 * 60 * 1000;
+const NOTIF_MIN_REFRESH_COOLDOWN_MS = 60 * 1000;
+const MAX_CACHED_NOTIFICATIONS = 50;
+const MAX_TRACKED_NOTIF_IDS = 200;
 
 const TARGET_LOG_FILES = [
   'mega-bridge.out.log',
@@ -129,6 +136,29 @@ function getPlatformString() {
   return process.platform;
 }
 
+function sanitizeNotificationItem(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64) : '';
+  const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 140) : '';
+  const message = typeof raw.message === 'string' ? raw.message.trim().slice(0, 2000) : '';
+  if (!id || !title || !message) return null;
+  const scope = raw.scope === 'broadcast' ? 'broadcast' : 'direct';
+  const severity = ['info', 'success', 'warning'].includes(raw.severity) ? raw.severity : 'info';
+  const refType = (raw.refType === 'bug' || raw.refType === 'suggestion') ? raw.refType : null;
+  const refId = (typeof raw.refId === 'string' && raw.refId.trim()) ? raw.refId.trim().slice(0, 64) : null;
+  let actionUrl = '';
+  if (typeof raw.actionUrl === 'string' && raw.actionUrl.trim()) {
+    try {
+      const u = new URL(raw.actionUrl.trim());
+      if (u.protocol === 'https:' || u.protocol === 'http:') actionUrl = u.toString().slice(0, 512);
+    } catch {}
+  }
+  const actionLabel = (actionUrl && typeof raw.actionLabel === 'string') ? raw.actionLabel.trim().slice(0, 60) : '';
+  const createdAt = (typeof raw.createdAt === 'string' && raw.createdAt.trim()) ? raw.createdAt.trim().slice(0, 40) : null;
+  const expiresAt = (typeof raw.expiresAt === 'string' && raw.expiresAt.trim()) ? raw.expiresAt.trim().slice(0, 40) : null;
+  return { id, scope, refType, refId, severity, title, message, actionUrl, actionLabel, createdAt, expiresAt };
+}
+
 function createTelemetryManager(opts = {}) {
   const rootDir = opts.rootDir || path.resolve(__dirname, '..');
   const getLocalVersion = opts.getLocalVersion || (() => 'unknown');
@@ -153,7 +183,10 @@ function createTelemetryManager(opts = {}) {
   let startupTimer = null;
   let periodicTimer = null;
   let consentTimer = null;
+  let notifStartupTimer = null;
+  let notifPeriodicTimer = null;
   let telemetryInFlight = false;
+  let notifInFlight = null;
 
   function makeMetricBucket() {
     return {
@@ -180,6 +213,10 @@ function createTelemetryManager(opts = {}) {
   let period = makeMetricBucket();
   const lifetimeDiagEvents = [];
   let periodDiagEvents = [];
+  const recentProxyErrs = new Map();
+  const proxyErrDedupWindowMs = Number.isFinite(opts.proxyErrDedupWindowMs) && opts.proxyErrDedupWindowMs >= 0
+    ? opts.proxyErrDedupWindowMs
+    : PROXY_ERR_DEDUP_WINDOW_MS;
 
   const explicitStateFile = typeof opts.stateFile === 'string' && opts.stateFile.trim() ? opts.stateFile.trim() : '';
   const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
@@ -188,6 +225,214 @@ function createTelemetryManager(opts = {}) {
     : (opts.persist !== false && !isTestEnv && typeof opts.dataDir === 'string' && Boolean(opts.dataDir.trim()));
   const stateFilePath = explicitStateFile
     || (persistEnabled ? path.join(opts.dataDir.trim(), 'telemetry-state.json') : '');
+  const explicitNotifFile = typeof opts.notificationsFile === 'string' && opts.notificationsFile.trim() ? opts.notificationsFile.trim() : '';
+  const notifPersistEnabled = explicitNotifFile
+    ? (opts.persist !== false)
+    : (opts.persist !== false && !isTestEnv && typeof opts.dataDir === 'string' && Boolean(opts.dataDir.trim()));
+  const notifFilePath = explicitNotifFile
+    || (notifPersistEnabled ? path.join(opts.dataDir.trim(), 'notifications-state.json') : '');
+
+  let notifItems = [];
+  let notifReadIds = [];
+  let notifDismissedIds = [];
+  let notifLastCheckedAt = 0;
+
+  function loadNotificationsState() {
+    if (!notifPersistEnabled || !notifFilePath) return;
+    try {
+      const raw = fs.readFileSync(notifFilePath, 'utf8');
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object') return;
+      if (Array.isArray(data.items)) {
+        notifItems = data.items.map(sanitizeNotificationItem).filter(Boolean).slice(0, MAX_CACHED_NOTIFICATIONS);
+      }
+      if (Array.isArray(data.readIds)) {
+        notifReadIds = [...new Set(data.readIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().slice(0, 64)))].slice(-MAX_TRACKED_NOTIF_IDS);
+      }
+      if (Array.isArray(data.dismissedIds)) {
+        notifDismissedIds = [...new Set(data.dismissedIds.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim().slice(0, 64)))].slice(-MAX_TRACKED_NOTIF_IDS);
+      }
+      if (Number.isFinite(Number(data.lastCheckedAt)) && Number(data.lastCheckedAt) > 0) {
+        notifLastCheckedAt = Number(data.lastCheckedAt);
+      }
+    } catch {}
+  }
+
+  function saveNotificationsState() {
+    if (!notifPersistEnabled || !notifFilePath) return;
+    try {
+      const dir = path.dirname(notifFilePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = notifFilePath + '.' + process.pid + '.' + crypto.randomBytes(4).toString('hex') + '.tmp';
+      const payload = JSON.stringify({
+        version: 1,
+        lastCheckedAt: notifLastCheckedAt || 0,
+        readIds: notifReadIds.slice(-MAX_TRACKED_NOTIF_IDS),
+        dismissedIds: notifDismissedIds.slice(-MAX_TRACKED_NOTIF_IDS),
+        items: notifItems.slice(0, MAX_CACHED_NOTIFICATIONS),
+      }, null, 2);
+      fs.writeFileSync(tmp, payload, 'utf8');
+      fs.renameSync(tmp, notifFilePath);
+    } catch {}
+  }
+
+  loadNotificationsState();
+
+  function isNotifExpired(item, nowMs) {
+    if (!item || !item.expiresAt) return false;
+    const ms = Date.parse(item.expiresAt);
+    return Number.isFinite(ms) && ms <= nowMs;
+  }
+
+  function applyIncomingNotifications(rawList) {
+    if (!Array.isArray(rawList)) return;
+    const nowMs = Date.now();
+    const seen = new Set();
+    const clean = [];
+    for (const raw of rawList) {
+      const item = sanitizeNotificationItem(raw);
+      if (!item || seen.has(item.id) || isNotifExpired(item, nowMs)) continue;
+      seen.add(item.id);
+      clean.push(item);
+      if (clean.length >= MAX_CACHED_NOTIFICATIONS) break;
+    }
+    notifItems = clean;
+    notifLastCheckedAt = nowMs;
+    saveNotificationsState();
+  }
+
+  function getNotificationsState() {
+    const ingest = getIngestConfig();
+    const nowMs = Date.now();
+    const readSet = new Set(notifReadIds);
+    const dismissedSet = new Set(notifDismissedIds);
+    const visible = [];
+    let unreadCount = 0;
+    for (const item of notifItems) {
+      if (!item || dismissedSet.has(item.id) || isNotifExpired(item, nowMs)) continue;
+      const read = readSet.has(item.id);
+      if (!read) unreadCount++;
+      visible.push(Object.assign({}, item, { read }));
+    }
+    return {
+      ingestEnabled: ingest.enabled,
+      lastCheckedAt: notifLastCheckedAt || null,
+      unreadCount,
+      notifications: visible,
+    };
+  }
+
+  function sendNotifAck(ids) {
+    const ingest = getIngestConfig();
+    if (!ingest.enabled || typeof fetchImpl !== 'function') return;
+    const cleanIds = Array.isArray(ids) ? ids.filter((x) => typeof x === 'string' && x.trim()).slice(0, 50) : [];
+    if (cleanIds.length === 0) return;
+    const installId = ensureInstallId();
+    Promise.resolve().then(() => fetchImpl(ingest.baseUrl + '/notifications/ack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ installId, ids: cleanIds }),
+      signal: AbortSignal.timeout(8000),
+    })).catch(() => {});
+  }
+
+  async function fetchNotifications({ force = false } = {}) {
+    const ingest = getIngestConfig();
+    if (!ingest.enabled) return Object.assign({ ok: false, skipped: 'disabled' }, getNotificationsState());
+    if (typeof fetchImpl !== 'function') return Object.assign({ ok: false, skipped: 'no_fetch' }, getNotificationsState());
+    if (!force && notifLastCheckedAt && (Date.now() - notifLastCheckedAt) < NOTIF_MIN_REFRESH_COOLDOWN_MS) {
+      return Object.assign({ ok: true, cached: true }, getNotificationsState());
+    }
+    if (notifInFlight) return notifInFlight;
+    notifInFlight = (async () => {
+      try {
+        const installId = ensureInstallId();
+        const version = String(safeCall(getLocalVersion, '') || '').trim();
+        const platform = getPlatformString();
+        const qs = 'installId=' + encodeURIComponent(installId)
+          + (version ? '&version=' + encodeURIComponent(version) : '')
+          + (platform ? '&platform=' + encodeURIComponent(platform) : '');
+        const res = await fetchImpl(ingest.baseUrl + '/notifications?' + qs, {
+          method: 'GET',
+          headers: { 'Accept': 'application/json' },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (res && res.ok) {
+          let body = null;
+          try { body = await res.json(); } catch {}
+          if (body && Array.isArray(body.notifications)) {
+            applyIncomingNotifications(body.notifications);
+          } else {
+            notifLastCheckedAt = Date.now();
+            saveNotificationsState();
+          }
+          return Object.assign({ ok: true }, getNotificationsState());
+        }
+        return Object.assign({ ok: false, status: res ? res.status : 0 }, getNotificationsState());
+      } catch {
+        return Object.assign({ ok: false, error: 'network_error' }, getNotificationsState());
+      } finally {
+        notifInFlight = null;
+      }
+    })();
+    return notifInFlight;
+  }
+
+  function markNotificationsRead({ ids, id, all = false } = {}) {
+    const readSet = new Set(notifReadIds);
+    const dismissedSet = new Set(notifDismissedIds);
+    const newlyRead = [];
+    const targets = all
+      ? notifItems.filter((n) => n && !dismissedSet.has(n.id)).map((n) => n.id)
+      : (Array.isArray(ids) ? ids : (typeof id === 'string' ? [id] : []));
+    for (const rawId of targets) {
+      if (typeof rawId !== 'string') continue;
+      const clean = rawId.trim().slice(0, 64);
+      if (!clean || readSet.has(clean)) continue;
+      readSet.add(clean);
+      notifReadIds.push(clean);
+      newlyRead.push(clean);
+    }
+    if (notifReadIds.length > MAX_TRACKED_NOTIF_IDS) {
+      notifReadIds = notifReadIds.slice(-MAX_TRACKED_NOTIF_IDS);
+    }
+    if (newlyRead.length > 0) {
+      saveNotificationsState();
+      sendNotifAck(newlyRead);
+    }
+    return getNotificationsState();
+  }
+
+  function dismissNotifications({ ids, id, all = false } = {}) {
+    const readSet = new Set(notifReadIds);
+    const dismissedSet = new Set(notifDismissedIds);
+    const newlyAcked = [];
+    let changed = false;
+    const targets = all
+      ? notifItems.map((n) => n && n.id).filter(Boolean)
+      : (Array.isArray(ids) ? ids : (typeof id === 'string' ? [id] : []));
+    for (const rawId of targets) {
+      if (typeof rawId !== 'string') continue;
+      const clean = rawId.trim().slice(0, 64);
+      if (!clean) continue;
+      if (!dismissedSet.has(clean)) {
+        dismissedSet.add(clean);
+        notifDismissedIds.push(clean);
+        changed = true;
+      }
+      if (!readSet.has(clean)) {
+        readSet.add(clean);
+        notifReadIds.push(clean);
+        newlyAcked.push(clean);
+        changed = true;
+      }
+    }
+    if (notifDismissedIds.length > MAX_TRACKED_NOTIF_IDS) notifDismissedIds = notifDismissedIds.slice(-MAX_TRACKED_NOTIF_IDS);
+    if (notifReadIds.length > MAX_TRACKED_NOTIF_IDS) notifReadIds = notifReadIds.slice(-MAX_TRACKED_NOTIF_IDS);
+    if (changed) saveNotificationsState();
+    if (newlyAcked.length > 0) sendNotifAck(newlyAcked);
+    return getNotificationsState();
+  }
   const stateDebounceMs = (Number.isFinite(opts.persistDebounceMs) && opts.persistDebounceMs >= 0)
     ? opts.persistDebounceMs
     : STATE_DEBOUNCE_MS;
@@ -267,6 +512,7 @@ function createTelemetryManager(opts = {}) {
           if (Number.isFinite(ev.ms) && ev.ms >= 0) item.ms = Math.round(ev.ms);
           if (Number.isInteger(ev.status) && ev.status > 0) item.status = ev.status;
           if (typeof ev.msg === 'string' && ev.msg) item.msg = sanitizeLogText(ev.msg.trim()).slice(0, 180);
+          if (Number.isInteger(ev.count) && ev.count > 1) item.count = ev.count;
           lifetimeDiagEvents.push(item);
         }
       }
@@ -479,8 +725,9 @@ function createTelemetryManager(opts = {}) {
   function recordDiagEvent({ kind, slug, provider, media, ms, status, msg } = {}) {
     const cleanKind = String(kind || 'error').trim().slice(0, 32);
     if (!cleanKind) return;
+    const nowMs = Date.now();
     const item = {
-      t: new Date().toISOString(),
+      t: new Date(nowMs).toISOString(),
       kind: cleanKind,
     };
     if (slug) item.slug = String(slug).trim().slice(0, 16);
@@ -492,6 +739,28 @@ function createTelemetryManager(opts = {}) {
     if (Number.isFinite(ms) && ms >= 0) item.ms = Math.round(ms);
     if (Number.isInteger(status) && status > 0) item.status = status;
     if (msg) item.msg = sanitizeLogText(String(msg).trim()).slice(0, 180);
+    if (cleanKind === 'proxy_err' && proxyErrDedupWindowMs > 0) {
+      const dedupKey = [cleanKind, item.slug || '', item.status || '', item.msg || ''].join('|');
+      const prev = recentProxyErrs.get(dedupKey);
+      if (prev && (nowMs - prev.firstAt) < proxyErrDedupWindowMs && periodDiagEvents.includes(prev.item)) {
+        prev.count += 1;
+        prev.lastAt = nowMs;
+        prev.item.count = prev.count;
+        prev.item.t = item.t;
+        schedulePersistRingState();
+        return;
+      }
+      if (recentProxyErrs.size >= MAX_PROXY_ERR_DEDUP_KEYS) {
+        for (const [k, rec] of recentProxyErrs.entries()) {
+          if ((nowMs - rec.firstAt) >= proxyErrDedupWindowMs) recentProxyErrs.delete(k);
+        }
+        if (recentProxyErrs.size >= MAX_PROXY_ERR_DEDUP_KEYS) {
+          const oldestKey = recentProxyErrs.keys().next().value;
+          if (oldestKey !== undefined) recentProxyErrs.delete(oldestKey);
+        }
+      }
+      recentProxyErrs.set(dedupKey, { firstAt: nowMs, lastAt: nowMs, count: 1, item });
+    }
     lifetimeDiagEvents.push(item);
     if (lifetimeDiagEvents.length > MAX_LIFETIME_DIAG_EVENTS) lifetimeDiagEvents.shift();
     periodDiagEvents.push(item);
@@ -727,6 +996,7 @@ function createTelemetryManager(opts = {}) {
       sentDiagEvents = periodDiagEvents;
       period = makeMetricBucket();
       periodDiagEvents = [];
+      recentProxyErrs.clear();
       const payload = {
         installId,
         version: String(safeCall(getLocalVersion, 'unknown') || 'unknown'),
@@ -750,6 +1020,12 @@ function createTelemetryManager(opts = {}) {
         const now = Date.now();
         memLastTelemetryAt = now;
         try { writeSavedPrefs({ installId, lastTelemetryAt: now }); } catch {}
+        try {
+          if (typeof res.json === 'function') {
+            const body = await res.json();
+            if (body && Array.isArray(body.notifications)) applyIncomingNotifications(body.notifications);
+          }
+        } catch {}
         return { ok: true, status: res.status };
       }
       restoreSwapped();
@@ -938,12 +1214,27 @@ function createTelemetryManager(opts = {}) {
       maybeSendTelemetry().catch(() => {});
     }, CHECK_PERIOD_MS);
     if (typeof periodicTimer.unref === 'function') periodicTimer.unref();
+
+    if (!isTestEnv || opts.ingestUrl) {
+      notifStartupTimer = setTimeout(() => {
+        notifStartupTimer = null;
+        fetchNotifications({ force: true }).catch(() => {});
+      }, NOTIF_STARTUP_DELAY_MS);
+      if (typeof notifStartupTimer.unref === 'function') notifStartupTimer.unref();
+
+      notifPeriodicTimer = setInterval(() => {
+        fetchNotifications({ force: true }).catch(() => {});
+      }, NOTIF_POLL_MS);
+      if (typeof notifPeriodicTimer.unref === 'function') notifPeriodicTimer.unref();
+    }
   }
 
   function stopScheduler() {
     if (startupTimer) { clearTimeout(startupTimer); startupTimer = null; }
     if (periodicTimer) { clearInterval(periodicTimer); periodicTimer = null; }
     if (consentTimer) { clearTimeout(consentTimer); consentTimer = null; }
+    if (notifStartupTimer) { clearTimeout(notifStartupTimer); notifStartupTimer = null; }
+    if (notifPeriodicTimer) { clearInterval(notifPeriodicTimer); notifPeriodicTimer = null; }
     if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
   }
 
@@ -981,6 +1272,10 @@ function createTelemetryManager(opts = {}) {
     maybeSendTelemetry,
     submitBugReport,
     submitSuggestion,
+    fetchNotifications,
+    getNotificationsState,
+    markNotificationsRead,
+    dismissNotifications,
     startScheduler,
     stopScheduler,
     getUiState,
@@ -992,4 +1287,5 @@ module.exports = {
   sanitizeLogText,
   sanitizeProviderName,
   resolveIngestUrl,
+  sanitizeNotificationItem,
 };

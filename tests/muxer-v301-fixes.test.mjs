@@ -19,6 +19,11 @@ const {
   getMuxCacheLimits,
   acquireProcSlot,
   _procGate,
+  buildMasterPlaylist,
+  markDubCandidateFailure,
+  aacNonOverlappingTrimSec,
+  alignAacOutputTsOffset,
+  computeAacSegmentTiming,
   killAllMuxProcesses,
   seedDirectReadableCache,
   checkDirectCandidateReadable,
@@ -843,4 +848,340 @@ test('v3.2.0: muxer avoids HLS/dub prefetch priority inversion, aborts stale ses
   const abortIdx = src.indexOf("if (fileName === 'master.m3u8' && method !== 'HEAD' && isLowMemAndroid())");
   const initIdx = src.indexOf('await ensureSessionInitialized(session);', abortIdx);
   assert.ok(abortIdx !== -1 && initIdx > abortIdx, 'low-mem master.m3u8 must abort stale sessions before ensureSessionInitialized');
+});
+
+test('buildMasterPlaylist omits unreadable dubs and promotes readable dub or original audio to DEFAULT=YES', () => {
+  const baseSession = {
+    video: { provider: '7Movies', langCode: 'en', langName: 'English' },
+    info: {
+      hasOrigAudio: true,
+      width: 1920,
+      height: 1080,
+      bitRate: 5400000,
+      audios: [{ i: 0, lang: 'eng', title: '', channels: 2, _outChannels: 2 }],
+    },
+    defaultLangCode: 'tr',
+    defaultDubIndex: 0,
+    dubs: [
+      { provider: 'LiderFilm', langCode: 'tr', langName: 'Turkish', _outChannels: 2, _unreadable: true },
+    ],
+  };
+  const m1 = buildMasterPlaylist(baseSession);
+  assert.ok(!m1.includes('URI="d0.m3u8"'), 'dead dub track must be omitted when original audio exists');
+  assert.match(m1, /DEFAULT=YES,AUTOSELECT=YES,URI="o0\.m3u8"/, 'original audio must become DEFAULT=YES');
+
+  const multiDubSession = {
+    ...baseSession,
+    defaultDubIndex: 0,
+    dubs: [
+      { provider: 'LiderFilm', langCode: 'tr', langName: 'Turkish', _outChannels: 2, _unreadable: true },
+      { provider: 'BackupTR', langCode: 'tr', langName: 'Turkish', _outChannels: 2, _unreadable: false },
+    ],
+  };
+  const m2 = buildMasterPlaylist(multiDubSession);
+  assert.ok(!m2.includes('URI="d0.m3u8"'), 'unreadable primary dub must be omitted');
+  assert.match(m2, /NAME="Turkish · BackupTR".*DEFAULT=YES,AUTOSELECT=YES,URI="d1\.m3u8"/, 'working secondary dub must be promoted');
+  assert.match(m2, /DEFAULT=NO,AUTOSELECT=NO,URI="o0\.m3u8"/, 'original audio stays non-default when another dub works');
+
+  const origDefaultSession = {
+    ...baseSession,
+    defaultDubIndex: -1,
+    dubs: [
+      { provider: 'WorkingTR', langCode: 'tr', langName: 'Turkish', _outChannels: 2, _unreadable: false },
+    ],
+  };
+  const m3 = buildMasterPlaylist(origDefaultSession);
+  assert.match(m3, /DEFAULT=NO,AUTOSELECT=NO,URI="d0\.m3u8"/, 'non-default readable dub remains selectable');
+  assert.match(m3, /DEFAULT=YES,AUTOSELECT=YES,URI="o0\.m3u8"/, 'original audio remains default when defaultDubIndex is -1');
+});
+
+test('markDubCandidateFailure fast-trips on Windows FFmpeg 32-bit 5XX exit code and ECONNRESET', () => {
+  const dub = {
+    url: 'http://127.0.0.1:17410/p/dead/s.m3u8',
+    provider: 'LiderFilm',
+    langCode: 'tr',
+    fallbacks: [{ url: 'http://127.0.0.1:17410/p/backup/s.m3u8', provider: 'BackupTR', langCode: 'tr' }],
+  };
+  const rawCands = [dub, ...dub.fallbacks];
+  const before = Date.now();
+  markDubCandidateFailure(dub, rawCands, 0, dub, new Error('ffmpeg.exe exit 2812791304: HTTP 503'));
+  assert.equal(dub._failCount, 1);
+  assert.ok(dub._deadUntil >= before + 170000, '32-bit FFmpeg AVERROR exit code must trigger immediate cooldown');
+  assert.equal(dub._activeCandIdx, 1, 'should switch active candidate to live fallback');
+
+  const single = { url: 'http://127.0.0.1:17410/p/reset/s.m3u8', provider: 'ResetProv', langCode: 'tr' };
+  markDubCandidateFailure(single, [single], 0, single, new Error('read ECONNRESET'));
+  assert.ok(single._deadUntil >= before + 170000, 'ECONNRESET must trigger immediate cooldown');
+});
+
+test('dead dub source marks dub unreadable on init and falls back to original audio without silent playback', async () => {
+  const ff = ffmpegPath();
+  assert.ok(ff, 'ffmpeg binary must be available');
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanettirr-mux-dead-dub-'));
+  const sampleMp4 = path.join(tmpDir, 'sample.mp4');
+  let srv = null;
+  let session = null;
+  let muxId = null;
+  const prevMegaPort = process.env.MEGA_PORT;
+  try {
+    execFileSync(ff, [
+      '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=25:d=25',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=25',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+      '-movflags', '+faststart',
+      sampleMp4,
+    ], { timeout: 20000 });
+    const mp4Buf = fs.readFileSync(sampleMp4);
+    let deadDubHits = 0;
+    srv = http.createServer((req, res) => {
+      if (req.url === '/p/video.mp4') {
+        const range = req.headers.range;
+        if (range) {
+          const m = /bytes=(\d+)-(\d*)/.exec(range);
+          if (m) {
+            const start = Number(m[1]);
+            const end = m[2] ? Math.min(mp4Buf.length - 1, Number(m[2])) : mp4Buf.length - 1;
+            res.writeHead(206, {
+              'Content-Type': 'video/mp4',
+              'Content-Range': 'bytes ' + start + '-' + end + '/' + mp4Buf.length,
+              'Content-Length': String(end - start + 1),
+              'Accept-Ranges': 'bytes',
+            });
+            res.end(mp4Buf.subarray(start, end + 1));
+            return;
+          }
+        }
+        res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': String(mp4Buf.length), 'Accept-Ranges': 'bytes' });
+        res.end(mp4Buf);
+        return;
+      }
+      if (req.url === '/p/dead-dub.m3u8') {
+        deadDubHits++;
+        res.writeHead(503, { 'Content-Type': 'application/json' });
+        res.end('{"error":"no working candidate"}');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const { port } = srv.address();
+    process.env.MEGA_PORT = String(port);
+    const base = 'http://127.0.0.1:' + port;
+    muxId = registerMuxSession({
+      mediaKey: 'test|dead-dub-' + Date.now(),
+      defaultLangCode: 'tr',
+      syncEnabled: false,
+      video: { url: base + '/p/video.mp4', provider: 'TestVid', langCode: 'en', langName: 'English' },
+      dubs: [{ url: base + '/p/dead-dub.m3u8', provider: 'LiderFilm', langCode: 'tr', langName: 'Turkish' }],
+    });
+    session = _sessions.get(muxId);
+    await ensureSessionInitialized(session);
+    assert.equal(session.dubs[0]._unreadable, true, 'dead 503 dub must be marked unreadable during init');
+    assert.equal(session.defaultDubIndex, -1, 'defaultDubIndex must fall back to original audio (-1)');
+    const master = buildMasterPlaylist(session);
+    assert.ok(!master.includes('URI="d0.m3u8"'), 'master playlist must omit unreadable dub');
+    assert.match(master, /DEFAULT=YES,AUTOSELECT=YES,URI="o0\.m3u8"/, 'master playlist must mark original audio default');
+
+    const hitsAfterInit = deadDubHits;
+    const segChunks = [];
+    let segStatus = 0;
+    const fakeReq = { method: 'GET', url: '/mux/' + muxId + '/d0_0.ts', headers: {} };
+    const fakeRes = {
+      headersSent: false,
+      writeHead(code) { segStatus = code; this.headersSent = true; },
+      end(data) { if (data) segChunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data)); },
+    };
+    await handleMuxRequest(fakeReq, fakeRes, muxId, 'd0_0.ts');
+    assert.equal(segStatus, 200, 'requesting dead dub segment directly must still succeed via original audio fallback');
+    assert.equal(deadDubHits, hitsAfterInit, 'unreadable dub must fast-skip dead dub URL on segment request');
+    const segBuf = Buffer.concat(segChunks);
+    assert.ok(segBuf.length > 4096 && segBuf[0] === 0x47, 'fallback segment must be valid MPEG-TS');
+    const outTs = path.join(tmpDir, 'out.ts');
+    fs.writeFileSync(outTs, segBuf);
+    const volRes = spawnSync(ff, ['-hide_banner', '-i', outTs, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' });
+    const volText = (volRes.stderr || '') + (volRes.stdout || '');
+    const maxVolMatch = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/.exec(volText);
+    assert.ok(maxVolMatch, 'volumedetect should report max_volume for fallback MPEG-TS');
+    assert.ok(Number(maxVolMatch[1]) > -30, 'fallback segment must carry audible original audio instead of silence, got ' + maxVolMatch[1] + ' dB');
+
+    // Also verify runtime mid-stream dub death cools down dead candidate and serves original audio immediately on next segment
+    session.dubs[0]._unreadable = false;
+    session.dubs[0]._deadUntil = 0;
+    session.dubs[0]._failCount = 0;
+    session.dubs[0]._syncDone = true;
+    session.defaultDubIndex = 0;
+    const hitsBeforeRuntime = deadDubHits;
+    const rtChunks0 = [];
+    let rtStatus0 = 0;
+    await handleMuxRequest(
+      { method: 'GET', url: '/mux/' + muxId + '/d0_1.ts', headers: {} },
+      { headersSent: false, writeHead(c) { rtStatus0 = c; this.headersSent = true; }, end(d) { if (d) rtChunks0.push(Buffer.isBuffer(d) ? d : Buffer.from(d)); } },
+      muxId,
+      'd0_1.ts'
+    );
+    assert.equal(rtStatus0, 200);
+    assert.ok(Buffer.concat(rtChunks0).length > 4096, 'runtime failed dub must return original audio MPEG-TS');
+    assert.ok(deadDubHits > hitsBeforeRuntime, 'runtime test should have attempted the dub URL before tripping cooldown');
+    assert.ok(session.dubs[0]._deadUntil > Date.now(), 'runtime 503 failure must trip dub cooldown');
+    const hitsAfterCooldown = deadDubHits;
+    const rtChunks1 = [];
+    let rtStatus1 = 0;
+    await handleMuxRequest(
+      { method: 'GET', url: '/mux/' + muxId + '/d0_2.ts', headers: {} },
+      { headersSent: false, writeHead(c) { rtStatus1 = c; this.headersSent = true; }, end(d) { if (d) rtChunks1.push(Buffer.isBuffer(d) ? d : Buffer.from(d)); } },
+      muxId,
+      'd0_2.ts'
+    );
+    assert.equal(rtStatus1, 200);
+    assert.equal(deadDubHits, hitsAfterCooldown, 'cooled-down dead dub must skip retrying dead URL on subsequent segments');
+    assert.ok(Buffer.concat(rtChunks1).length > 4096, 'subsequent segment during cooldown must return original audio MPEG-TS');
+  } finally {
+    if (prevMegaPort === undefined) delete process.env.MEGA_PORT;
+    else process.env.MEGA_PORT = prevMegaPort;
+    if (session) abortMuxSession(session);
+    if (muxId) _sessions.delete(muxId);
+    if (srv) await new Promise((resolve) => srv.close(resolve));
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('aacNonOverlappingTrimSec prevents backward DTS overlap across adjacent AAC MPEG-TS segments', async () => {
+  const frameSec = 1024 / 48000;
+  for (const dur of [4.0, 6.0, 10.0, 281 * frameSec, 5.25]) {
+    const trim = aacNonOverlappingTrimSec(dur);
+    const emittedAudioFrames = Math.ceil((trim * 48000) / 1024);
+    const lastFrameEndOffset = emittedAudioFrames * frameSec;
+    const nextPrimingStartOffset = dur - frameSec;
+    assert.ok(
+      lastFrameEndOffset <= nextPrimingStartOffset + 0.0005,
+      'dur=' + dur + ' trim=' + trim + ' end=' + lastFrameEndOffset + ' must not overlap next priming=' + nextPrimingStartOffset
+    );
+  }
+
+  const ff = ffmpegPath();
+  const fp = ffprobePath();
+  assert.ok(ff && fp, 'ffmpeg and ffprobe binaries must be available');
+  const { execFileSync } = require('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanettirr-aac-mono-'));
+  try {
+    const trim6 = aacNonOverlappingTrimSec(6.0);
+    const s0 = path.join(tmpDir, 's0.ts');
+    const s1 = path.join(tmpDir, 's1.ts');
+    execFileSync(ff, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=' + trim6.toFixed(4),
+      '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
+      '-output_ts_offset', '144.083', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', s0,
+    ], { timeout: 15000 });
+    execFileSync(ff, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=' + trim6.toFixed(4),
+      '-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '48000',
+      '-output_ts_offset', '150.083', '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', s1,
+    ], { timeout: 15000 });
+    const readPkts = (p) => JSON.parse(execFileSync(fp, [
+      '-v', 'error', '-show_packets', '-show_entries', 'packet=pts_time,dts_time,duration_time', '-of', 'json', p,
+    ], { encoding: 'utf8', timeout: 15000 })).packets;
+    const p0 = readPkts(s0);
+    const p1 = readPkts(s1);
+    const last0 = p0[p0.length - 1];
+    const first1 = p1[0];
+    const end0 = Number(last0.dts_time) + Number(last0.duration_time);
+    const start1 = Number(first1.dts_time);
+    assert.ok(end0 <= start1 + 0.0005, 'segment 0 end (' + end0 + ') must not exceed segment 1 start (' + start1 + ')');
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('alignAacOutputTsOffset and computeAacSegmentTiming prevent HLS seek-to-0 EPERM/bof-lock across all startTime offsets', async () => {
+  for (const raw of [0, 0.01, 0.021333, 0.033333, 0.04, 0.041667, 0.066667, 0.08, 0.083, 0.083333, 0.125, 1.4, 6.083333, 10.0, 144.083]) {
+    const aligned = alignAacOutputTsOffset(raw);
+    const offTicks = Math.round(aligned * 90000);
+    const pkt0Ticks = offTicks <= 1920 ? 0 : (offTicks - 1920);
+    assert.equal(pkt0Ticks % 9, 0, 'raw=' + raw + ' aligned=' + aligned + ' pkt0Ticks=' + pkt0Ticks + ' must be divisible by 9');
+  }
+
+  const ff = ffmpegPath();
+  const fp = ffprobePath();
+  assert.ok(ff && fp, 'ffmpeg and ffprobe binaries must be available');
+  const { execFileSync } = require('node:child_process');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanettirr-aac-align-'));
+  try {
+    const probe = (p) => JSON.parse(execFileSync(fp, [
+      '-v', 'error', '-show_packets', '-show_entries', 'stream=start_pts:packet=pts,dts,pts_time,dts_time,duration_time', '-of', 'json', p,
+    ], { encoding: 'utf8', timeout: 15000 }));
+
+    // 1) B-frame startTime=0.083333: seg 0 pads to PTS=0 while staying non-overlapping with seg 1
+    const t0 = computeAacSegmentTiming(0, 6.0, 0.083333, true, false);
+    const t1 = computeAacSegmentTiming(6.0, 6.0, 0.083333, false, false);
+    assert.ok(t0.padSamples > 0);
+    const f0 = path.join(tmpDir, 'b_s0.ts');
+    const f1 = path.join(tmpDir, 'b_s1.ts');
+    execFileSync(ff, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=6.2',
+      '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+      '-af', 'asetpts=PTS-STARTPTS,aresample=48000,adelay=' + t0.padSamples + 'S:all=1,atrim=0:' + t0.trimDur.toFixed(4),
+      '-output_ts_offset', t0.tsOffSec.toFixed(6), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', f0,
+    ], { timeout: 15000 });
+    execFileSync(ff, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=6.2',
+      '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-ar', '48000',
+      '-af', 'asetpts=PTS-STARTPTS,atrim=0:' + t1.trimDur.toFixed(4),
+      '-output_ts_offset', t1.tsOffSec.toFixed(6), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', f1,
+    ], { timeout: 15000 });
+    const j0 = probe(f0);
+    const j1 = probe(f1);
+    assert.equal(Number(j0.streams[0].start_pts), 0);
+    assert.equal(Number(j1.streams[0].start_pts) % 9, 0);
+    const end0 = Number(j0.packets[j0.packets.length - 1].dts_time) + Number(j0.packets[j0.packets.length - 1].duration_time);
+    const start1 = Number(j1.packets[0].dts_time);
+    assert.ok(end0 <= start1 + 0.0005, 'b-frame seg0 end (' + end0 + ') must not overlap seg1 start (' + start1 + ')');
+
+    // 2) baseStartTime=0.000: seg 0 clamped-to-0 shift must still not overlap seg 1
+    const z0 = computeAacSegmentTiming(0, 10.0, 0, true, false);
+    const z1 = computeAacSegmentTiming(10.0, 10.0, 0, false, false);
+    const g0 = path.join(tmpDir, 'z_s0.ts');
+    const g1 = path.join(tmpDir, 'z_s1.ts');
+    execFileSync(ff, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', z0.trimDur.toFixed(4),
+      '-c:a', 'aac', '-b:a', '64k', '-ac', '2',
+      '-output_ts_offset', z0.tsOffSec.toFixed(6), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', g0,
+    ], { timeout: 15000 });
+    execFileSync(ff, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', z1.trimDur.toFixed(4),
+      '-c:a', 'aac', '-b:a', '64k', '-ac', '2',
+      '-output_ts_offset', z1.tsOffSec.toFixed(6), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', g1,
+    ], { timeout: 15000 });
+    const kz0 = probe(g0);
+    const kz1 = probe(g1);
+    assert.equal(Number(kz0.streams[0].start_pts), 0);
+    assert.equal(Number(kz1.streams[0].start_pts) % 9, 0);
+    const zEnd0 = Number(kz0.packets[kz0.packets.length - 1].dts_time) + Number(kz0.packets[kz0.packets.length - 1].duration_time);
+    const zStart1 = Number(kz1.packets[0].dts_time);
+    assert.ok(zEnd0 <= zStart1 + 0.0005, 'zero-base seg0 end (' + zEnd0 + ') must not overlap seg1 start (' + zStart1 + ')');
+
+    // 3) Large upstream startTime=1.400: seg 0 start_pts % 9 === 0 and < 1.400s
+    const lg0 = computeAacSegmentTiming(0, 6.0, 1.4, true, false);
+    const h0 = path.join(tmpDir, 'lg_s0.ts');
+    execFileSync(ff, [
+      '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', lg0.trimDur.toFixed(4),
+      '-c:a', 'aac', '-b:a', '64k', '-ac', '2',
+      '-output_ts_offset', lg0.tsOffSec.toFixed(6), '-muxdelay', '0', '-muxpreload', '0', '-f', 'mpegts', h0,
+    ], { timeout: 15000 });
+    const kh0 = probe(h0);
+    assert.equal(Number(kh0.streams[0].start_pts) % 9, 0);
+    assert.ok(Number(kh0.streams[0].start_pts) <= Math.round(1.4 * 90000));
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
 });

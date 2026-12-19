@@ -245,13 +245,22 @@ async function alive(url) {
   try {
     const { isSafeSyncSourceAsync, isSafeSyncSource } = await import('./audiosync.mjs');
     let cur = String(url || '').trim();
+    let startedLocal = false;
+    try {
+      const initU = new URL(cur);
+      startedLocal = initU.hostname === '127.0.0.1' && isSafeSyncSource(initU.href);
+    } catch { startedLocal = false; }
+    const allowLocal = startedLocal ? ((u) => u.hostname === '127.0.0.1' && isSafeSyncSource(u.href)) : null;
     for (let hop = 0; hop <= 5; hop++) {
+      let curU;
+      try { curU = new URL(cur); } catch { ok = false; break; }
+      if (!startedLocal && curU.hostname === '127.0.0.1') { ok = false; break; }
       if (!(await isSafeSyncSourceAsync(cur))) { ok = false; break; }
       const r = await pinnedFetch(cur, {
         headers: { 'User-Agent': UA, Range: 'bytes=0-2047' },
         timeoutMs: 8000,
         redirect: 'manual',
-        isAllowedLocal: (u) => u.hostname === '127.0.0.1' && isSafeSyncSource(u.href),
+        isAllowedLocal: allowLocal,
       });
       if (r.status >= 300 && r.status < 400 && r.headers.get('location')) {
         try { await r.cancel(); } catch {}

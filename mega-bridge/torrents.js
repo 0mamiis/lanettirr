@@ -131,6 +131,15 @@ const TORRENT_SOURCES = [
     ],
   },
   {
+    id: "stremthru", name: "StremThru Torz", kind: "Stremio",
+    desc: "Topluluk & DMM önbellekli hızlı torrent/Debrid (RD, TorBox, AD, PM)",
+    types: ["movie", "series"], defaultOn: true,
+    defaults: { cachedOnly: true },
+    nativeFields: [
+      { k: "debrid", t: "debrid", l: "Debrid Servisi", cachedToggle: true, providers: [["","Yok (P2P)"],["realdebrid","RealDebrid"],["torbox","TorBox"],["alldebrid","AllDebrid"],["premiumize","Premiumize"],["debridlink","DebridLink"],["easydebrid","EasyDebrid"],["offcloud","Offcloud"],["debrider","Debrider"],["pikpak","PikPak"]] },
+    ],
+  },
+  {
     id: "knaben", name: "Knaben", kind: "API",
     desc: "Açık meta-arama API (1337x, TPB, RuTracker, Nyaa)",
     types: ["movie", "series"], defaultOn: true,
@@ -184,8 +193,8 @@ function resolveSourceConfig(sourceId, cfg, userOv) {
       base[k] = Array.isArray(v) ? v.slice() : v;
     }
   }
-  const isInline = Boolean(cfg && cfg.torMode === "inline");
-  if (isInline) {
+  const hasLanettirrCfg = Boolean(cfg && typeof cfg === "object");
+  if (hasLanettirrCfg) {
     const langs = Array.isArray(cfg.langs) && cfg.langs.length
       ? cfg.langs.map(l => String(l || "").toLowerCase().split(/[-_]/)[0])
       : ["tr", "en"];
@@ -193,9 +202,16 @@ function resolveSourceConfig(sourceId, cfg, userOv) {
       ? cfg.quals.map(q => String(q || "").toLowerCase().trim())
       : ["2160p", "1440p", "1080p", "720p", "480p"];
     const qSet = new Set(rawQuals);
-    if (cfg.no4k) qSet.delete("2160p");
-    const qlimAll = (cfg.qlimMode === "all" && Number.isInteger(cfg.qlimAll) && cfg.qlimAll > 0) ? cfg.qlimAll : 0;
+    if (cfg.no4k) { qSet.delete("2160p"); qSet.delete("4320p"); }
+    const qlimPerMax = (cfg.qlimMode === "per" && cfg.qlimMap && typeof cfg.qlimMap === "object")
+      ? Math.max(0, ...Object.values(cfg.qlimMap).filter(v => Number.isInteger(v) && v > 0))
+      : 0;
+    const qlimAll = (cfg.qlimMode === "per")
+      ? qlimPerMax
+      : ((Number.isInteger(cfg.qlimAll) && cfg.qlimAll > 0) ? cfg.qlimAll : 0);
+    const upstreamLim = qlimAll > 0 ? Math.max(5, Math.min(10, qlimAll * 2)) : 0;
     const topRule = Array.isArray(cfg.sortRules) && cfg.sortRules[0] ? cfg.sortRules[0] : null;
+    const isBitrateTop = Boolean(topRule && (topRule.k === "size" || topRule.k === "br" || topRule.k === "bitrate"));
     const fullLangs = [...new Set(langs.map(l => ISO_TO_FULL_LANG[l]).filter(Boolean))];
 
     if (sourceId === "torrentio") {
@@ -206,15 +222,15 @@ function resolveSourceConfig(sourceId, cfg, userOv) {
       if (!qSet.has("720p")) ex.add("720p");
       if (!qSet.has("480p")) ex.add("480p");
       base.qualityfilter = [...ex];
-      if (qlimAll > 0) base.limit = qlimAll;
-      if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sort = "qualitysize";
+      if (upstreamLim > 0) base.limit = upstreamLim;
+      if (isBitrateTop) base.sort = "qualitysize";
     } else if (sourceId === "meteor") {
       const ml = [...new Set(langs.filter(l => ISO_ALLOWED_METEOR.has(l)))];
       if (ml.length) base.preferredLangs = ml;
       const mRes = [["2160p","4k"],["1080p","1080p"],["720p","720p"],["480p","480p"]].filter(([k]) => qSet.has(k)).map(([,v]) => v);
       if (mRes.length && mRes.length < 4) base.resolutions = mRes;
-      if (qlimAll > 0) base.maxPerResolution = qlimAll;
-      if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sortOrder = "size";
+      if (upstreamLim > 0) base.maxPerResolution = upstreamLim;
+      if (isBitrateTop) base.sortOrder = "size";
       else if (topRule && topRule.k === "lang") base.sortOrder = "language";
     } else if (sourceId === "peerflix") {
       const pl = [...new Set(langs.map(l => ISO_TO_PEERFLIX[l]).filter(Boolean))];
@@ -225,8 +241,8 @@ function resolveSourceConfig(sourceId, cfg, userOv) {
       if (!qSet.has("720p")) { ex.add("remux720p"); ex.add("720p"); ex.add("micro720p"); }
       if (!qSet.has("480p")) ex.add("480p");
       base.qualityfilter = [...ex];
-      if (qlimAll > 0) base.limitpq = qlimAll;
-      if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sort = topRule.d === "asc" ? "size-asc" : "size-desc";
+      if (upstreamLim > 0) base.limitpq = upstreamLim;
+      if (isBitrateTop) base.sort = topRule.d === "asc" ? "size-asc" : "size-desc";
       else if (topRule && topRule.k === "qual" && topRule.d === "asc") base.sort = "quality-asc";
     } else if (sourceId === "torrentsdb") {
       if (fullLangs.length) base.language = fullLangs;
@@ -236,14 +252,14 @@ function resolveSourceConfig(sourceId, cfg, userOv) {
       if (!qSet.has("720p")) ex.add("720p");
       if (!qSet.has("480p")) ex.add("480p");
       base.qualityfilter = [...ex];
-      if (qlimAll > 0) base.limit = qlimAll;
-      if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sort = "qualitysize";
+      if (upstreamLim > 0) base.limit = upstreamLim;
+      if (isBitrateTop) base.sort = "qualitysize";
     } else if (sourceId === "supreme") {
       const sRes = [["2160p","4k"],["1080p","1080p"],["720p","720p"],["480p","480p"]].filter(([k]) => qSet.has(k)).map(([,v]) => v);
       if (sRes.length) base.qualityFilter = sRes;
-      if (topRule && (topRule.k === "size" || topRule.k === "br")) base.sortOrder = "bitrate_desc";
+      if (isBitrateTop) base.sortOrder = "bitrate_desc";
     } else if (sourceId === "knaben") {
-      if (topRule && (topRule.k === "size" || topRule.k === "br")) {
+      if (isBitrateTop) {
         base.order_by = "bytes";
         base.order_direction = topRule.d === "asc" ? "asc" : "desc";
       }
@@ -257,11 +273,6 @@ function resolveSourceConfig(sourceId, cfg, userOv) {
       if (v !== undefined && v !== null) base[k] = Array.isArray(v) ? v.slice() : v;
     }
   }
-  const globalMinSeed = (cfg && Number.isInteger(cfg.torMinSeed)) ? Math.max(0, Math.min(500, cfg.torMinSeed)) : 40;
-  if (globalMinSeed > 0) {
-    if (sourceId === "torrentio") base.minseeders = globalMinSeed;
-    else if (sourceId === "meteor" || sourceId === "supreme") base.minSeeders = globalMinSeed;
-  }
   const globalDebrid = (cfg && typeof cfg.torDebrid === "string") ? cfg.torDebrid.trim().toLowerCase() : "";
   const globalDebridKey = (globalDebrid && cfg && typeof cfg.torDebridKey === "string") ? cfg.torDebridKey.trim().slice(0, 256) : "";
   if (globalDebrid && globalDebridKey && (!base.debrid || !base.debridKey) && src && Array.isArray(src.nativeFields)) {
@@ -274,6 +285,18 @@ function resolveSourceConfig(sourceId, cfg, userOv) {
         base.debridoptions = ["nodownloadlinks"];
       }
     }
+  }
+  const hasSourceDebrid = Boolean(base.debrid && base.debridKey);
+  const globalMinSeed = (cfg && Number.isInteger(cfg.torMinSeed)) ? Math.max(0, Math.min(500, cfg.torMinSeed)) : 20;
+  if (hasSourceDebrid) {
+    const explicitOvSeed = userOv && typeof userOv === "object" && (Number.isInteger(userOv.minseeders) || Number.isInteger(userOv.minSeeders));
+    if (!explicitOvSeed) {
+      if (sourceId === "torrentio") base.minseeders = 0;
+      else if (sourceId === "meteor" || sourceId === "supreme") base.minSeeders = 0;
+    }
+  } else if (globalMinSeed > 0) {
+    if (sourceId === "torrentio") base.minseeders = globalMinSeed;
+    else if (sourceId === "meteor" || sourceId === "supreme") base.minSeeders = globalMinSeed;
   }
   return base;
 }
@@ -356,19 +379,27 @@ const LANG_FLAG_MAP = {
 
 function parseQualityRes(text) {
   const s = String(text || "").toLowerCase();
-  if (/(?:4320p|8k)\b/.test(s)) return 4320;
-  if (/(?:2160p|4k|uhd)\b/.test(s)) return 2160;
-  if (/(?:1440p|2k)\b/.test(s)) return 1440;
-  if (/(?:1080p|fhd|1080i)\b/.test(s)) return 1080;
-  if (/(?:720p|\bhd\b)/.test(s)) return 720;
-  if (/(?:576p|480p|dvdrip|\bsd\b)/.test(s)) return 480;
-  if (/(?:360p|cam|ts\b|hdcam|telesync)/.test(s)) return 360;
+  if (/(?<![a-z0-9])4320p(?![a-z0-9])|(?<![a-z0-9])7680[x\u00d7]4320(?![a-z0-9])/.test(s)) return 4320;
+  if (/(?<![a-z0-9])2160p(?![a-z0-9])|(?<![a-z0-9])3840[x\u00d7](?:2160|1600|1608|1606|1920)(?![a-z0-9])/.test(s)) return 2160;
+  if (/(?<![a-z0-9])1440p(?![a-z0-9])|(?<![a-z0-9])2560[x\u00d7]1440(?![a-z0-9])/.test(s)) return 1440;
+  if (/(?<![a-z0-9])1080[pi](?![a-z0-9])|(?<![a-z0-9])1920[x\u00d7]1080(?![a-z0-9])/.test(s)) return 1080;
+  if (/(?<![a-z0-9])720p(?![a-z0-9])|(?<![a-z0-9])1280[x\u00d7]720(?![a-z0-9])/.test(s)) return 720;
+  if (/(?<![a-z0-9])(?:576p|480p)(?![a-z0-9])/.test(s)) return 480;
+  if (/(?<![a-z0-9])360p(?![a-z0-9])/.test(s)) return 360;
+  if (/(?<![a-z0-9])8k(?![a-z0-9])/.test(s)) return 4320;
+  if (/(?<![a-z0-9])(?:4k|uhd|ultra[\s._-]*hd)(?![a-z0-9])/.test(s)) return 2160;
+  if (/(?<![a-z0-9])(?:2k|qhd)(?![a-z0-9])/.test(s)) return 1440;
+  if (/(?<![a-z0-9])(?:fhd|full[\s._-]*hd)(?![a-z0-9])/.test(s)) return 1080;
+  if (/(?<![a-z0-9])hd(?![a-z0-9])/.test(s)) return 720;
+  if (/(?<![a-z0-9])(?:dvdrip|sd)(?![a-z0-9])/.test(s)) return 480;
+  if (/(?<![a-z0-9])(?:cam|ts|hdcam|telesync)(?![a-z0-9])/.test(s)) return 360;
   return 0;
 }
 
 function qualBucket(res) {
   const r = Number(res) || 0;
   if (r <= 0) return "480p";
+  if (r >= 4320) return "4320p";
   if (r >= 2160) return "2160p";
   if (r >= 1440) return "1440p";
   if (r >= 1080) return "1080p";
@@ -539,6 +570,8 @@ function createTorrentManager(opts = {}) {
   const cache = new Map();
   const inflight = new Map();
   const sourceHealth = new Map(); // sourceId -> { failures, trips, openUntil, lastFailureAt }
+  const sourcePerf = new Map(); // sourceId -> { runs, hits, timeouts, avgMs, lastMs, lastAt }
+  const fetchImpl = typeof opts.fetchImpl === "function" ? opts.fetchImpl : null;
   const defaultTimeoutMs = Math.min(
     MAX_SOURCE_TIMEOUT_MS,
     Math.max(100, Number(opts.defaultTimeoutMs) || DEFAULT_SOURCE_TIMEOUT_MS)
@@ -563,6 +596,19 @@ function createTorrentManager(opts = {}) {
     sourceHealth.delete(sourceId);
   }
 
+  function recordSourcePerf(sourceId, ok, elapsedMs, optsPerf) {
+    if (!sourceId) return;
+    const cur = sourcePerf.get(sourceId) || { runs: 0, hits: 0, timeouts: 0, avgMs: 0, lastMs: 0, lastAt: 0 };
+    cur.runs += 1;
+    const ms = Math.max(1, Math.round(Number(elapsedMs) || 1));
+    cur.lastMs = ms;
+    cur.avgMs = cur.runs === 1 ? ms : Math.round(cur.avgMs * 0.7 + ms * 0.3);
+    cur.lastAt = Date.now();
+    if (ok) cur.hits += 1;
+    else if (optsPerf && optsPerf.timedOut) cur.timeouts += 1;
+    sourcePerf.set(sourceId, cur);
+  }
+
   function recordSourceFailure(sourceId, now = Date.now()) {
     const st = sourceHealth.get(sourceId) || { failures: 0, trips: 0, openUntil: 0, lastFailureAt: 0 };
     st.failures += 1;
@@ -580,12 +626,35 @@ function createTorrentManager(opts = {}) {
   function getSourceHealth() {
     const now = Date.now();
     const out = {};
-    for (const [sid, st] of sourceHealth.entries()) {
+    const ids = new Set([...sourceHealth.keys(), ...sourcePerf.keys()]);
+    for (const sid of ids) {
+      const st = sourceHealth.get(sid) || { failures: 0, trips: 0, openUntil: 0, lastFailureAt: 0 };
+      const pf = sourcePerf.get(sid) || null;
+      const coolingDown = st.openUntil > now;
+      const cooldownSec = coolingDown ? Math.max(1, Math.ceil((st.openUntil - now) / 1000)) : 0;
+      const avgMs = pf ? pf.avgMs : 0;
+      const runs = pf ? pf.runs : 0;
+      const hits = pf ? pf.hits : 0;
+      const timeouts = pf ? pf.timeouts : 0;
+      let status = "idle";
+      if (coolingDown) status = "cooldown";
+      else if (st.failures >= 1 && hits === 0 && runs > 0) status = "fail";
+      else if (avgMs >= 3500) status = "slow";
+      else if (runs > 0 && avgMs <= 1200) status = "fast";
+      else if (runs > 0) status = "ok";
       out[sid] = {
         failures: st.failures,
         trips: st.trips,
         openUntil: st.openUntil,
-        coolingDown: st.openUntil > now,
+        coolingDown,
+        cooldownSec,
+        status,
+        avgMs,
+        lastMs: pf ? pf.lastMs : 0,
+        runs,
+        hits,
+        timeouts,
+        lastAt: pf ? pf.lastAt : (st.lastFailureAt || 0),
       };
     }
     return out;
@@ -593,16 +662,19 @@ function createTorrentManager(opts = {}) {
 
   async function fetchJsonResult(url, fetchOpts = {}, timeoutMs = defaultTimeoutMs) {
     const cappedTimeoutMs = Math.min(MAX_SOURCE_TIMEOUT_MS, Math.max(50, Number(timeoutMs) || defaultTimeoutMs));
+    const startedAt = Date.now();
     try {
-      const r = await fetch(url, Object.assign({
+      const doFetch = fetchImpl || fetch;
+      const r = await doFetch(url, Object.assign({
         headers: { "User-Agent": TOR_UA, Accept: "application/json" },
         signal: AbortSignal.timeout(cappedTimeoutMs),
       }, fetchOpts));
-      if (!r.ok) return { ok: false, data: null };
+      if (!r.ok) return { ok: false, data: null, elapsedMs: Date.now() - startedAt, timedOut: false };
       const data = await r.json();
-      return { ok: true, data };
-    } catch {
-      return { ok: false, data: null };
+      return { ok: true, data, elapsedMs: Date.now() - startedAt, timedOut: false };
+    } catch (err) {
+      const timedOut = Boolean(err && (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(String(err.message || ""))));
+      return { ok: false, data: null, elapsedMs: Date.now() - startedAt, timedOut };
     }
   }
 
@@ -616,9 +688,11 @@ function createTorrentManager(opts = {}) {
     const res = await fetchJsonResult(url, fetchOpts, getSourceTimeoutMs(sourceId));
     if (res.ok) {
       recordSourceSuccess(sourceId);
+      recordSourcePerf(sourceId, true, res.elapsedMs);
       return res.data;
     }
     recordSourceFailure(sourceId);
+    recordSourcePerf(sourceId, false, res.elapsedMs, { timedOut: res.timedOut });
     return null;
   }
 
@@ -760,6 +834,27 @@ function createTorrentManager(opts = {}) {
     return "https://supreme.aqvenr.workers.dev/" + Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
   }
 
+  const STREMTHRU_STORE_CODES = {
+    realdebrid: "rd",
+    torbox: "tb",
+    alldebrid: "ad",
+    premiumize: "pm",
+    debridlink: "dl",
+    easydebrid: "ed",
+    offcloud: "oc",
+    debrider: "dr",
+    pikpak: "pp",
+  };
+
+  function buildStremThruBase(ov) {
+    const o = ov || {};
+    const code = o.debrid ? STREMTHRU_STORE_CODES[String(o.debrid).toLowerCase().trim()] : "";
+    const cfgObj = (code && o.debridKey)
+      ? { stores: [{ c: code, t: String(o.debridKey).trim() }], ...(o.cachedOnly !== false ? { cached: true } : {}) }
+      : { stores: [{ c: "p2p", t: "" }] };
+    return "https://stremthru.elfhosted.com/stremio/torz/" + encodeURIComponent(Buffer.from(JSON.stringify(cfgObj), "utf8").toString("base64"));
+  }
+
   async function querySource(sourceId, imdbId, mediaType, season, episode, titleQuery, year, ov) {
     if (isSourceCoolingDown(sourceId)) return [];
     const stremioType = mediaType === "series" ? "series" : "movie";
@@ -790,6 +885,11 @@ function createTorrentManager(opts = {}) {
       const base = buildSupremeBase(o);
       const j = await fetchSourceJson("supreme", base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
       return parseStremioStreams(j && j.streams, "supreme", "Supreme");
+    }
+    if (sourceId === "stremthru") {
+      const base = buildStremThruBase(o);
+      const j = await fetchSourceJson("stremthru", base + "/stream/" + stremioType + "/" + encodeURIComponent(stremioId) + ".json");
+      return parseStremioStreams(j && j.streams, "stremthru", "StremThru Torz");
     }
     if (sourceId === "yts" && stremioType === "movie") {
       let ytsUrl = "https://yts.pw/api/v2/list_movies.json?query_term=" + encodeURIComponent(imdbId);
@@ -967,8 +1067,7 @@ function createTorrentManager(opts = {}) {
     if (!activeIds.length) return [];
 
     const torOv = (cfg && cfg.torOv && typeof cfg.torOv === "object") ? cfg.torOv : {};
-    const globalMinSeed = (cfg && Number.isInteger(cfg.torMinSeed)) ? Math.max(0, Math.min(500, cfg.torMinSeed)) : 40;
-    const isInline = Boolean(cfg && cfg.torMode === "inline");
+    const globalMinSeed = (cfg && Number.isInteger(cfg.torMinSeed)) ? Math.max(0, Math.min(500, cfg.torMinSeed)) : 20;
     let list = await fetchRawTorrents(imdbId, stremioType, season, episode, activeIds, titleQuery || "", year || "", cfg, torOv);
 
     // Filter out junk/non-video and enforce global min seed override (or per-source minSeeders when global override is 0)
@@ -1010,11 +1109,11 @@ function createTorrentManager(opts = {}) {
       return (trustedByBucket.get(qualBucket(it.res)) || 0) === 0;
     });
 
-    // In inline mode, enforce Lanettirr main resolutions unless overridden per source
-    if (isInline) {
+    // Enforce Lanettirr main resolutions in both inline and separate hub modes unless overridden per source
+    if (cfg && typeof cfg === "object") {
       const qualList = Array.isArray(cfg && cfg.quals) ? cfg.quals.map(q => String(q || "").toLowerCase().trim()).filter(Boolean) : [];
       const qualSet = qualList.length ? new Set(qualList) : null;
-      if (qualSet && cfg.no4k) qualSet.delete("2160p");
+      if (qualSet && cfg.no4k) { qualSet.delete("2160p"); qualSet.delete("4320p"); }
       if (qualSet) {
         list = list.filter(it => {
           const ov = torOv[it.sourceId];
@@ -1024,7 +1123,7 @@ function createTorrentManager(opts = {}) {
       }
     }
 
-    // Rank: in inline mode follow Lanettirr sortRules; in hub mode rank Quality -> Lang -> Seeders
+    // Rank: follow Lanettirr sortRules in both inline and separate hub modes
     const userLangs = Array.isArray(cfg && cfg.langs) ? cfg.langs.map(l => String(l || "").toLowerCase().split(/[-_]/)[0]) : ["tr", "en"];
     const langRank = (it) => {
       for (let i = 0; i < userLangs.length; i++) {
@@ -1032,7 +1131,21 @@ function createTorrentManager(opts = {}) {
       }
       return 99;
     };
-    const rules = isInline && Array.isArray(cfg && cfg.sortRules) && cfg.sortRules.length ? cfg.sortRules : [{ k: "qual", d: "desc" }];
+    const rules = Array.isArray(cfg && cfg.sortRules) && cfg.sortRules.length ? cfg.sortRules : [{ k: "qual", d: "desc" }];
+    const torCodecEfficiency = (it) => {
+      const vc = String(it?.mediaMeta?.vcodec || "").toUpperCase();
+      const codecs = Array.isArray(it?.codecs) ? it.codecs.join(" ") : "";
+      const bd = String(it?.mediaMeta?.bitDepth || "");
+      const hay = bd + " " + codecs + " " + String(it?.fileName || "") + " " + String(it?.rawTitle || "");
+      if (vc === "VVC" || vc === "H.266" || /\b(?:VVC|H\.?266)\b/i.test(codecs)) return 1.8;
+      if (vc === "AV1" || /\bAV1\b/i.test(codecs)) return 1.7;
+      if (vc === "HEVC" || vc === "H.265" || /\b(?:HEVC|H\.?265|X265)\b/i.test(codecs)) {
+        return /\b(?:10|12)[\s._-]*bit\b|\bMain10\b/i.test(hay) ? 1.6 : 1.5;
+      }
+      if (vc === "VP9" || /\bVP9\b/i.test(codecs)) return 1.3;
+      return 1.0;
+    };
+    const effSizeOf = (it) => (it && it.sizeBytes > 0) ? Math.round(it.sizeBytes * torCodecEfficiency(it)) : 0;
 
     list.sort((a, b) => {
       for (const r of rules) {
@@ -1040,12 +1153,12 @@ function createTorrentManager(opts = {}) {
           const ra = a.res || 0, rb = b.res || 0;
           if (ra !== rb) return r.d === "asc" ? (ra - rb) : (rb - ra);
         } else if (r.k === "size" || r.k === "br" || r.k === "bitrate") {
-          const sa = a.sizeBytes || (r.d === "asc" ? Number.MAX_SAFE_INTEGER : 0);
-          const sb = b.sizeBytes || (r.d === "asc" ? Number.MAX_SAFE_INTEGER : 0);
+          const sa = r.d === "asc" ? (a.sizeBytes || Number.MAX_SAFE_INTEGER) : effSizeOf(a);
+          const sb = r.d === "asc" ? (b.sizeBytes || Number.MAX_SAFE_INTEGER) : effSizeOf(b);
           if (sa !== sb) return r.d === "asc" ? (sa - sb) : (sb - sa);
-        } else if (r.k === "lang") {
+        } else if (r.k === "lang" || r.k === "dub") {
           const la = langRank(a), lb = langRank(b);
-          if (la !== lb) return la - lb;
+          if (la !== lb) return r.d === "asc" ? (lb - la) : (la - lb);
         }
       }
       const ra = a.res || 0;
@@ -1057,12 +1170,16 @@ function createTorrentManager(opts = {}) {
       return (b.seeds || 0) - (a.seeds || 0);
     });
 
-    // Apply per-quality limit: when includeMeta (inline hub merge), keep top candidates per quality so unified hub sort+cap decides fairly
-    const qlimMode = (isInline && !includeMeta) ? (cfg && cfg.qlimMode === "per" ? "per" : "all") : "all";
+    // Apply per-quality limit: when includeMeta (hub sort+cap in index.js), keep top candidates per quality so unified sort+cap decides fairly
+    const rawQlimMode = (cfg && cfg.qlimMode === "per") ? "per" : "all";
+    const rawQlimMap = (cfg && cfg.qlimMap && typeof cfg.qlimMap === "object") ? cfg.qlimMap : null;
+    const rawQlimAll = (cfg && Number.isInteger(cfg.qlimAll) && cfg.qlimAll > 0) ? cfg.qlimAll : 0;
+    const qlimMode = !includeMeta ? rawQlimMode : "all";
+    const perMaxForMeta = (rawQlimMode === "per" && rawQlimMap) ? Math.max(0, ...Object.values(rawQlimMap).filter(v => Number.isInteger(v) && v > 0)) : 0;
     const qlimAll = includeMeta
-      ? Math.max(5, ((cfg && Number.isInteger(cfg.qlimAll) && cfg.qlimAll > 0) ? cfg.qlimAll * 2 : 5))
-      : (isInline ? ((cfg && Number.isInteger(cfg.qlimAll) && cfg.qlimAll > 0) ? cfg.qlimAll : 0) : 5);
-    const qlimMap = (isInline && !includeMeta) ? ((cfg && cfg.qlimMap && typeof cfg.qlimMap === "object") ? cfg.qlimMap : null) : null;
+      ? Math.max(5, Math.min(20, (rawQlimMode === "per" ? perMaxForMeta : rawQlimAll) * 2 || 10))
+      : rawQlimAll;
+    const qlimMap = !includeMeta ? rawQlimMap : null;
     if (qlimMode === "per" ? Boolean(qlimMap) : qlimAll > 0) {
       const bucketCounts = new Map();
       list = list.filter(it => {
@@ -1078,7 +1195,7 @@ function createTorrentManager(opts = {}) {
         return true;
       });
     }
-    if (isInline && cfg && Number.isInteger(cfg.hubLim) && cfg.hubLim > 0 && list.length > cfg.hubLim) {
+    if (!includeMeta && cfg && Number.isInteger(cfg.hubLim) && cfg.hubLim > 0 && list.length > cfg.hubLim) {
       list = list.slice(0, cfg.hubLim);
     } else if (list.length > 40) {
       list = list.slice(0, 40);
@@ -1135,5 +1252,5 @@ function createTorrentManager(opts = {}) {
   return { TORRENT_SOURCES, getTorrentStreams, buildMagnet, resolveSourceConfig, getSourceHealth };
 }
 
-module.exports = { createTorrentManager, TORRENT_SOURCES, sanitizeTorOv, resolveSourceConfig };
+module.exports = { createTorrentManager, TORRENT_SOURCES, sanitizeTorOv, resolveSourceConfig, parseQualityRes };
 

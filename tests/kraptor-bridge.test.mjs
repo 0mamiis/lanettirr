@@ -285,6 +285,25 @@ test('Nuvio host reuses clean workers and terminates workers after timeout or er
   }
 });
 
+test('bigbull.pickResult rejects parent/spinoff prefix collisions while preserving site noise, region qualifiers, and dual titles', async () => {
+  const { pickResult } = await import('../kraptor-bridge/bigbull.mjs');
+  assert.equal(pickResult([{ name: 'The Walking Dead', year: 2010, url: '/twd' }], ['The Walking Dead: Webisodes'], 2011), null);
+  assert.equal(pickResult([{ name: 'The Walking Dead: Webisodes', year: 2011, url: '/web' }], ['The Walking Dead'], 2010), null);
+  assert.equal(pickResult([{ name: 'Avatar', year: 2022, url: '/a' }], ['Avatar: The Way of Water'], 2022), null);
+  assert.equal(pickResult([{ name: 'The Walking Dead Türkçe Dublaj İzle', year: 2010, url: '/twd-tr' }], ['The Walking Dead'], 2010)?.url, '/twd-tr');
+  assert.equal(pickResult([{ name: 'The Office', year: 2005, url: '/off' }], ['The Office (US)'], 2005)?.url, '/off');
+  assert.equal(pickResult([{ name: 'Inception Başlangıç', year: 2010, url: '/inc' }], ['Başlangıç', 'Inception'], 2010)?.url, '/inc');
+});
+
+test('plugin-worker and nuvio-host forward and honor redirect: manual in QuickJS fetch bridge', async () => {
+  const workerSrc = await fs.readFile(path.join(root, 'kraptor-bridge', 'plugin-worker.js'), 'utf8');
+  const hostSrc = await fs.readFile(path.join(root, 'kraptor-bridge', 'nuvio-host.mjs'), 'utf8');
+  assert.match(workerSrc, /if\s*\(options\.redirect\)\s*request\.redirect\s*=/);
+  assert.match(hostSrc, /const\s+manualRedirect\s*=\s*String\(p\.redirect\s*\|\|\s*""\)\.toLowerCase\(\)\s*===\s*"manual"/);
+  assert.match(hostSrc, /if\s*\(!manualRedirect\s*&&\s*res\.status\s*>=\s*300/);
+  assert.match(hostSrc, /if\s*\(!manualRedirect\s*&&\s*status\s*>=\s*300/);
+});
+
 test('proxyUpstream blocks spoofed video/mp4 and .mp4 #EXTM3U internal URIs with 403 and resolves relative HLS URIs against post-redirect URLs', async () => {
   const realMp4 = Buffer.concat([
     Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d]),

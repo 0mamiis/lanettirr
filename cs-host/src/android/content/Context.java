@@ -7,6 +7,23 @@ public class Context {
   public String getPackageName() { return "com.lagradost.cloudstream3"; }
   public synchronized SharedPreferences getSharedPreferences(String name, int mode) { return prefs.computeIfAbsent(name, n -> new MemPrefs()); }
   public android.content.res.Resources getResources() { return null; }
+  private final android.app.ActivityManager activityManager = new android.app.ActivityManager();
+  private final android.content.pm.PackageManager packageManager = new android.content.pm.PackageManager();
+  public Object getSystemService(String name) {
+    if ("activity".equals(name)) return activityManager;
+    return null;
+  }
+  public <T> T getSystemService(Class<T> serviceClass) {
+    if (serviceClass == android.app.ActivityManager.class) return serviceClass.cast(activityManager);
+    return null;
+  }
+  public android.os.Looper getMainLooper() { return android.os.Looper.getMainLooper(); }
+  public ContentResolver getContentResolver() { return null; }
+  public android.content.res.AssetManager getAssets() { return null; }
+  public android.content.pm.PackageManager getPackageManager() { return packageManager; }
+  public ClassLoader getClassLoader() { return Context.class.getClassLoader(); }
+  public java.io.File getExternalCacheDir() { return ctxDir("ctx-ext-cache"); }
+  public java.io.File getExternalFilesDir(String type) { return ctxDir(type == null || type.isBlank() ? "ctx-ext-files" : ("ctx-ext-files-" + type.replaceAll("[^A-Za-z0-9._-]", "_"))); }
   private static java.io.File ctxDir(String sub) {
     String base = System.getenv("BB_CACHE");
     if (base == null || base.isBlank()) base = "cache";

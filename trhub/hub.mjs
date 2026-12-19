@@ -194,7 +194,7 @@ export async function metaFor(type, imdb) {
   const ck = type + ':' + imdb;
   const cached = metaCache.get(ck);
   if (cached && Date.now() - cached.t < cached.ttl) return cached.m;
-  const f = (u) => fetch(u, { signal: AbortSignal.timeout(12000) }).then((r) => r.json());
+  const f = (u) => pinnedFetch(u, { signal: AbortSignal.timeout(12000) }).then((r) => r.json());
   const safeImdb = encodeURIComponent(imdb);
   const [cin, tm] = await Promise.all([
     f('https://v3-cinemeta.strem.io/meta/' + (type === 'series' ? 'series' : 'movie') + '/' + safeImdb + '.json').catch(() => ({})),
@@ -522,6 +522,20 @@ function isAllowedLocalProbeUrl(u) {
   if ((host === '127.0.0.1' || host === 'localhost') && port === String(PORT) && p.startsWith('/tl/')) return true;
   return false;
 }
+export async function isSafePublicUrlAsync(rawUrl) {
+  let u;
+  try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const host = String(u.hostname || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host === 'metadata.google.internal' || host === 'metadata') return false;
+  if (net.isIP(host)) return !isPrivIpProbe(host);
+  try {
+    const addrs = await dns.promises.lookup(host, { all: true, verbatim: true });
+    return Array.isArray(addrs) && addrs.length > 0 && addrs.every((a) => a && a.address && !isPrivIpProbe(a.address));
+  } catch {
+    return false;
+  }
+}
 export async function isSafeProbeUrlAsync(rawUrl) {
   let u;
   try { u = new URL(String(rawUrl || '').trim()); } catch { return false; }
@@ -539,9 +553,15 @@ export async function isSafeProbeUrlAsync(rawUrl) {
 }
 async function safeProbeFetch(rawUrl, init = {}, maxRedirects = 5) {
   let cur = String(rawUrl || '').trim();
+  let allowLocal = false;
+  try { allowLocal = isAllowedLocalProbeUrl(new URL(cur)); } catch { throw new Error('forbidden probe target'); }
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    if (!(await isSafeProbeUrlAsync(cur))) throw new Error('forbidden probe target');
-    const r = await pinnedFetch(cur, { ...init, redirect: 'manual', isAllowedLocal: isAllowedLocalProbeUrl });
+    let curU;
+    try { curU = new URL(cur); } catch { throw new Error('forbidden probe target'); }
+    if (!isAllowedLocalProbeUrl(curU)) allowLocal = false;
+    const ok = allowLocal ? await isSafeProbeUrlAsync(cur) : await isSafePublicUrlAsync(cur);
+    if (!ok) throw new Error('forbidden probe target');
+    const r = await pinnedFetch(cur, { ...init, redirect: 'manual', isAllowedLocal: allowLocal ? isAllowedLocalProbeUrl : null });
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
       if (loc) {
@@ -782,7 +802,7 @@ async function tmdbToImdb(tmdbId, mediaType) {
   const ck = kind + ':' + raw;
   if (tmdbImdbCache.has(ck)) return tmdbImdbCache.get(ck);
   try {
-    const r = await fetch('https://api.themoviedb.org/3/' + kind + '/' + encodeURIComponent(raw) + '/external_ids?api_key=' + TMDB, { signal: AbortSignal.timeout(10000) });
+    const r = await pinnedFetch('https://api.themoviedb.org/3/' + kind + '/' + encodeURIComponent(raw) + '/external_ids?api_key=' + TMDB, { signal: AbortSignal.timeout(10000) });
     const j = await r.json();
     const imdb = j && j.imdb_id ? String(j.imdb_id) : '';
     if (imdb) { tmdbImdbCache.set(ck, imdb); capMap(tmdbImdbCache, 500); }
@@ -964,9 +984,13 @@ const EN_REPOS = [
   'https://raw.githubusercontent.com/PirateZoro9/asura-providers/main/manifest.json',
   'https://raw.githubusercontent.com/yoruix/nuvio-providers/refs/heads/main/manifest.json',
   'https://raw.githubusercontent.com/michat88/nuvio-providers/refs/heads/main/manifest.json',
+  'https://raw.githubusercontent.com/Wiojelt/WioCinema/main/manifest.json',
+  'https://raw.githubusercontent.com/TheARCreactorGUY/Plugins/main/manifest.json',
+  'https://raw.githubusercontent.com/kotlinsyd/PlugX/main/manifest.json',
+  'https://raw.githubusercontent.com/justemir84/nuvio-dexter-plugin/main/manifest.json',
 ];
 export const EN_TORRENT_FILTER_RE = /(?:\b(?:torrentio|yts|torrastream|filmestorrent|cpasbien|1337x|piratebay|eztv|nyaa|usenet|kickass|rarbg)\b|(?<!no)torrent)/i;
-export const EN_BLOCKED_PROVIDER_RE = /^(?:ms-)?cineshine$/i;
+export const EN_BLOCKED_PROVIDER_RE = /^(?:(?:ms-)?cineshine|myflixer-extractor|.+-extractor)$/i;
 export async function enRepoManifest() {
   const seen = new Set();
   const scrapers = [];
@@ -988,7 +1012,7 @@ export async function enRepoManifest() {
   return {
     name: 'EN Hub',
     version: '1.0.0',
-    description: 'Yabancı sağlayıcılar (14 EN depo: All-in-One, Yoru, Michat88, Streamline, Asura, Ray, A2R14N, rareanime, KhooLy, flix-dlp, Wiojelt, DirectStreams, Vixeo, FMHY), tekilleştirilmiş.',
+    description: 'Yabancı sağlayıcılar (18 EN depo: All-in-One, Yoru, Michat88, Streamline, Asura, Ray, A2R14N, rareanime, KhooLy, flix-dlp, Wiojelt, DirectStreams, Vixeo, FMHY, WioCinema, ARCreactor, PlugX, Justemir84), tekilleştirilmiş.',
     author: 'EN Hub',
     scrapers,
   };
@@ -1073,7 +1097,7 @@ const parseRepos = (txt) => String(txt || '').split(/\r?\n/).map((l) => l.trim()
 async function filterSafeRepos(list) {
   const out = [];
   for (const r of list) {
-    if (await isSafeProbeUrlAsync(r.url)) out.push(r);
+    if (await isSafePublicUrlAsync(r.url)) out.push(r);
   }
   return out;
 }
@@ -1087,7 +1111,7 @@ async function applyForm(form) {
   const csRepos = await filterSafeRepos(parseRepos(form.get('cs_repos')));
   const nuvioRepos = await filterSafeRepos(parseRepos(form.get('nuvio_repos')));
   const rawTlBase = String(form.get('tl_base') || DEFAULTS.torrentlio.base).trim();
-  const safeTlBase = (await isSafeProbeUrlAsync(rawTlBase)) ? rawTlBase : DEFAULTS.torrentlio.base;
+  const safeTlBase = (await isSafePublicUrlAsync(rawTlBase)) ? rawTlBase : DEFAULTS.torrentlio.base;
   const csChanged = JSON.stringify(csRepos) !== JSON.stringify(prev.csRepos);
   const next = {
     ...prev, dedupe: form.has('dedupe'), sort: ['quality', 'speed'].includes(form.get('sort')) ? form.get('sort') : 'az', minRes: Number(form.get('minRes')) || 0,

@@ -48,10 +48,10 @@ async function resolveSafeMxSourceUrl(raw, maxRedirects = 5) {
   for (let hop = 0; hop < maxRedirects; hop++) {
     let r;
     try {
-      r = await pinnedFetch(cur, { method: 'HEAD', redirect: 'manual', timeoutMs: 10000, isAllowedLocal: isAllowedLocalMxUrl });
+      r = await pinnedFetch(cur, { method: 'HEAD', redirect: 'manual', timeoutMs: 10000, isAllowedLocal: null });
       if (r.status === 405 || r.status === 501) {
         try { await r.cancel(); } catch {}
-        r = await pinnedFetch(cur, { method: 'GET', headers: { range: 'bytes=0-0' }, redirect: 'manual', timeoutMs: 10000, isAllowedLocal: isAllowedLocalMxUrl });
+        r = await pinnedFetch(cur, { method: 'GET', headers: { range: 'bytes=0-0' }, redirect: 'manual', timeoutMs: 10000, isAllowedLocal: null });
       }
     } catch {
       return null;
@@ -60,16 +60,19 @@ async function resolveSafeMxSourceUrl(raw, maxRedirects = 5) {
     if (r.status >= 300 && r.status < 400) {
       const loc = r.headers.get('location');
       if (!loc) {
-        const pinnedUrl = await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
+        const pinnedUrl = await toPinnedFfmpegUrl(cur, null);
         return pinnedUrl ? { canonicalUrl: cur, pinnedUrl } : null;
       }
       let next;
       try { next = new URL(loc, cur).href; } catch { return null; }
+      let nextU;
+      try { nextU = new URL(next); } catch { return null; }
+      if (isAllowedLocalMxUrl(nextU)) return null;
       if (!(await isSafeMxSourceAsync(next))) return null;
       cur = next;
       continue;
     }
-    const pinnedUrl = await toPinnedFfmpegUrl(cur, isAllowedLocalMxUrl);
+    const pinnedUrl = await toPinnedFfmpegUrl(cur, null);
     return pinnedUrl ? { canonicalUrl: cur, pinnedUrl } : null;
   }
   return null;

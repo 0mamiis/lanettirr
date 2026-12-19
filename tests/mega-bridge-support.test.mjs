@@ -342,6 +342,51 @@ test('tor-http handles CORS/OPTIONS, bytes=-0 416, HEAD without file.select, req
   }
 });
 
+test('tor-http persists registered tokens across restarts and self-heals full 40-char infoHash tokens without 404', async () => {
+  const cacheRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lanettirr-tor-persist-test-'));
+  const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lanettirr-tor-heal-test-'));
+  const fakeFile = { name: 'remux.mkv', length: 256, createReadStream: () => new PassThrough() };
+  const seenMagnets = [];
+  const fakeTorrentStream = (magnet) => {
+    seenMagnets.push(magnet);
+    const eng = new EventEmitter();
+    eng.files = [fakeFile];
+    eng.destroy = (cb) => { if (typeof cb === 'function') cb(); };
+    queueMicrotask(() => eng.emit('ready'));
+    return eng;
+  };
+  const infoHash = 'abcdef0123456789abcdef0123456789abcdef01';
+  const b1 = torHttp.createTorrentHttpBridge({ cacheRoot, torrentStream: fakeTorrentStream });
+  const token = b1.register({ infoHash, fileIdx: 0, fileName: 'FTWD.REMUX.mkv', sources: ['udp://custom.tracker:1337/announce'], sizeBytes: 256 });
+  assert.equal(token, infoHash + '_0');
+  b1.cleanupAll();
+
+  // Restarted instance loads registry.json (and orphan sweep preserves registry.json)
+  const b2 = torHttp.createTorrentHttpBridge({ cacheRoot, torrentStream: fakeTorrentStream });
+  const b3 = torHttp.createTorrentHttpBridge({ cacheRoot: emptyRoot, torrentStream: fakeTorrentStream });
+  try {
+    await b2.startupSweepPromise;
+    assert.equal(fs.existsSync(path.join(cacheRoot, 'registry.json')), true);
+    const head2 = createMockHttpResponse();
+    await b2.handleRequest(createMockHttpRequest('HEAD'), head2, token);
+    assert.equal(head2.status, 200);
+    assert.equal(head2.headers['Content-Length'], '256');
+    assert.ok(seenMagnets.some(m => m.includes('custom.tracker')));
+
+    // Fresh instance with empty cacheRoot still resolves full 40-char hash token without 404
+    const head3 = createMockHttpResponse();
+    await b3.handleRequest(createMockHttpRequest('HEAD'), head3, token);
+    assert.equal(head3.status, 200);
+    assert.equal(head3.headers['Content-Length'], '256');
+  } finally {
+    b2.cleanupAll();
+    b3.cleanupAll();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    fs.rmSync(cacheRoot, { recursive: true, force: true });
+    fs.rmSync(emptyRoot, { recursive: true, force: true });
+  }
+});
+
 test('torrents uses yts.pw and circuit-breaker cools down repeatedly timing-out peerflix without impacting healthy indexers', async () => {
   const mgr = torrents.createTorrentManager({
     defaultTimeoutMs: 250,
@@ -413,7 +458,7 @@ test('torrents uses yts.pw and circuit-breaker cools down repeatedly timing-out 
     return { ok: true, json: async () => ({ streams: [] }) };
   };
 
-  const cfg = { offTor: ['meteor', 'torrentsdb', 'supreme', 'knaben', 'eztv'] };
+  const cfg = { offTor: ['meteor', 'torrentsdb', 'supreme', 'stremthru', 'knaben', 'eztv'] };
   try {
     const first = await mgr.getTorrentStreams({ imdbId: 'tt0133093', mediaType: 'movie', cfg });
     assert.ok(first.length >= 2);
@@ -435,6 +480,80 @@ test('torrents uses yts.pw and circuit-breaker cools down repeatedly timing-out 
     assert.equal(peerflixCalls, 2, 'peerflix should be skipped during cooldown');
     assert.equal(ytsPwCalls, 3);
     assert.equal(torrentioCalls, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('torrents inline sorting weights HEVC 10-bit above larger raw H.264 in bitrate:desc while preserving raw size in bitrate:asc', async () => {
+  const mgr = torrents.createTorrentManager({ timeoutMs: 1000, cacheTtlMs: 0 });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('torrentio.strem.fun')) {
+      return {
+        ok: true,
+        json: async () => ({
+          streams: [
+            {
+              infoHash: '1111111111111111111111111111111111111111',
+              name: 'Torrentio 1080p',
+              title: 'Show.S01E01.1080p.BluRay.x264\n👤 90 💾 5.50 GB',
+            },
+            {
+              infoHash: '2222222222222222222222222222222222222222',
+              name: 'Torrentio 1080p',
+              title: 'Show.S01E01.1080p.BluRay.10bit.HEVC.x265\n👤 80 💾 4.30 GB',
+            },
+            {
+              infoHash: '3333333333333333333333333333333333333333',
+              name: 'Torrentio 1080p',
+              title: 'Show.S01E01.1080p.BluRay.x264\n👤 85 💾 3.50 GB',
+            },
+          ],
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ streams: [] }) };
+  };
+  try {
+    const baseCfg = {
+      torMode: 'inline',
+      langs: ['en'],
+      quals: ['1080p'],
+      qlimMode: 'all',
+      qlimAll: 3,
+      torMinSeed: 0,
+      offTor: ['meteor', 'peerflix', 'torrentsdb', 'supreme', 'stremthru', 'knaben', 'yts', 'eztv'],
+    };
+    const descStreams = await mgr.getTorrentStreams({
+      imdbId: 'tt1520211',
+      mediaType: 'tv',
+      season: 1,
+      episode: 1,
+      cfg: { ...baseCfg, sortRules: [{ k: 'qual', d: 'desc' }, { k: 'bitrate', d: 'desc' }] },
+      target: 'nuvio',
+      includeMeta: true,
+    });
+    assert.deepEqual(descStreams.map(x => x.infoHash), [
+      '2222222222222222222222222222222222222222',
+      '1111111111111111111111111111111111111111',
+      '3333333333333333333333333333333333333333',
+    ]);
+
+    const ascStreams = await mgr.getTorrentStreams({
+      imdbId: 'tt1520212',
+      mediaType: 'tv',
+      season: 1,
+      episode: 1,
+      cfg: { ...baseCfg, sortRules: [{ k: 'qual', d: 'desc' }, { k: 'bitrate', d: 'asc' }] },
+      target: 'nuvio',
+      includeMeta: true,
+    });
+    assert.deepEqual(ascStreams.map(x => x.infoHash), [
+      '3333333333333333333333333333333333333333',
+      '2222222222222222222222222222222222222222',
+      '1111111111111111111111111111111111111111',
+    ]);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -671,4 +790,104 @@ test('livetv uses pinnedFetch for HLS fetches, supports safe-curl fallback on Ki
     assert.match(String(entry.logo || ''), /^https:\/\//);
     assert.doesNotMatch(String(entry.logo || ''), /\/512px-.*svg\.png$|\/tv8_5\.png$/);
   }
+});
+
+test('telemetry deduplicates repeated proxy_err events within window while preserving distinct errors', () => {
+  const tel = telemetry.createTelemetryManager({
+    version: '3.2.0',
+    persist: false,
+    proxyErrDedupWindowMs: 60_000,
+  });
+  for (let i = 0; i < 45; i++) {
+    tel.recordDiagEvent({
+      kind: 'proxy_err',
+      slug: 'proxy',
+      status: 502,
+      msg: 'Client network socket disconnected before secure TLS connection was established (qp21.uk-traffic-076.com)',
+    });
+  }
+  tel.recordDiagEvent({
+    kind: 'proxy_err',
+    slug: 'proxy',
+    status: 403,
+    msg: 'upstream 403 (r2.cloudflarestorage.com)',
+  });
+  tel.recordDiagEvent({
+    kind: 'failover',
+    slug: 'en',
+    provider: 'DahmerMovies',
+    msg: 'http_403',
+  });
+  const events = tel.getRecentEvents();
+  assert.equal(events.length, 3);
+  assert.equal(events[0].kind, 'proxy_err');
+  assert.equal(events[0].count, 45);
+  assert.equal(events[1].status, 403);
+  assert.equal(events[1].count, undefined);
+  assert.equal(events[2].kind, 'failover');
+
+  // After 50+ distinct events evict the earlier proxy_err from periodDiagEvents,
+  // recording the same proxy_err again creates a fresh entry instead of mutating the evicted one.
+  for (let i = 0; i < 52; i++) {
+    tel.recordDiagEvent({ kind: 'failover', slug: 'en', provider: 'P' + i, msg: 'err_' + i });
+  }
+  tel.recordDiagEvent({
+    kind: 'proxy_err',
+    slug: 'proxy',
+    status: 502,
+    msg: 'Client network socket disconnected before secure TLS connection was established (qp21.uk-traffic-076.com)',
+  });
+  const afterEvict = tel.getRecentEvents();
+  const matching = afterEvict.filter(e => e.kind === 'proxy_err' && e.status === 502);
+  assert.equal(matching.length, 2);
+  assert.equal(matching[0].count, 45);
+  assert.equal(matching[1].count, undefined);
+});
+
+test('StremThru Torz builds P2P and Debrid config URLs and parses 4K/Debrid streams', async () => {
+  const mgr = torrents.createTorrentManager({ timeoutMs: 1000, cacheTtlMs: 0 });
+  const originalFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url) => {
+    seen.push(String(url));
+    if (String(url).includes("stremthru.elfhosted.com/stremio/torz/")) {
+      const isRd = decodeURIComponent(String(url)).includes(Buffer.from(JSON.stringify({ stores: [{ c: "rd", t: "RD_TEST_KEY" }], cached: true })).toString("base64"));
+      return {
+        ok: true,
+        json: async () => ({
+          streams: isRd
+            ? [{ name: "[RD+] Torz 4k", description: "💿 BluRay REMUX 🎞️ HEVC\n📦 60 GB\n📄 Movie.2160p.REMUX.mkv", url: "https://rd.example/stream.mkv", behaviorHints: { videoSize: 64424509440, filename: "Movie.2160p.REMUX.mkv" } }]
+            : [{ name: "[P2P] Torz 4k", description: "💿 BluRay REMUX 🎞️ HEVC\n📦 55 GB 👤 42\n📄 Movie.2160p.REMUX.mkv", infoHash: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", behaviorHints: { videoSize: 59055800320, filename: "Movie.2160p.REMUX.mkv" } }],
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ streams: [] }) };
+  };
+  const offOthers = ["torrentio", "meteor", "peerflix", "torrentsdb", "supreme", "knaben", "yts", "eztv"];
+  try {
+    const p2pOut = await mgr.getTorrentStreams({ imdbId: "tt15239678", mediaType: "movie", cfg: { langs: ["en"], quals: ["2160p"], torMinSeed: 20, offTor: offOthers }, target: "nuvio", includeMeta: true });
+    assert.equal(p2pOut.length, 1);
+    assert.equal(p2pOut[0].infoHash, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    assert.ok(seen.some(u => u.includes("stremthru.elfhosted.com/stremio/torz/")));
+    const rdOut = await mgr.getTorrentStreams({ imdbId: "tt15239678", mediaType: "movie", cfg: { langs: ["en"], quals: ["2160p"], torMinSeed: 20, torDebrid: "realdebrid", torDebridKey: "RD_TEST_KEY", offTor: offOthers }, target: "nuvio", includeMeta: true });
+    assert.equal(rdOut.length, 1);
+    assert.equal(rdOut[0].url, "https://rd.example/stream.mkv");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('torrents parseQualityRes rejects false 8k/4k/2k suffix matches like 48k/128k/384k/768k', () => {
+  const { parseQualityRes } = require('../mega-bridge/torrents.js');
+  assert.equal(parseQualityRes('Movie.2025.2160p.WEB-DL.DDP5.1.48k.mkv'), 2160);
+  assert.equal(parseQualityRes('Movie.2025.2160p.WEB-DL.AAC.128k.768k.mkv'), 2160);
+  assert.equal(parseQualityRes('Movie.2025.3840x1600.H264.48k.mkv'), 2160);
+  assert.equal(parseQualityRes('Movie.2025.1080p.WEB-DL.384k.mkv'), 1080);
+  assert.equal(parseQualityRes('Movie.2025.1080p.F8K.mkv'), 1080);
+  assert.equal(parseQualityRes('Movie.2025.48k.AAC.mkv'), 0);
+  assert.equal(parseQualityRes('Movie.2025.64k.AAC.mkv'), 0);
+  assert.equal(parseQualityRes('Movie.2025.32k.AAC.mkv'), 0);
+  assert.equal(parseQualityRes('Demo.2025.4320p.HEVC.mkv'), 4320);
+  assert.equal(parseQualityRes('Demo.2025.8K.HDR.mkv'), 4320);
+  assert.equal(parseQualityRes('Demo.2025.7680x4320.AV1.mkv'), 4320);
 });

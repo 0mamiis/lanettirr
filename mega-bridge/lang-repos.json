@@ -5,7 +5,7 @@
     "native": "English",
     "flag": "🇬🇧",
     "kind": "enhub",
-    "note": "EN Hub (195+ kaynak, 14 EN depo, torrent yok)",
+    "note": "EN Hub (215+ kaynak, 17 EN depo, torrent yok)",
     "cs3Repos": [
       {
         "name": "Phisher CS3",
@@ -22,6 +22,14 @@
       {
         "name": "Cs-Karma CS3",
         "url": "https://raw.githubusercontent.com/Kraptor123/Cs-Karma/master/repo.json"
+      },
+      {
+        "name": "Desi EN/HI CS3",
+        "url": "https://raw.githubusercontent.com/Faisal0786/Desi/main/repo.json"
+      },
+      {
+        "name": "CrazySlasher Anime CS3",
+        "url": "https://raw.githubusercontent.com/crazyslasher12/cloudstream-extensions-crazyslasher12/builds/repo.json"
       }
     ]
   },
@@ -168,6 +176,10 @@
       {
         "name": "GramFlix FR CS3",
         "url": "https://raw.githubusercontent.com/tOntOnbOuLii/GramFlix/main/repo.json"
+      },
+      {
+        "name": "FrenchCS CS3",
+        "url": "https://raw.githubusercontent.com/zzikozz/frenchCS/main/repo.json"
       }
     ]
   },
@@ -291,6 +303,14 @@
       {
         "name": "CS Gate PT-BR",
         "url": "https://raw.githubusercontent.com/adsverify9954/cs-gate-extension/builds/repo.json"
+      },
+      {
+        "name": "GuiRepo PT-BR CS3",
+        "url": "https://raw.githubusercontent.com/guilhermehanti/guirepo/main/builds/repo.json"
+      },
+      {
+        "name": "LietRepo PT-BR CS3",
+        "url": "https://raw.githubusercontent.com/lawlietbr/lietrepo/main/builds/repo.json"
       }
     ]
   },
@@ -322,6 +342,10 @@
       {
         "name": "Hexated RU CS3",
         "url": "https://raw.githubusercontent.com/ethansieg/recloudstream-cloudstream-extensions-hexated/builds/repo.json"
+      },
+      {
+        "name": "RuUA RU CS3",
+        "url": "https://raw.githubusercontent.com/lxnhere/cloudstream-ruua-extensions/master/repo.json"
       }
     ]
   },
@@ -552,6 +576,10 @@
       {
         "name": "FlixVerse HI CS3",
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/FlixVerse/builds/repo.json"
+      },
+      {
+        "name": "Desi HI CS3",
+        "url": "https://raw.githubusercontent.com/Faisal0786/Desi/main/repo.json"
       }
     ]
   },
@@ -595,6 +623,10 @@
       {
         "name": "OCE ID CS3",
         "url": "https://raw.githubusercontent.com/byimam2nd/oce/master/repo.json"
+      },
+      {
+        "name": "Loreweis ID CS3",
+        "url": "https://raw.githubusercontent.com/loreweis/cs-extensions/main/repo.json"
       }
     ]
   },
@@ -649,6 +681,10 @@
       {
         "name": "CakesTwix UK CS3",
         "url": "https://raw.githubusercontent.com/CakesTwix/cloudstream-extensions-uk/master/repo.json"
+      },
+      {
+        "name": "RuUA UK CS3",
+        "url": "https://raw.githubusercontent.com/lxnhere/cloudstream-ruua-extensions/master/repo.json"
       }
     ]
   },
@@ -748,12 +784,17 @@
     "name": "Çekçe",
     "native": "Čeština",
     "flag": "🇨🇿",
-    "kind": "enhub_subset",
-    "note": "Çoklu dil EN Hub + çapraz ses eşleşmesi",
+    "kind": "nuvio",
     "cs3Repos": [
       {
         "name": "AllForU CS3",
         "url": "https://raw.githubusercontent.com/RVRBEAST76/allforu-repo/builds/repo.json"
+      }
+    ],
+    "repos": [
+      {
+        "name": "CZ/SK Nuvio",
+        "url": "https://raw.githubusercontent.com/scrapelord/plugin/main/manifest.json"
       }
     ]
   },
@@ -877,6 +918,10 @@
       {
         "name": "FlixVerse BN CS3",
         "url": "https://raw.githubusercontent.com/senkuboy0-cyber/FlixVerse/builds/repo.json"
+      },
+      {
+        "name": "Desi BN CS3",
+        "url": "https://raw.githubusercontent.com/Faisal0786/Desi/main/repo.json"
       }
     ]
   },
