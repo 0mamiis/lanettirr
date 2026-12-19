@@ -10,12 +10,12 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Languages-46-0284c7?style=flat-square&labelColor=0f172a" alt="46 Languages" />
-    <img src="https://img.shields.io/badge/Live_TV_+_Kick/Twitch-Built--in-0d9488?style=flat-square&labelColor=0f172a" alt="Live TV + Kick/Twitch" />
-    <img src="https://img.shields.io/badge/Android_OTA-Auto_Update-16a34a?style=flat-square&labelColor=0f172a" alt="Android OTA Auto-Update" />
+    <img src="https://img.shields.io/badge/Languages-46-0284c7?style=flat-square&logo=googletranslate&logoColor=white&labelColor=0f172a" alt="46 Languages" />
+    <img src="https://img.shields.io/badge/Live_TV-Built--in-0d9488?style=flat-square&logo=kodi&logoColor=white&labelColor=0f172a" alt="Live TV" />
+    <img src="https://img.shields.io/badge/Kick_%26_Twitch-Built--in-7c3aed?style=flat-square&logo=twitch&logoColor=white&labelColor=0f172a" alt="Kick &amp; Twitch" />
     <img src="https://img.shields.io/badge/MIX_Hub-Dub_Sync-db2777?style=flat-square&logo=ffmpeg&logoColor=white&labelColor=0f172a" alt="MIX Hub Dub Sync" />
-    <img src="https://img.shields.io/badge/Torrent_+_Debrid-Optional-d97706?style=flat-square&labelColor=0f172a" alt="Optional Torrent + Debrid" />
-    <img src="https://img.shields.io/badge/Badges-218-e11d48?style=flat-square&labelColor=0f172a" alt="218 Badges" />
+    <img src="https://img.shields.io/badge/Torrent_%2B_Debrid-Optional-d97706?style=flat-square&logo=qbittorrent&logoColor=white&labelColor=0f172a" alt="Optional Torrent + Debrid" />
+    <img src="https://img.shields.io/badge/Badges-218-e11d48?style=flat-square&logo=shieldsdotio&logoColor=white&labelColor=0f172a" alt="218 Badges" />
   </p>
 
   <p>
