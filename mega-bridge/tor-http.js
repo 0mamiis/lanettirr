@@ -44,9 +44,118 @@ function getTorrentStream() {
   return torrentStreamFn;
 }
 
+function createPieceFileStoreFactory(tmpDir, maxCacheBytes) {
+  return function PieceFileChunkStore(chunkLength, storeOpts) {
+    const pieceLength = Math.max(1, Number(chunkLength) || 1);
+    const files = Array.isArray(storeOpts && storeOpts.files) ? storeOpts.files : [];
+    const totalLength = files.reduce((sum, f) => sum + (Number(f && f.length) || 0), 0);
+    const totalPieces = totalLength > 0 ? Math.ceil(totalLength / pieceLength) : 0;
+    const piecesDir = path.join(tmpDir, "pieces");
+    const capBytes = Math.max(pieceLength * 8, Number(maxCacheBytes) || (512 * 1024 * 1024));
+    const lru = new Map();
+    let totalBytes = 0;
+    let closed = false;
+    let dirPromise = null;
+
+    function piecePath(index) {
+      return path.join(piecesDir, String(index) + ".bin");
+    }
+
+    function isPinned(index) {
+      if (index <= 1) return true;
+      if (totalPieces > 2 && index >= totalPieces - 2) return true;
+      return false;
+    }
+
+    function ensureDir() {
+      if (!dirPromise) {
+        dirPromise = fs.promises.mkdir(piecesDir, { recursive: true });
+      }
+      return dirPromise;
+    }
+
+    function evictOverflow(keepIndex) {
+      if (totalBytes <= capBytes) return;
+      for (const [idx, sz] of lru.entries()) {
+        if (totalBytes <= capBytes) break;
+        if (idx === keepIndex || isPinned(idx)) continue;
+        lru.delete(idx);
+        totalBytes = Math.max(0, totalBytes - sz);
+        fs.promises.unlink(piecePath(idx)).catch(() => {});
+      }
+    }
+
+    return {
+      chunkLength: pieceLength,
+      put(index, buf, cb) {
+        const done = typeof cb === "function" ? cb : () => {};
+        if (closed) return process.nextTick(() => done(new Error("Storage is closed")));
+        const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+        ensureDir()
+          .then(() => {
+            if (closed) throw new Error("Storage is closed");
+            return fs.promises.writeFile(piecePath(index), data);
+          })
+          .then(() => {
+            if (closed) return done(null);
+            const prev = lru.get(index) || 0;
+            if (prev) {
+              lru.delete(index);
+              totalBytes = Math.max(0, totalBytes - prev);
+            }
+            lru.set(index, data.length);
+            totalBytes += data.length;
+            evictOverflow(index);
+            done(null);
+          })
+          .catch((err) => done(err));
+      },
+      get(index, opts, cb) {
+        let options = opts;
+        let callback = cb;
+        if (typeof options === "function") {
+          callback = options;
+          options = null;
+        }
+        const done = typeof callback === "function" ? callback : () => {};
+        if (closed) return process.nextTick(() => done(new Error("Storage is closed")));
+        if (lru.has(index)) {
+          const sz = lru.get(index);
+          lru.delete(index);
+          lru.set(index, sz);
+        }
+        fs.promises.readFile(piecePath(index))
+          .then((buf) => {
+            const start = (options && Number(options.offset)) || 0;
+            const end = options && options.length != null ? start + Number(options.length) : buf.length;
+            done(null, start > 0 || end < buf.length ? buf.subarray(start, end) : buf);
+          })
+          .catch((err) => done(err));
+      },
+      close(cb) {
+        closed = true;
+        if (typeof cb === "function") process.nextTick(() => cb(null));
+      },
+      destroy(cb) {
+        closed = true;
+        lru.clear();
+        totalBytes = 0;
+        fs.promises.rm(piecesDir, { recursive: true, force: true })
+          .catch(() => {})
+          .finally(() => {
+            if (typeof cb === "function") cb(null);
+          });
+      },
+    };
+  };
+}
+
 function createTorrentHttpBridge(opts = {}) {
   const maxEngines = Math.max(1, Number(opts.maxEngines) || 2);
-  const idleTtlMs = Math.max(30000, Number(opts.idleTtlMs) || 4 * 60 * 1000);
+  const idleTtlMs = Math.max(30000, Number(opts.idleTtlMs) || 2 * 60 * 1000);
+  const envCacheMb = Number(process.env.LANETTIRR_TOR_CACHE_MB);
+  const defaultCacheMb = Number.isFinite(envCacheMb) && envCacheMb > 0 ? envCacheMb : ((process.platform === "android" || os.totalmem() < 3 * 1024 * 1024 * 1024) ? 192 : 512);
+  const maxCacheBytes = Math.max(32 * 1024 * 1024, Number(opts.maxCacheBytes) || (defaultCacheMb * 1024 * 1024));
   const readyTimeoutMs = Math.max(5000, Number(opts.readyTimeoutMs) || 22000);
   const envStallMs = Number(process.env.LANETTIRR_TOR_STREAM_STALL_MS);
   const defaultStallMs = Number.isFinite(envStallMs) && envStallMs > 0 ? envStallMs : 45000;
@@ -216,9 +325,10 @@ function createTorrentHttpBridge(opts = {}) {
     for (const tr of meta.trackers) magnet += "&tr=" + encodeURIComponent(tr);
     const engine = tsFn(magnet, {
       connections: 60,
-      uploads: 4,
+      uploads: 2,
       tmp: tmpDir,
-      verify: true,
+      storage: createPieceFileStoreFactory(tmpDir, maxCacheBytes),
+      verify: false,
       dht: true,
       tracker: true,
       trackers: meta.trackers,
@@ -456,4 +566,4 @@ function createTorrentHttpBridge(opts = {}) {
   };
 }
 
-module.exports = { createTorrentHttpBridge };
+module.exports = { createTorrentHttpBridge, createPieceFileStoreFactory };

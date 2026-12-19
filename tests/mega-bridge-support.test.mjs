@@ -891,3 +891,50 @@ test('torrents parseQualityRes rejects false 8k/4k/2k suffix matches like 48k/12
   assert.equal(parseQualityRes('Demo.2025.8K.HDR.mkv'), 4320);
   assert.equal(parseQualityRes('Demo.2025.7680x4320.AV1.mkv'), 4320);
 });
+
+test('tor-http PieceFileChunkStore avoids multi-GB file preallocation, serves slices, and enforces bounded LRU cap', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lanettirr-piece-store-test-'));
+  try {
+    const pieceLength = 1024;
+    const totalLength = 24 * 1024 * 1024 * 1024; // 24 GB virtual MKV
+    const lastPiece = Math.ceil(totalLength / pieceLength) - 1;
+    const factory = torHttp.createPieceFileStoreFactory(tmpDir, pieceLength * 8);
+    const store = factory(pieceLength, {
+      files: [{ path: path.join(tmpDir, 'Godzilla.24GB.mkv'), length: totalLength, offset: 0 }],
+    });
+
+    const putAsync = (idx, buf) => new Promise((res, rej) => store.put(idx, buf, (e) => e ? rej(e) : res()));
+    const getAsync = (idx, opts) => new Promise((res, rej) => store.get(idx, opts, (e, b) => e ? rej(e) : res(b)));
+
+    const headBuf = Buffer.alloc(pieceLength, 0x41);
+    const tailBuf = Buffer.alloc(pieceLength, 0x5a);
+    await putAsync(0, headBuf);
+    await putAsync(lastPiece, tailBuf);
+
+    // Total disk usage must be ~2 KB (two pieces), NEVER 24 GB
+    const piecesDir = path.join(tmpDir, 'pieces');
+    const files = fs.readdirSync(piecesDir);
+    assert.equal(files.length, 2);
+    const diskBytes = files.reduce((sum, f) => sum + fs.statSync(path.join(piecesDir, f)).size, 0);
+    assert.equal(diskBytes, pieceLength * 2);
+
+    const sliced = await getAsync(lastPiece, { offset: 10, length: 16 });
+    assert.equal(sliced.length, 16);
+    assert.ok(sliced.equals(Buffer.alloc(16, 0x5a)));
+
+    // Write 10 middle pieces -> LRU cap (8 pieces) evicts oldest non-pinned while preserving pinned 0 & lastPiece
+    for (let i = 2; i < 12; i++) {
+      await putAsync(i, Buffer.alloc(pieceLength, i));
+    }
+    await new Promise((r) => setTimeout(r, 40));
+    const afterFiles = fs.readdirSync(piecesDir);
+    assert.ok(afterFiles.includes('0.bin'), 'head piece must remain pinned');
+    assert.ok(afterFiles.includes(lastPiece + '.bin'), 'tail cue piece must remain pinned');
+    assert.ok(afterFiles.length <= 8, 'piece count should stay bounded by LRU cap, got ' + afterFiles.length);
+
+    await new Promise((res) => store.destroy(res));
+    assert.equal(fs.existsSync(piecesDir), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
