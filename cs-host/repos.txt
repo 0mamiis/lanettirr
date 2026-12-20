@@ -8,7 +8,7 @@ https://raw.githubusercontent.com/aytzey/cs-kraptor/master/repo.json
 https://raw.githubusercontent.com/GD2021/CDEScript/main/repo.json
 https://raw.githubusercontent.com/Wiojelt/WioAnime/builds/repo.json
 https://raw.githubusercontent.com/lepotane/MRC-builds/builds/repo.json
-https://raw.githubusercontent.com/SafakStream/SafakStream-Extensions/builds/repo.json
+https://raw.githubusercontent.com/safakstream/SafakStream/main/repo.json
 https://raw.githubusercontent.com/manitux-app/cs-plugins/refs/heads/main/repo.json
 https://raw.githubusercontent.com/bilhan50/BilhanTR/main/repo.json
 https://raw.githubusercontent.com/Emre-Kahveci/CloudStreamHub/main/repo.json

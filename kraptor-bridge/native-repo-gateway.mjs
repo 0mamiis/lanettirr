@@ -5,7 +5,7 @@ import {pinnedFetch} from '../unified/pinned-net.mjs';
 export const NATIVE_REPOS={
  anthology:'https://raw.githubusercontent.com/falsisdev/anthology/main/manifest.json',
  tapframe:'https://raw.githubusercontent.com/phisher98/nuvio-providers/main/manifest.json',
- eclipsia:'https://gitea.com/eclipsia/nuvio-plugin/raw/branch/main/manifest.json',
+ eclipsia:'https://raw.githubusercontent.com/ItsMe-95fx/eclipsia-nuvio/main/manifest.json',
  sinewix:'https://raw.githubusercontent.com/tcl-iffalcon/PrometheusTV/main/manifest.json',
 };
 const cache=new Map();

@@ -774,7 +774,7 @@ test('Live TV category filter (ltvcats), per-language/channel offLtv, and UI cha
   assert.equal(cfgMan.status, 200);
   const parsed = JSON.parse(cfgMan.body);
   const ltvCats = (parsed.catalogs || []).filter(c => String(c.id).startsWith('lanettirr_tv_') && !String(c.id).startsWith('lanettirr_tv_m3u_'));
-  assert.deepEqual(ltvCats.map(c => c.id), ['lanettirr_tv_tr', 'lanettirr_tv_kt_tr', 'lanettirr_tv_kt_en']);
+  assert.deepEqual(ltvCats.map(c => c.id), ['lanettirr_tv_tr', 'lanettirr_tv_kt_en', 'lanettirr_tv_kt_tr']);
   assert.deepEqual(ltvCats[0].extra[0].options, ['News']);
   assert.deepEqual(ltvCats[1].extra[0].options, ['Kick', 'Twitch']);
 

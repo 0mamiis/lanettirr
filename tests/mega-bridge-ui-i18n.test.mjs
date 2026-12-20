@@ -153,6 +153,27 @@ test('configure HTML shows single-language Mix Hub warning only when mixOn is en
   assert.match(htmlSingleOff, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
   assert.match(htmlHubSingleTr, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
   assert.match(htmlHubSingleEn, /class="mix-notice is-warn hidden" id="mixSingleLangWarn"/);
+
+  const htmlStaleCustom = renderConfigureHtml(
+    'http://127.0.0.1:17410',
+    { langs: ['en', 'tr'], mixOn: true, mixMode: 'mixhub', mixScope: 'custom', mixLangs: ['en'] },
+    langCatalog,
+    { repos: [] },
+    { uiLang: 'tr' }
+  );
+  assert.match(htmlStaleCustom, /id="mixOnQuick"\s+checked/);
+  assert.match(htmlStaleCustom, /data-mixscope="all"\s+class="is-active"/);
+  assert.doesNotMatch(htmlStaleCustom, /id="mixSettingsBox"[^>]*hidden/);
+
+  const htmlHubCustomTr = renderConfigureHtml(
+    'http://127.0.0.1:17410',
+    { langs: ['en', 'tr'], mixOn: true, mixMode: 'hub', mixScope: 'custom', mixLangs: ['tr'] },
+    langCatalog,
+    { repos: [] },
+    { uiLang: 'tr' }
+  );
+  assert.match(htmlHubCustomTr, /id="mixOnQuick"\s+checked/);
+  assert.match(htmlHubCustomTr, /data-mixscope="custom"\s+class="is-active"/);
 });
 
 test("configure HTML renders Watch Next chip, Catalog Language custom selector, Catalog Visibility panel, Torrent Both mode, and Auto Failover speed bar", () => {

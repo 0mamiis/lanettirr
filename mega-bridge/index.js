@@ -2618,6 +2618,8 @@ const telemetry = createTelemetryManager({
       mixOnly: Boolean(c.mixOnly),
       mixLim: Number.isInteger(c.mixLim) ? c.mixLim : 1,
       mixSync: Boolean(c.mixSync),
+      mixQualScope: c.mixQualScope === "custom" ? "custom" : "all",
+      mixQuals: Array.isArray(c.mixQuals) ? c.mixQuals.slice(0, 6) : [],
       failover: Boolean(c.failover),
       failoverAuto: Boolean(c.failoverAuto),
       hubSeq: Boolean(c.hubSeq),
@@ -4874,6 +4876,8 @@ function parseConfig(raw) {
     mixAud: "audio",
     mixScope: "all",
     mixLangs: [],
+    mixQualScope: "all",
+    mixQuals: [],
     mixSync: true,
     mixP2pEqual: true,
     liveTv: true,
@@ -4991,6 +4995,9 @@ function parseConfig(raw) {
   const mixAud = VALID_MIXAUD.has(mixAudRaw) ? mixAudRaw : "audio";
   const mixScope = p.get("mixsc") === "custom" ? "custom" : "all";
   const mixLangs = [...new Set((p.get("mixl") || "").split(",").map(normLangCode).filter(c => c && LANG_CATALOG[c]))];
+  const mixQualScope = p.get("mixqs") === "custom" ? "custom" : "all";
+  const mixQualSetRaw = new Set((p.get("mixq") || "").split(",").map(normalizeQualToken).filter(Boolean));
+  const mixQuals = ALL_QUALS.filter(q => mixQualSetRaw.has(q));
   const mixSync = !(p.get("mixsync") === "0" || p.get("mixsync") === "false");
   const mixP2pEqual = p.get("mixp2p") === "1" || p.get("mixp2p") === "true";
   const liveTvEnabled = !(p.get("ltv") === "0" || p.get("ltv") === "false");
@@ -5040,7 +5047,7 @@ function parseConfig(raw) {
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverAuto, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixSync, mixP2pEqual, liveTv: liveTvEnabled, ltvAll, kickTwitch: kickTwitchEnabled, ktAll, ktPlats, ltvCats, offLtv, torOn, offTor, torMode, torMinSeed, torDebrid, torDebridKey, torOv, trCat: trCatEnabled, trCatList, trCatLangs, trCatLang, trCatMerge, offCat, rpdb, noDv, noHdr, noRemux, maxGb, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverAuto, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixQualScope, mixQuals, mixSync, mixP2pEqual, liveTv: liveTvEnabled, ltvAll, kickTwitch: kickTwitchEnabled, ktAll, ktPlats, ltvCats, offLtv, torOn, offTor, torMode, torMinSeed, torDebrid, torDebridKey, torOv, trCat: trCatEnabled, trCatList, trCatLangs, trCatLang, trCatMerge, offCat, rpdb, noDv, noHdr, noRemux, maxGb, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 const langManifestCache = new Map();
@@ -6209,9 +6216,32 @@ function filterLiveStreams(streams) {
   });
 }
 
+function resolveMixQuals(cfg) {
+  if (!cfg || cfg.mixQualScope !== "custom") return null;
+  const raw = Array.isArray(cfg.mixQuals) ? cfg.mixQuals : [];
+  const set = new Set(raw.map(normalizeQualToken).filter(Boolean));
+  const norm = ALL_QUALS.filter(q => set.has(q));
+  return norm.length ? norm : null;
+}
+function buildMixVideoCfg(cfg) {
+  const mQuals = resolveMixQuals(cfg);
+  if (!mQuals) return cfg;
+  return { ...cfg, quals: mQuals, qualSet: new Set(mQuals), no4k: !mQuals.includes("2160p") };
+}
+function buildMixScrapeCfg(cfg) {
+  const mQuals = resolveMixQuals(cfg);
+  if (!mQuals) return cfg;
+  const baseQuals = Array.isArray(cfg?.quals) && cfg.quals.length ? cfg.quals : DEFAULT_QUALS;
+  const union = ALL_QUALS.filter(q => baseQuals.includes(q) || mQuals.includes(q));
+  return { ...cfg, quals: union, qualSet: new Set(union), no4k: !union.includes("2160p") };
+}
 function resolveMixTargetLanguages(cfg, orderedLangs) {
   if (cfg?.mixScope !== "custom") return orderedLangs.slice();
-  return (Array.isArray(cfg.mixLangs) ? cfg.mixLangs : []).filter(c => orderedLangs.includes(c));
+  const filtered = (Array.isArray(cfg.mixLangs) ? cfg.mixLangs : []).filter(c => orderedLangs.includes(c));
+  if (cfg?.mixMode !== "hub" && filtered.length < 2 && orderedLangs.length >= 2) {
+    return orderedLangs.slice();
+  }
+  return filtered;
 }
 
 function resolveHubMixOtherLangs(cfg, slug, orderedLangs) {
@@ -6595,7 +6625,27 @@ const BLACKLIST_FILE = path.join(DATA_DIR, "blacklist.json");
 const playPlans = new Map();
 let blacklistMem = null;
 const NET_SPEED_TTL_MS = 30 * 60 * 1000;
+const NET_SPEED_FAIL_RETRY_MS = 2 * 60 * 1000;
+const NET_SPEED_MAX_STALE_MS = 2 * 60 * 60 * 1000;
 const NET_SPEED_COOLDOWN_MS = 3000;
+function getNetFingerprint() {
+  try {
+    const ifaces = os.networkInterfaces() || {};
+    const parts = [];
+    for (const [name, list] of Object.entries(ifaces)) {
+      if (!Array.isArray(list)) continue;
+      for (const info of list) {
+        if (!info || info.internal || !info.address) continue;
+        if (info.family === "IPv6" && /^fe80:/i.test(info.address)) continue;
+        parts.push(name + ":" + info.family + ":" + info.address);
+      }
+    }
+    parts.sort();
+    return parts.join("|");
+  } catch {
+    return "";
+  }
+}
 const NET_SPEED_PROBES = [
   { name: "Cloudflare", pingUrl: "https://speed.cloudflare.com/__down?bytes=0", url: "https://speed.cloudflare.com/__down?bytes=25000000" },
   { name: "jsDelivr", url: "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js" },
@@ -6618,7 +6668,10 @@ function computeAutoFailoverSec(mbps, rttMs, opts = {}) {
 }
 async function measureNetSpeed({ force = false } = {}) {
   const now = Date.now();
-  if (netSpeedCache && now - netSpeedCache.measuredAt < (force ? NET_SPEED_COOLDOWN_MS : NET_SPEED_TTL_MS)) {
+  const curNetKey = getNetFingerprint();
+  const sameNet = Boolean(netSpeedCache && (netSpeedCache.netKey || "") === curNetKey);
+  const cacheTtl = (netSpeedCache && !netSpeedCache.ok) ? NET_SPEED_FAIL_RETRY_MS : NET_SPEED_TTL_MS;
+  if (netSpeedCache && sameNet && now - netSpeedCache.measuredAt < (force ? NET_SPEED_COOLDOWN_MS : cacheTtl)) {
     return netSpeedCache;
   }
   if (netSpeedInflight) return netSpeedInflight;
@@ -6692,7 +6745,7 @@ async function measureNetSpeed({ force = false } = {}) {
           const dlMs = Math.max(1, Math.round(measuredMs));
           const mbps = Number(((measuredBytes * 8) / (measuredMs * 1000)).toFixed(1));
           const recommendedSec = computeAutoFailoverSec(mbps, rttMs);
-          netSpeedCache = { ok: true, mbps, rttMs, bytes: measuredBytes, dlMs, recommendedSec, source: probe.name, measuredAt: Date.now() };
+          netSpeedCache = { ok: true, mbps, rttMs, bytes: measuredBytes, dlMs, recommendedSec, source: probe.name, netKey: curNetKey, measuredAt: Date.now() };
           return netSpeedCache;
         } finally {
           clearTimeout(hardTimer);
@@ -6702,21 +6755,25 @@ async function measureNetSpeed({ force = false } = {}) {
       }
     }
     const prevGood = (netSpeedCache && netSpeedCache.ok) ? netSpeedCache : null;
-    if (prevGood) return prevGood;
-    netSpeedCache = { ok: false, mbps: null, rttMs: null, recommendedSec: 15, source: "", error: lastErr || "unavailable", measuredAt: Date.now() };
+    const prevAge = prevGood ? (Date.now() - (prevGood.measuredAt || 0)) : Infinity;
+    if (prevGood && (prevGood.netKey || "") === curNetKey && prevAge < NET_SPEED_MAX_STALE_MS) return prevGood;
+    netSpeedCache = { ok: false, mbps: null, rttMs: null, recommendedSec: 15, source: "", netKey: curNetKey, error: lastErr || "unavailable", measuredAt: Date.now() };
     return netSpeedCache;
   })().finally(() => { netSpeedInflight = null; });
   return netSpeedInflight;
 }
 function getEffectiveFailoverSec(cfg) {
   if (cfg && cfg.failoverAuto) {
-    if (netSpeedCache && netSpeedCache.ok && Number.isFinite(netSpeedCache.recommendedSec)) {
+    const curNetKey = getNetFingerprint();
+    const sameNet = Boolean(netSpeedCache && (netSpeedCache.netKey || "") === curNetKey);
+    if (netSpeedCache && sameNet && netSpeedCache.ok && Number.isFinite(netSpeedCache.recommendedSec)) {
       if (Date.now() - netSpeedCache.measuredAt >= NET_SPEED_TTL_MS && !netSpeedInflight) {
         measureNetSpeed().catch(() => {});
       }
       return netSpeedCache.recommendedSec;
     }
-    if (!netSpeedInflight) measureNetSpeed().catch(() => {});
+    const retryDue = !netSpeedCache || !sameNet || (Date.now() - netSpeedCache.measuredAt >= (netSpeedCache.ok ? NET_SPEED_TTL_MS : NET_SPEED_FAIL_RETRY_MS));
+    if (retryDue && !netSpeedInflight) measureNetSpeed().catch(() => {});
     return 15;
   }
   const n = Number(cfg && cfg.failoverSec);
@@ -13413,12 +13470,14 @@ async function handleHttpRequest(req, res) {
         const manyLangs = orderedLangs.length > 6;
         // For normal language counts (<=6), reuse the EXACT SAME full hub scrape (singleflight + full timeoutSec)
         // so Mix Hub waits for all hubs to finish their full timeout instead of cutting off early or scraping twice!
+        const mixVidCfg = buildMixVideoCfg(effCfg);
+        const mixScrapeBaseCfg = buildMixScrapeCfg(hubEffCfg);
         const mixLangCfg = manyLangs
-          ? { ...hubEffCfg, timeoutSec: Math.min(nuvioScrapeSec, 10), _mixFast: true }
-          : hubEffCfg;
+          ? { ...mixScrapeBaseCfg, timeoutSec: Math.min(nuvioScrapeSec, 10), _mixFast: true }
+          : mixScrapeBaseCfg;
         const mixEnCfg = manyLangs
-          ? { ...hubEffCfg, timeoutSec: Math.min(nuvioScrapeSec, 18), _mixFast: false }
-          : hubEffCfg;
+          ? { ...mixScrapeBaseCfg, timeoutSec: Math.min(nuvioScrapeSec, 18), _mixFast: false }
+          : mixScrapeBaseCfg;
         const mixRunBudgets = computeHubRequestBudgets(nuvioScrapeSec, {
           isMix: true,
           manyLangs,
@@ -13448,7 +13507,7 @@ async function handleHttpRequest(req, res) {
         const prioritizedLangs = [...primaryQueue, ...variantQueue];
         const rawMixConc = manyLangs ? 6 : Math.max(1, orderedLangs.length);
         const mixConcurrency = IS_TERMUX ? Math.min(2, rawMixConc) : IS_LOW_MEM ? Math.min(4, rawMixConc) : rawMixConc;
-        const torMixProm = effCfg.torOn ? fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, null, null).catch(() => []) : Promise.resolve([]);
+        const torMixProm = effCfg.torOn ? fetchTorrentMixCandidates(cleanId, stType, se, ep, mixVidCfg, null, null).catch(() => []) : Promise.resolve([]);
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
           if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
           try {
@@ -13499,10 +13558,13 @@ async function handleHttpRequest(req, res) {
           }
         }
         if (mixOrigLang) for (const s of allCands) if (!s._origLang) s._origLang = mixOrigLang;
-        allCands = filterLiveStreams(allCands);
+        allCands = filterLiveStreams(allCands).filter(v => {
+          const r = v._realRes || detectResolution(v.name) || detectResolution(v.title);
+          return !r || isQualAllowed(r, mixVidCfg);
+        });
         const mixProbeRemMs = (hubBudgets.workDeadlineAt - 600) - Date.now();
         if (mixProbeRemMs >= 800) {
-          allCands = await probeTopMixCandidates(allCands, stType === "series", hubEffCfg, mediaKey, 8, Math.min(3500, mixProbeRemMs));
+          allCands = await probeTopMixCandidates(allCands, stType === "series", mixVidCfg, mediaKey, 8, Math.min(3500, mixProbeRemMs));
         }
         const compatCands = allCands.filter(v => !v._muxIncompatible);
         if (compatCands.length) allCands = compatCands;
@@ -13512,7 +13574,7 @@ async function handleHttpRequest(req, res) {
         if (validDurCands.length) allCands = validDurCands;
         allCands = allCands.filter(v => {
           const r = v._realRes || detectResolution(v.name) || detectResolution(v.title);
-          return (!r || isQualAllowed(r, effCfg)) && isStreamCompatAllowed(v, effCfg);
+          return (!r || isQualAllowed(r, mixVidCfg)) && isStreamCompatAllowed(v, effCfg);
         });
         const maxMixCards = Math.min(3, Math.max(1, Number.isInteger(effCfg.mixLim) ? effCfg.mixLim : 1));
         const topVideos = [];
@@ -13551,7 +13613,7 @@ async function handleHttpRequest(req, res) {
           }
           if (donorGroups.length > 0) {
             const vidFbs = filterLiveStreams(allCands).filter(x => x.url !== vid.url);
-            picked.push(buildMergedStreamEntry(vid, donorGroups, defLang, mediaKey, effCfg, vidFbs, mixExpectedDurSec || 0));
+            picked.push(buildMergedStreamEntry(vid, donorGroups, defLang, mediaKey, mixVidCfg, vidFbs, mixExpectedDurSec || 0));
           } else {
             picked.push(vid);
           }
@@ -13560,7 +13622,9 @@ async function handleHttpRequest(req, res) {
       } else {
         if (!LANG_CATALOG[slug]) { await sendOrdered([]); return; }
         const shouldInjectHubMix = hubMixOtherLangs.length > 0;
-        const otherMixCfg = hubEffCfg.dubOnly ? { ...hubEffCfg, dubOnly: false } : hubEffCfg;
+        const hubMixVidCfg = shouldInjectHubMix ? buildMixVideoCfg(effCfg) : effCfg;
+        const otherMixBaseCfg = hubEffCfg.dubOnly ? { ...hubEffCfg, dubOnly: false } : hubEffCfg;
+        const otherMixCfg = shouldInjectHubMix ? buildMixScrapeCfg(otherMixBaseCfg) : otherMixBaseCfg;
         const curHubProm = getEnrichedHubStreams(stType, sid, slug, hubEffCfg, {
           enrichDeadlineAt: hubBudgets.enrichDeadlineAt,
           collectAudioDonors: shouldInjectHubMix,
@@ -13572,7 +13636,7 @@ async function handleHttpRequest(req, res) {
             ])
           : Promise.resolve([]);
         const torMixProm = (shouldInjectHubMix && effCfg.torOn)
-          ? fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, null, null).catch(() => [])
+          ? fetchTorrentMixCandidates(cleanId, stType, se, ep, hubMixVidCfg, null, null).catch(() => [])
           : Promise.resolve([]);
         const [curHub, otherEntries] = await Promise.all([curHubProm, otherEntriesProm]);
         if (curHub?.aborted) hubScrapeAborted = true;
@@ -13608,10 +13672,13 @@ async function handleHttpRequest(req, res) {
             }
           }
           if (hubOrigLang) for (const s of allCands) if (!s._origLang) s._origLang = hubOrigLang;
-          allCands = filterLiveStreams(allCands);
+          allCands = filterLiveStreams(allCands).filter(v => {
+            const r = v._realRes || detectResolution(v.name) || detectResolution(v.title);
+            return !r || isQualAllowed(r, hubMixVidCfg);
+          });
           const hubMixProbeRemMs = (hubBudgets.workDeadlineAt - 600) - Date.now();
           if (hubMixProbeRemMs >= 800) {
-            allCands = await probeTopMixCandidates(allCands, stType === "series", hubEffCfg, mediaKey, 8, Math.min(3500, hubMixProbeRemMs));
+            allCands = await probeTopMixCandidates(allCands, stType === "series", hubMixVidCfg, mediaKey, 8, Math.min(3500, hubMixProbeRemMs));
           }
           annotateDurationMismatches(allCands, hubExpectedDurSec, stType === "series");
           allCands = allCands.filter(v => !v._isFakeShort && !v._isSevereDurationMismatch);
@@ -13619,7 +13686,7 @@ async function handleHttpRequest(req, res) {
           if (validHubVids.length) allCands = validHubVids;
           allCands = allCands.filter(v => {
             const r = v._realRes || detectResolution(v.name) || detectResolution(v.title);
-            return (!r || isQualAllowed(r, effCfg)) && isStreamCompatAllowed(v, effCfg);
+            return (!r || isQualAllowed(r, hubMixVidCfg)) && isStreamCompatAllowed(v, effCfg);
           });
           const curDonorPool = mergeUniqueStreams(filterLiveStreams(curHub.allVerified), filterLiveStreams(curHub.audioDonors));
           for (const bestVideo of allCands.slice(0, 3)) {
@@ -13635,7 +13702,7 @@ async function handleHttpRequest(req, res) {
                 [{ langCode: slug, primary: donors[0], fallbacks: donors.slice(1) }],
                 slug,
                 mediaKey,
-                effCfg,
+                hubMixVidCfg,
                 vidFbs,
                 hubExpectedDurSec || 0
               );
@@ -14263,6 +14330,9 @@ module.exports = {
   getTmdbExpectedDurationSec,
   pickAudioDonorsForLang,
   resolveHubMixOtherLangs,
+  resolveMixQuals,
+  buildMixVideoCfg,
+  buildMixScrapeCfg,
   computeHubRequestBudgets,
   shouldRecordHubTelemetry,
   enrichAndApplyStreamControls,

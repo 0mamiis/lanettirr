@@ -7358,19 +7358,6 @@
       ]
     },
     {
-      "id": "el_ellinikosfm",
-      "lang": "el",
-      "name": "Ellinikos FM",
-      "category": "Music",
-      "logo": "https://i.ibb.co/y0ydCNB/unnamed-4.png",
-      "streams": [
-        {
-          "url": "https://rtmp.win:3603/live/ellinikosfmlive.m3u8",
-          "label": "Ellinikos FM Official"
-        }
-      ]
-    },
-    {
       "id": "el_ertcosmos",
       "lang": "el",
       "name": "ERT Cosmos",
@@ -8528,19 +8515,6 @@
       ]
     },
     {
-      "id": "pt_televisaoacademica576i",
-      "lang": "pt",
-      "name": "Televisao Academica (576i)",
-      "category": "Education",
-      "logo": "https://i.imgur.com/YmxGoPW.png",
-      "streams": [
-        {
-          "url": "https://stream-hls.castr-cdn.com/696393a1681ed8469d37aba8/live_9fb9b070eeea11f088034b4b9dd1fd84/index.m3u8",
-          "label": "Televisao Academica (576i) Official"
-        }
-      ]
-    },
-    {
       "id": "pt_muzangalatv",
       "lang": "pt",
       "name": "Muzangala TV",
@@ -9269,19 +9243,6 @@
       ]
     },
     {
-      "id": "th_stouchannel",
-      "lang": "th",
-      "name": "STOU Channel",
-      "category": "General",
-      "logo": "https://i.imgur.com/L3T2QZz.png",
-      "streams": [
-        {
-          "url": "https://stream1.stou.ac.th/live/stou_720p/playlist.m3u8",
-          "label": "STOU Channel Official"
-        }
-      ]
-    },
-    {
       "id": "th_zabbchannel",
       "lang": "th",
       "name": "Zabb Channel",
@@ -9330,19 +9291,6 @@
         {
           "url": "https://live-iptv.cool-channel.com/cool/live-720P.m3u8",
           "label": "Cool Channel Official"
-        }
-      ]
-    },
-    {
-      "id": "th_workpointtv",
-      "lang": "th",
-      "name": "Workpoint TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/zq6Xshf.png",
-      "streams": [
-        {
-          "url": "https://rumble.com/live-hls-dvr/QK6l2_u7Kds/playlist.m3u8",
-          "label": "Workpoint TV Official"
         }
       ]
     },
@@ -10331,19 +10279,6 @@
         {
           "url": "https://radiochisinau.md/hls/RChisinau.m3u8",
           "label": "Radio Chisinau Official"
-        }
-      ]
-    },
-    {
-      "id": "ro_radioromaniaiasi",
-      "lang": "ro",
-      "name": "Radio Romania Iasi",
-      "category": "Music",
-      "logo": "https://www.radioiasi.ro/wp-content/themes/radioiasi/images/custom/logo-iasi.svg",
-      "streams": [
-        {
-          "url": "https://stream3.srr.ro/live/radio-iasi/playlist.m3u8",
-          "label": "Radio Romania Iasi Official"
         }
       ]
     },
@@ -14456,19 +14391,6 @@
       ]
     },
     {
-      "id": "ml_mediavisiontv576i",
-      "lang": "ml",
-      "name": "Mediavision TV (576i)",
-      "category": "General",
-      "logo": "https://iptv.mediavisionlive.in/image/Media-Vision-TV.png",
-      "streams": [
-        {
-          "url": "https://iptv.mediavisionlive.in/jalworld/mvtv/playlist.m3u8",
-          "label": "Mediavision TV (576i) Official"
-        }
-      ]
-    },
-    {
       "id": "ml_shalomglobal",
       "lang": "ml",
       "name": "Shalom Global",
@@ -14855,19 +14777,6 @@
         {
           "url": "https://tv.iraniancongress.com/stream/tv.m3u8",
           "label": "National Iranian Congress TV Official"
-        }
-      ]
-    },
-    {
-      "id": "fa_omideirantv",
-      "lang": "fa",
-      "name": "Omid e Iran TV",
-      "category": "Entertainment",
-      "logo": "https://i.imgur.com/CeMf68L.png",
-      "streams": [
-        {
-          "url": "https://oitnhls.wns.live/hls/stream.m3u8",
-          "label": "Omid e Iran TV Official"
         }
       ]
     },
@@ -18576,19 +18485,6 @@
       ]
     },
     {
-      "id": "ar_alghadeertv",
-      "lang": "ar",
-      "name": "Alghadeer TV",
-      "category": "News",
-      "logo": "https://i.imgur.com/YPj6kXq.png",
-      "streams": [
-        {
-          "url": "https://sd343444.vodu.store:3356/live/Alghadeer/index.m3u8",
-          "label": "Alghadeer TV Official"
-        }
-      ]
-    },
-    {
       "id": "ar_atfalmawahebtv",
       "lang": "ar",
       "name": "Atfal & Mawaheb TV",
@@ -19512,19 +19408,6 @@
       ]
     },
     {
-      "id": "es_agapetv",
-      "lang": "es",
-      "name": "Agape TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/DsGmrnc.png",
-      "streams": [
-        {
-          "url": "https://5fc584f3f19c9.streamlock.net/agape/smil:agape.smil/playlist.m3u8",
-          "label": "Agape TV Official"
-        }
-      ]
-    },
-    {
       "id": "es_opa",
       "lang": "es",
       "name": "¡OPA!",
@@ -19534,19 +19417,6 @@
         {
           "url": "https://5f1af61612fb5.streamlock.net/genteopa/videogenteopa_720p/playlist.m3u8",
           "label": "¡OPA! Official"
-        }
-      ]
-    },
-    {
-      "id": "es_agrfmtv",
-      "lang": "es",
-      "name": "AGR FM TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/tg6EjTU.png",
-      "streams": [
-        {
-          "url": "https://tigocloud.desdeparaguay.net/agrtv/agrtv/playlist.m3u8",
-          "label": "AGR FM TV Official"
         }
       ]
     },
@@ -19820,19 +19690,6 @@
         {
           "url": "https://s.emisoras.tv:8081/cholutecatv/index.m3u8",
           "label": "Choluteca TV Official"
-        }
-      ]
-    },
-    {
-      "id": "es_auroramediafilms",
-      "lang": "es",
-      "name": "Aurora Media Films",
-      "category": "Cinema",
-      "logo": "https://i.imgur.com/DVC5w6H.png",
-      "streams": [
-        {
-          "url": "https://cdn.streamhispanatv.net:3417/live/auroramflive.m3u8",
-          "label": "Aurora Media Films Official"
         }
       ]
     },
@@ -24406,19 +24263,6 @@
         {
           "url": "https://b01c02nl.mediatriple.net/videoonlylive/mtkgeuihrlfwlive/broadcast_5c9e19877b340.smil/chunklist_b400000.m3u8",
           "label": "NR1 Rap Official"
-        }
-      ]
-    },
-    {
-      "id": "tr_mf_fashionworld",
-      "lang": "tr",
-      "name": "Fashion World",
-      "category": "Music",
-      "logo": "https://www.fashionworld.tv/logo.png",
-      "streams": [
-        {
-          "url": "https://live.euromediacenter.com/fashionworld/tracks-v1a1/mono.m3u8",
-          "label": "Fashion World Official"
         }
       ]
     },

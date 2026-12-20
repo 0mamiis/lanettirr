@@ -1258,6 +1258,51 @@ function createLiveTvManager(opts = {}) {
   const ytHlsCache = new Map();
   const YT_HLS_TTL_MS = 20 * 60 * 1000;
   const YT_ANDROID_UA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip";
+  const tmgrupHlsCache = new Map();
+  const TMGRUP_TOKEN_URL = "https://securevideotoken.tmgrup.com.tr/webtv/secure";
+  const TMGRUP_HLS_TTL_MS = 10 * 60 * 1000;
+  const TRKVZ_SECURE_MAP = Object.freeze({
+    "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/atv/atv.m3u8": {
+      target: "https://trkvz-live.ercdn.net/atvhd/atvhd.m3u8",
+      referer: "https://www.atv.com.tr/",
+      slowPrefix: "https://rnttwmjcin.turknet.ercdn.net/lcpmvefbyo/atv/",
+    },
+  });
+
+  async function resolveTmgrupSecureHls(cfg, resolveOpts = {}) {
+    if (!cfg || !cfg.target) return "";
+    const now = Date.now();
+    const cached = tmgrupHlsCache.get(cfg.target);
+    if (!resolveOpts.forceRefresh && cached && cached.until > now) return cached.url;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 3500);
+    try {
+      const pinnedFetch = pinnedFetchOverride || await loadPinnedFetch();
+      const apiUrl = TMGRUP_TOKEN_URL + "?url=" + encodeURIComponent(cfg.target);
+      const r = await pinnedFetch(apiUrl, {
+        headers: { "User-Agent": KT_UA, Referer: cfg.referer || "https://www.atv.com.tr/" },
+        maxRedirects: 3,
+        maxBytes: 16384,
+        signal: ac.signal,
+      });
+      if (!r.ok) { await r.cancel(); return ""; }
+      const data = await r.json();
+      const signed = data && data.Success && typeof data.Url === "string" ? data.Url.trim() : "";
+      if (!signed || !signed.toLowerCase().startsWith("https://trkvz-live.ercdn.net/")) return "";
+      const parsed = new URL(signed);
+      const expSec = Number(parsed.searchParams.get("e") || 0);
+      const expMs = expSec > 0 ? expSec * 1000 : now + TMGRUP_HLS_TTL_MS;
+      if (expMs <= now + 60 * 1000) return "";
+      const ttl = Math.min(TMGRUP_HLS_TTL_MS, Math.max(60 * 1000, expMs - now - 5 * 60 * 1000));
+      if (tmgrupHlsCache.size > 40) tmgrupHlsCache.delete(tmgrupHlsCache.keys().next().value);
+      tmgrupHlsCache.set(cfg.target, { url: signed, until: now + ttl });
+      return signed;
+    } catch {
+      return "";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   function isYouTubeLiveUrl(url) {
     return /^yt:\/\/|^https?:\/\/(?:www\.|m\.)?youtube\.com\//i.test(String(url || "").trim());
@@ -1426,6 +1471,8 @@ function createLiveTvManager(opts = {}) {
     if (!ch) return { streams: [] };
     const forceRefresh = Boolean(opts && opts.forceRefresh);
     const resolvedStreams = [];
+    const skipProbeUrls = new Set();
+    const slowPrefixes = [];
     if (ch.lang === "kt" && ch.ktPlatform && ch.ktHandle) {
       const direct = ch.ktPlatform === "Twitch"
         ? await resolveTwitchStreamUrl(ch.ktHandle)
@@ -1434,9 +1481,31 @@ function createLiveTvManager(opts = {}) {
       else if (direct) resolvedStreams.push(direct);
     }
     for (const s of ch.streams) {
-      if (forceRefresh && s && s.url) {
-        ytHlsCache.delete(String(s.url).trim());
+      const rawUrl = s && s.url ? String(s.url).trim() : "";
+      const trkvzCfg = rawUrl ? TRKVZ_SECURE_MAP[rawUrl] : null;
+      if (forceRefresh && rawUrl) {
+        ytHlsCache.delete(rawUrl);
         deadUrlCache.delete(s.url);
+        if (trkvzCfg) {
+          const prevSigned = tmgrupHlsCache.get(trkvzCfg.target);
+          if (prevSigned && prevSigned.url) deadUrlCache.delete(prevSigned.url);
+          tmgrupHlsCache.delete(trkvzCfg.target);
+        }
+      }
+      if (trkvzCfg) {
+        const signed = await resolveTmgrupSecureHls(trkvzCfg, { forceRefresh });
+        const signedProbe = signed
+          ? ((opts && opts.skipProbe) ? { ok: true, hard: false, fails: 0 } : await probeStreamAlive(signed, s.headers))
+          : { ok: false, hard: false, fails: 0 };
+        if (signed && signedProbe.ok) {
+          resolvedStreams.push(Object.assign({}, s, { url: signed }));
+          skipProbeUrls.add(signed);
+          resolvedStreams.push(Object.assign({}, s, { label: (s.label || ch.name) + " Backup" }));
+          skipProbeUrls.add(rawUrl);
+          if (trkvzCfg.slowPrefix) slowPrefixes.push(trkvzCfg.slowPrefix);
+          continue;
+        }
+        if (signed) tmgrupHlsCache.delete(trkvzCfg.target);
       }
       if (isYouTubeLiveUrl(s.url)) {
         const yt = await resolveYouTubeLiveHls(s.url, { forceRefresh });
@@ -1456,19 +1525,26 @@ function createLiveTvManager(opts = {}) {
         resolvedStreams.push(s);
       }
     }
+    const dedupedStreams = slowPrefixes.length
+      ? resolvedStreams.filter(s => s && (s.curated || !slowPrefixes.some(pfx => String(s.url || "").startsWith(pfx))))
+      : resolvedStreams;
     const qualList = Array.isArray(opts && opts.quals) ? opts.quals.map(q => String(q || "").toLowerCase().trim()).filter(Boolean) : [];
     const qualSet = qualList.length ? new Set(qualList) : null;
-    const qualFiltered = qualSet ? resolvedStreams.filter(s => isLiveResAllowed(s.res, qualSet)) : resolvedStreams;
+    const qualFiltered = qualSet ? dedupedStreams.filter(s => isLiveResAllowed(s.res, qualSet)) : dedupedStreams;
     let activeStreams = qualFiltered;
     if (qualFiltered.length > 1) {
       const checks = await Promise.all(qualFiltered.slice(0, 8).map(async (s) => ({
         s,
-        res: (opts && opts.skipProbe) ? { ok: true, hard: false, fails: 0 } : await probeStreamAlive(s.url, s.headers),
+        res: ((opts && opts.skipProbe) || skipProbeUrls.has(String(s.url || "").trim()))
+          ? { ok: true, hard: false, fails: 0 }
+          : await probeStreamAlive(s.url, s.headers),
       })));
       const alive = checks.filter(x => x.res.ok).map(x => x.s).concat(qualFiltered.slice(8));
       if (alive.length) activeStreams = alive;
     } else if (qualFiltered.length === 1) {
-      const res = (opts && opts.skipProbe) ? { ok: true, hard: false, fails: 0 } : await probeStreamAlive(qualFiltered[0].url, qualFiltered[0].headers);
+      const res = ((opts && opts.skipProbe) || skipProbeUrls.has(String(qualFiltered[0].url || "").trim()))
+        ? { ok: true, hard: false, fails: 0 }
+        : await probeStreamAlive(qualFiltered[0].url, qualFiltered[0].headers);
       if (!res.ok && (res.hard || res.fails >= 2)) activeStreams = [];
     }
     // Sort by quality direction (default desc), then reliability/curated preference
