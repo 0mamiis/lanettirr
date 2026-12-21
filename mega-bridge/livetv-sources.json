@@ -1924,19 +1924,6 @@
       ]
     },
     {
-      "id": "ml_asianetcinema",
-      "lang": "ml",
-      "name": "Asianet Cinema",
-      "category": "Cinema",
-      "logo": "https://mena-img-cdn-lb.aws.playco.com/ev-livechannels-avod/AVODASIANETCINEMAY2025MML/AVODASIANETCINEMAY2025MML-title-logo-en.png",
-      "streams": [
-        {
-          "url": "https://b-tr1.planetcast.in/asianet/master.m3u8",
-          "label": "Asianet Cinema Official"
-        }
-      ]
-    },
-    {
       "id": "cs_barrandovkrimi",
       "lang": "cs",
       "name": "Barrandov Krimi",
@@ -2925,19 +2912,6 @@
       ]
     },
     {
-      "id": "es_la_antenatv",
-      "lang": "es_la",
-      "name": "Antena TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/1sAgSME.png",
-      "streams": [
-        {
-          "url": "https://5ca9af4645e15.streamlock.net/grd/videogrd/playlist.m3u8",
-          "label": "Antena TV Official"
-        }
-      ]
-    },
-    {
       "id": "es_la_canal26mexico",
       "lang": "es_la",
       "name": "Canal 26 (Mexico)",
@@ -3675,19 +3649,6 @@
         {
           "url": "https://cb0c87cc605942ff9766a4e6744bbadc.mediatailor.us-east-1.amazonaws.com/v1/master/44f73ba4d03e9607dcd9bebdcb8494d86964f1d8/RlaxxTV-eu_AutenticTravel/playlist.m3u8",
           "label": "Autentic Travel Official"
-        }
-      ]
-    },
-    {
-      "id": "fr_ca_cmalayalamtv",
-      "lang": "fr_ca",
-      "name": "C Malayalam TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/rpg0bQA.png",
-      "streams": [
-        {
-          "url": "https://2-fss-2.streamhoster.com/pl_120/206508-3261972-1/playlist.m3u8",
-          "label": "C Malayalam TV Official"
         }
       ]
     },
@@ -4641,19 +4602,6 @@
       ]
     },
     {
-      "id": "pt_br_culturafast",
-      "lang": "pt_br",
-      "name": "Cultura Fast",
-      "category": "General",
-      "logo": "https://i.ibb.co/HDv0ZPZ1/quadrada-3-pequeno-1723832301.png",
-      "streams": [
-        {
-          "url": "https://fpa-gateway.tvcultura.com.br:8181/memfs/606caef0-a290-413d-9f1f-8fcdb3a73831.m3u8",
-          "label": "Cultura Fast Official"
-        }
-      ]
-    },
-    {
       "id": "pt_br_redbulltvbr",
       "lang": "pt_br",
       "name": "Red Bull TV BR",
@@ -4806,19 +4754,6 @@
         {
           "url": "https://janya-digimix.akamaized.net/vglive-sk-999451/chinese/ngrp:angelchinese_all/playlist.m3u8",
           "label": "Angel TV Chinese Official"
-        }
-      ]
-    },
-    {
-      "id": "zh_cn_harbinmoviechannel",
-      "lang": "zh_cn",
-      "name": "Harbin Movie Channel",
-      "category": "Cinema",
-      "logo": "https://www.tvchinese.net/uploads/tv/haerbin.jpg",
-      "streams": [
-        {
-          "url": "https://stream.hrbtv.net/yspd/playlist.m3u8",
-          "label": "Harbin Movie Channel Official"
         }
       ]
     },
@@ -7839,19 +7774,6 @@
       ]
     },
     {
-      "id": "hu_tataitv",
-      "lang": "hu",
-      "name": "Tatai TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/skXYntc.png",
-      "streams": [
-        {
-          "url": "https://cloudfront44.lexanetwork.com:1344/relay01/broadcast006.sdp/playlist.m3u8",
-          "label": "Tatai TV Official"
-        }
-      ]
-    },
-    {
       "id": "hu_telepaks",
       "lang": "hu",
       "name": "TelePaks",
@@ -8541,19 +8463,6 @@
       ]
     },
     {
-      "id": "pt_vtvi",
-      "lang": "pt",
-      "name": "V+ TVI",
-      "category": "General",
-      "logo": "https://i.imgur.com/HHHCHCT.png",
-      "streams": [
-        {
-          "url": "https://raw.githubusercontent.com/thomraider12/canaistvpt/main/m3u8s/vmaistvi.m3u8",
-          "label": "V+ TVI Official"
-        }
-      ]
-    },
-    {
       "id": "pt_tvcidade",
       "lang": "pt",
       "name": "TV Cidade",
@@ -8563,19 +8472,6 @@
         {
           "url": "https://stmv1.srvif.com/tvcidade/tvcidade/playlist.m3u8",
           "label": "TV Cidade Official"
-        }
-      ]
-    },
-    {
-      "id": "pt_tvi",
-      "lang": "pt",
-      "name": "TVI",
-      "category": "General",
-      "logo": "https://i.imgur.com/H9AZgJq.png",
-      "streams": [
-        {
-          "url": "https://raw.githubusercontent.com/thomraider12/canaistvpt/main/m3u8s/tvi.m3u8",
-          "label": "TVI Official"
         }
       ]
     },
@@ -8628,19 +8524,6 @@
         {
           "url": "https://amg01821-lovetvchannels-lovemagazineuk-samsungse-p1sf1.amagi.tv/playlist/amg01821-lovetvchannels-lovemagazineuk-samsungse/playlist.m3u8",
           "label": "Trailers UK Official"
-        }
-      ]
-    },
-    {
-      "id": "pt_tvificcao",
-      "lang": "pt",
-      "name": "TVI Ficcao",
-      "category": "Entertainment",
-      "logo": "https://cdn.iol.pt/img/logostvi/branco/tvificcao.png",
-      "streams": [
-        {
-          "url": "https://raw.githubusercontent.com/thomraider12/canaistvpt/main/m3u8s/tvificcao.m3u8",
-          "label": "TVI Ficcao Official"
         }
       ]
     },
@@ -9282,19 +9165,6 @@
       ]
     },
     {
-      "id": "th_coolchannel",
-      "lang": "th",
-      "name": "Cool Channel",
-      "category": "General",
-      "logo": "https://i.imgur.com/MU4E0A7.png",
-      "streams": [
-        {
-          "url": "https://live-iptv.cool-channel.com/cool/live-720P.m3u8",
-          "label": "Cool Channel Official"
-        }
-      ]
-    },
-    {
       "id": "th_topnews",
       "lang": "th",
       "name": "Top News",
@@ -9408,19 +9278,6 @@
         {
           "url": "https://freem3u.xyz/api/live/play.m3u8?vid=132",
           "label": "HTVC Plus Official"
-        }
-      ]
-    },
-    {
-      "id": "vi_hagiangtv",
-      "lang": "vi",
-      "name": "Ha Giang TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/zXqjjUf.png",
-      "streams": [
-        {
-          "url": "https://vtvgolive-ott4.vtvdigital.vn/live/hagiangtv/chunklist_2.m3u8",
-          "label": "Ha Giang TV Official"
         }
       ]
     },
@@ -10201,19 +10058,6 @@
         {
           "url": "https://live77cdn2.antenaplay.ro/live2_fast/ch1/stream.m3u8",
           "label": "MediCOOL TV Official"
-        }
-      ]
-    },
-    {
-      "id": "ro_bucovinatv576i",
-      "lang": "ro",
-      "name": "Bucovina TV (576i)",
-      "category": "General",
-      "logo": "https://i.imgur.com/6klhXxp.png",
-      "streams": [
-        {
-          "url": "https://www.bucovinatv.ro/proxy/video/playlist.m3u8",
-          "label": "Bucovina TV (576i) Official"
         }
       ]
     },
@@ -12294,19 +12138,6 @@
         {
           "url": "https://yuppmedtaorire.akamaized.net/v1/master/a0d007312bfd99c47f76b77ae26b1ccdaae76cb1/murasu_nim_https/050522/murasu/playlist.m3u8",
           "label": "Kalaignar Murasu Official"
-        }
-      ]
-    },
-    {
-      "id": "ta_joytv",
-      "lang": "ta",
-      "name": "Joy TV",
-      "category": "General",
-      "logo": "https://joytvchennai.org/wp-content/uploads/2026/04/cropped-512.png",
-      "streams": [
-        {
-          "url": "https://ktismaservers.in:3412/live/joytvlive.m3u8",
-          "label": "Joy TV Official"
         }
       ]
     },
@@ -18550,19 +18381,6 @@
       ]
     },
     {
-      "id": "ar_ajmantv",
-      "lang": "ar",
-      "name": "Ajman TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/hVNIwgE.png",
-      "streams": [
-        {
-          "url": "https://cdn1.logichost.in/ajmantv/live/playlist.m3u8",
-          "label": "Ajman TV Official"
-        }
-      ]
-    },
-    {
       "id": "ar_alabbassiatv",
       "lang": "ar",
       "name": "Alabbassia TV",
@@ -18667,19 +18485,6 @@
       ]
     },
     {
-      "id": "hi_9xm",
-      "lang": "hi",
-      "name": "9XM",
-      "category": "Music",
-      "logo": "https://xstreamcp-assets-msp.streamready.in/assets/LIVETV/LIVECHANNEL/LIVETV_LIVETVCHANNEL_9XM/images/LOGO_HD/image.png",
-      "streams": [
-        {
-          "url": "https://wiselp.wiseplayout.com/9XM/master.m3u8",
-          "label": "9XM Official"
-        }
-      ]
-    },
-    {
       "id": "hi_apn",
       "lang": "hi",
       "name": "APN",
@@ -18689,19 +18494,6 @@
         {
           "url": "https://d1msejlow1t3l4.cloudfront.net/fta/apnnews/playlist.m3u8",
           "label": "APN Official"
-        }
-      ]
-    },
-    {
-      "id": "hi_9xjalwa",
-      "lang": "hi",
-      "name": "9X Jalwa",
-      "category": "Music",
-      "logo": "https://xstreamcp-assets-msp.streamready.in/assets/LIVETV/LIVECHANNEL/LIVETV_LIVETVCHANNEL_9X_JALWA/images/LOGO_HD/image.png",
-      "streams": [
-        {
-          "url": "https://wiselp.wiseplayout.com/9X_Jalwa/master.m3u8",
-          "label": "9X Jalwa Official"
         }
       ]
     },
@@ -18871,19 +18663,6 @@
         {
           "url": "https://raw.githubusercontent.com/amazeyourself/adaptive-streams/refs/heads/main/streams/sg/YuppTV/ColorsAPAC.m3u8",
           "label": "Colors Official"
-        }
-      ]
-    },
-    {
-      "id": "hi_b4ubhojpuri",
-      "lang": "hi",
-      "name": "B4U Bhojpuri",
-      "category": "Cinema",
-      "logo": "https://i.imgur.com/NwOQUDp.png",
-      "streams": [
-        {
-          "url": "https://cdnb4u.wiseplayout.com/B4U_Bhojpuri/master.m3u8",
-          "label": "B4U Bhojpuri Official"
         }
       ]
     },
@@ -19304,19 +19083,6 @@
       ]
     },
     {
-      "id": "zh_cctv4america",
-      "lang": "zh",
-      "name": "CCTV-4 America",
-      "category": "General",
-      "logo": "https://i.imgur.com/gBbLyqh.png",
-      "streams": [
-        {
-          "url": "https://cdnbarinas.tvzamora.com/cctv/index.m3u8",
-          "label": "CCTV-4 America Official"
-        }
-      ]
-    },
-    {
       "id": "zh_ntdtv",
       "lang": "zh",
       "name": "NTD TV",
@@ -19486,19 +19252,6 @@
       ]
     },
     {
-      "id": "es_animalplanetlatinamerica",
-      "lang": "es",
-      "name": "Animal Planet Latin America HD",
-      "category": "Kids",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/20/2018_Animal_Planet_logo.svg/960px-2018_Animal_Planet_logo.svg.png",
-      "streams": [
-        {
-          "url": "https://cdnbarinas.tvzamora.com/animal_planet/index.m3u8",
-          "label": "Animal Planet Latin America HD Official"
-        }
-      ]
-    },
-    {
       "id": "es_amiteltv",
       "lang": "es",
       "name": "Amitel TV",
@@ -19521,19 +19274,6 @@
         {
           "url": "https://s.emisoras.tv:8081/dtv/index.m3u8",
           "label": "Canal DTV Official"
-        }
-      ]
-    },
-    {
-      "id": "es_buendiatv",
-      "lang": "es",
-      "name": "Buendia TV",
-      "category": "News",
-      "logo": "https://i.imgur.com/m5hNyNE.png",
-      "streams": [
-        {
-          "url": "https://novacasthd.com/hls/buendiamundo/index.m3u8",
-          "label": "Buendia TV Official"
         }
       ]
     },

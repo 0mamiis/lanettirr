@@ -2618,6 +2618,7 @@ const telemetry = createTelemetryManager({
       mixOnly: Boolean(c.mixOnly),
       mixLim: Number.isInteger(c.mixLim) ? c.mixLim : 1,
       mixSync: Boolean(c.mixSync),
+      mixTor: Boolean(c.mixTor),
       mixQualScope: c.mixQualScope === "custom" ? "custom" : "all",
       mixQuals: Array.isArray(c.mixQuals) ? c.mixQuals.slice(0, 6) : [],
       failover: Boolean(c.failover),
@@ -2671,11 +2672,12 @@ const EN_REPO_LABELS = {
   "flix-dlp/All-in-One-Nuvio": "Flix-DLP (Net77)",
   "Wiojelt/Nuvio-Addons": "Wiojelt Addons",
   "phuanh004/direct-streams-providers": "Direct Streams EN",
-  "davybrieu/vixeo-providers": "Vixeo Providers",
   "Wiojelt/WioCinema": "WioCinema",
   "TheARCreactorGUY/Plugins": "ARCreactor Plugins",
   "kotlinsyd/PlugX": "PlugX",
   "justemir84/nuvio-dexter-plugin": "Justemir84 (Dexter)",
+  "Dazaike/nuvio-yosu": "Yosu (EN)",
+  "justemir84/justiesel-84": "Justelemir (EN)",
   "st.111477.xyz": "111477 (4K HTTP)",
 };
 let trHubGroupsCache = null;
@@ -4880,6 +4882,7 @@ function parseConfig(raw) {
     mixQuals: [],
     mixSync: true,
     mixP2pEqual: true,
+    mixTor: true,
     liveTv: true,
     ltvAll: false,
     kickTwitch: true,
@@ -5012,6 +5015,10 @@ function parseConfig(raw) {
   const offTor = [...new Set((p.get("offtor") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const tormRaw = String(p.get("torm") || "").trim().toLowerCase();
   const torMode = (tormRaw === "hub" || tormRaw === "inline") ? tormRaw : "both";
+  const mixtorRaw = p.get("mixtor");
+  const mixTor = mixtorRaw === null
+    ? (torMode === "inline" || torMode === "both")
+    : (mixtorRaw === "1" || mixtorRaw === "true");
   const torMinSeed = clampInt(p.get("torms"), 0, 500, 20);
   const VALID_DEBRID = new Set(["realdebrid","alldebrid","premiumize","torbox","debridlink","easydebrid","offcloud","putio"]);
   const torDebridRaw = String(p.get("tordb") || "").trim().toLowerCase();
@@ -5047,7 +5054,7 @@ function parseConfig(raw) {
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverAuto, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixQualScope, mixQuals, mixSync, mixP2pEqual, liveTv: liveTvEnabled, ltvAll, kickTwitch: kickTwitchEnabled, ktAll, ktPlats, ltvCats, offLtv, torOn, offTor, torMode, torMinSeed, torDebrid, torDebridKey, torOv, trCat: trCatEnabled, trCatList, trCatLangs, trCatLang, trCatMerge, offCat, rpdb, noDv, noHdr, noRemux, maxGb, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
+  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverAuto, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixQualScope, mixQuals, mixSync, mixP2pEqual, mixTor, liveTv: liveTvEnabled, ltvAll, kickTwitch: kickTwitchEnabled, ktAll, ktPlats, ltvCats, offLtv, torOn, offTor, torMode, torMinSeed, torDebrid, torDebridKey, torOv, trCat: trCatEnabled, trCatList, trCatLangs, trCatLang, trCatMerge, offCat, rpdb, noDv, noHdr, noRemux, maxGb, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 const langManifestCache = new Map();
@@ -5558,8 +5565,13 @@ function wrapTorrentCandidate(rawTs, hubLang, expectedDurationSec, isTv) {
     url: cleanTs.url || "",
   };
 }
+function shouldUseMixTorrents(cfg) {
+  if (!cfg || !cfg.torOn) return false;
+  if (typeof cfg.mixTor === "boolean") return cfg.mixTor;
+  return cfg.torMode === "inline" || cfg.torMode === "both";
+}
 async function fetchTorrentMixCandidates(cleanId, stType, se, ep, effCfg, expectedDurSec, origLang) {
-  if (!effCfg || !effCfg.torOn) return [];
+  if (!shouldUseMixTorrents(effCfg)) return [];
   let torImdb = /^tt\d+$/i.test(cleanId) ? cleanId : "";
   let torTitle = "";
   let torYear = "";
@@ -13507,7 +13519,8 @@ async function handleHttpRequest(req, res) {
         const prioritizedLangs = [...primaryQueue, ...variantQueue];
         const rawMixConc = manyLangs ? 6 : Math.max(1, orderedLangs.length);
         const mixConcurrency = IS_TERMUX ? Math.min(2, rawMixConc) : IS_LOW_MEM ? Math.min(4, rawMixConc) : rawMixConc;
-        const torMixProm = effCfg.torOn ? fetchTorrentMixCandidates(cleanId, stType, se, ep, mixVidCfg, null, null).catch(() => []) : Promise.resolve([]);
+        const useMixTor = shouldUseMixTorrents(effCfg);
+        const torMixProm = useMixTor ? fetchTorrentMixCandidates(cleanId, stType, se, ep, mixVidCfg, null, null).catch(() => []) : Promise.resolve([]);
         const poolProm = runPool(prioritizedLangs, mixConcurrency, async (lc) => {
           if (mixAc.signal.aborted || Date.now() >= mixDeadline) return;
           try {
@@ -13546,7 +13559,7 @@ async function handleHttpRequest(req, res) {
             allCands.push(s);
           }
         }
-        if (effCfg.torOn) {
+        if (useMixTor) {
           const torRemMs = Math.max(500, (hubBudgets.workDeadlineAt - 2200) - Date.now());
           const torMixCands = await raceWithTimeout(torMixProm, torRemMs, []);
           for (const tc of torMixCands) {
@@ -13635,7 +13648,8 @@ async function handleHttpRequest(req, res) {
               await getEnrichedHubStreams(stType, sid, lc, otherMixCfg, { enrichDeadlineAt: hubBudgets.enrichDeadlineAt }),
             ])
           : Promise.resolve([]);
-        const torMixProm = (shouldInjectHubMix && effCfg.torOn)
+        const useHubMixTor = Boolean(shouldInjectHubMix && shouldUseMixTorrents(effCfg));
+        const torMixProm = useHubMixTor
           ? fetchTorrentMixCandidates(cleanId, stType, se, ep, hubMixVidCfg, null, null).catch(() => [])
           : Promise.resolve([]);
         const [curHub, otherEntries] = await Promise.all([curHubProm, otherEntriesProm]);
@@ -13660,7 +13674,7 @@ async function handleHttpRequest(req, res) {
               allCands.push(s);
             }
           }
-          if (effCfg.torOn) {
+          if (useHubMixTor) {
             const torRemMs = Math.max(500, (hubBudgets.workDeadlineAt - 2200) - Date.now());
             const torMixCands = await raceWithTimeout(torMixProm, torRemMs, []);
             for (const tc of torMixCands) {
@@ -14333,6 +14347,7 @@ module.exports = {
   resolveMixQuals,
   buildMixVideoCfg,
   buildMixScrapeCfg,
+  shouldUseMixTorrents,
   computeHubRequestBudgets,
   shouldRecordHubTelemetry,
   enrichAndApplyStreamControls,

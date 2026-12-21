@@ -139,6 +139,20 @@ test('configure HTML renders mixP2pOn toggle unchecked by default and checked wh
   assert.match(htmlOn, /id="mixP2pOn"\s+checked\s*\/>/);
 });
 
+test('configure HTML renders mixTorOn toggle respecting torMode default and explicit mixTor override', () => {
+  const langCatalog = require('../mega-bridge/lang-repos.json');
+  const htmlHubOff = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], mixOn: true, torOn: true, torMode: 'hub' }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlHubOn = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], mixOn: true, torOn: true, torMode: 'hub', mixTor: true }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlBothOn = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], mixOn: true, torOn: true, torMode: 'both' }, langCatalog, { repos: [] }, { uiLang: 'tr' });
+  const htmlBothOff = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en', 'tr'], mixOn: true, torOn: true, torMode: 'both', mixTor: false }, langCatalog, { repos: [] }, { uiLang: 'en' });
+  assert.match(htmlHubOff, /id="mixTorOn"\s*\/>/);
+  assert.match(htmlHubOn, /id="mixTorOn"\s+checked\s*\/>/);
+  assert.match(htmlBothOn, /id="mixTorOn"\s+checked\s*\/>/);
+  assert.match(htmlBothOff, /id="mixTorOn"\s*\/>/);
+  assert.match(htmlHubOff, /Mix Hub&#39;da Torrent Kullan|Mix Hub'da Torrent Kullan/);
+  assert.match(htmlBothOff, /Use Torrents in Mix Hub/);
+});
+
 test('configure HTML shows single-language Mix Hub warning only when mixOn is enabled with fewer than 2 languages', () => {
   const langCatalog = require('../mega-bridge/lang-repos.json');
   const htmlSingleOn = renderConfigureHtml('http://127.0.0.1:17410', { langs: ['en'], mixOn: true, mixMode: 'mixhub' }, langCatalog, { repos: [] }, { uiLang: 'tr' });

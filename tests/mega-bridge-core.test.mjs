@@ -1447,6 +1447,41 @@ test('mixp2p setting toggles P2P torrent priority relative to direct HTTP in com
   assert.ok(bridge.compareVideoForMix(http4k, lowSeedP2p, equalCfg) < 0, 'live HTTP outranks starved low-seed P2P (<20 seeds) even with mixp2p=1');
 });
 
+test('torMode=hub disables Mix Hub torrents by default while mixtor explicitly overrides Mix Hub torrent usage', () => {
+  const hubDefault = bridge.parseConfig('langs=en,tr&mix=1&tor=1&torm=hub');
+  assert.equal(hubDefault.torMode, 'hub');
+  assert.equal(hubDefault.mixTor, false);
+  assert.equal(bridge.shouldUseMixTorrents(hubDefault), false);
+
+  const hubWithMixTor = bridge.parseConfig('langs=en,tr&mix=1&tor=1&torm=hub&mixtor=1');
+  assert.equal(hubWithMixTor.torMode, 'hub');
+  assert.equal(hubWithMixTor.mixTor, true);
+  assert.equal(bridge.shouldUseMixTorrents(hubWithMixTor), true);
+
+  const bothDefault = bridge.parseConfig('langs=en,tr&mix=1&tor=1&torm=both');
+  assert.equal(bothDefault.mixTor, true);
+  assert.equal(bridge.shouldUseMixTorrents(bothDefault), true);
+
+  const bothNoMixTor = bridge.parseConfig('langs=en,tr&mix=1&tor=1&torm=both&mixtor=0');
+  assert.equal(bothNoMixTor.mixTor, false);
+  assert.equal(bridge.shouldUseMixTorrents(bothNoMixTor), false);
+
+  const inlineDefault = bridge.parseConfig('langs=en,tr&mix=1&tor=1&torm=inline');
+  assert.equal(inlineDefault.mixTor, true);
+  assert.equal(bridge.shouldUseMixTorrents(inlineDefault), true);
+
+  const inlineNoMixTor = bridge.parseConfig('langs=en,tr&mix=1&tor=1&torm=inline&mixtor=0');
+  assert.equal(inlineNoMixTor.mixTor, false);
+  assert.equal(bridge.shouldUseMixTorrents(inlineNoMixTor), false);
+
+  const torOffWithMixTor = bridge.parseConfig('langs=en,tr&mix=1&tor=0&torm=hub&mixtor=1');
+  assert.equal(torOffWithMixTor.mixTor, true);
+  assert.equal(bridge.shouldUseMixTorrents(torOffWithMixTor), false);
+
+  assert.equal(bridge.shouldUseMixTorrents({ torOn: true, torMode: 'hub' }), false);
+  assert.equal(bridge.shouldUseMixTorrents({ torOn: true, torMode: 'both' }), true);
+});
+
 test('short-episode severe duration mismatch, NetMirror limit-video HLS detection, and prefix/spinoff title guards prevent wrong-show leaks', () => {
   // 1. Short webisode (3 min = 180s): 45-min main series (2708s) and 10-min limit video (600s) are hard-rejected even as sole candidates
   const evMain = bridge.evaluateDurationAnomaly(2708, 180, null, true);

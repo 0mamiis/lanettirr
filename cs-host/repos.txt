@@ -17,3 +17,4 @@ https://raw.githubusercontent.com/GitLatte/Sinetech/main/repo.json
 https://raw.githubusercontent.com/re-cox/cloudstream-dizi-repo/main/repo.json
 https://raw.githubusercontent.com/baristomruk-max/BTVault/main/repo.json
 https://raw.githubusercontent.com/Jung1330/StreamTest/main/repo.json
+https://raw.githubusercontent.com/Wiojelt/WioKids/main/repo.json

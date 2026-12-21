@@ -976,7 +976,6 @@ const EN_REPOS = [
   'https://raw.githubusercontent.com/KhooLy/nuvio-providers/master/manifest.json',
   'https://raw.githubusercontent.com/phuanh004/direct-streams-providers/main/manifest.json',
   'https://raw.githubusercontent.com/flix-dlp/All-in-One-Nuvio/main/manifest.json',
-  'https://raw.githubusercontent.com/davybrieu/vixeo-providers/main/manifest.json',
   'https://raw.githubusercontent.com/itsmeadarsh2008/Streamline/main/manifest.json',
   'https://raw.githubusercontent.com/Wiojelt/Nuvio-Addons/main/manifest.json',
   'https://raw.githubusercontent.com/hihihihihiiray/nuvio-plugins/main/manifest.json',
@@ -988,6 +987,8 @@ const EN_REPOS = [
   'https://raw.githubusercontent.com/TheARCreactorGUY/Plugins/main/manifest.json',
   'https://raw.githubusercontent.com/kotlinsyd/PlugX/main/manifest.json',
   'https://raw.githubusercontent.com/justemir84/nuvio-dexter-plugin/main/manifest.json',
+  'https://raw.githubusercontent.com/Dazaike/nuvio-yosu/main/manifest.json',
+  'https://raw.githubusercontent.com/justemir84/justiesel-84/main/manifest.json',
 ];
 export const EN_TORRENT_FILTER_RE = /(?:\b(?:torrentio|yts|torrastream|filmestorrent|cpasbien|1337x|piratebay|eztv|nyaa|usenet|kickass|rarbg)\b|(?<!no)torrent)/i;
 export const EN_BLOCKED_PROVIDER_RE = /^(?:(?:ms-)?cineshine|myflixer-extractor|.+-extractor)$/i;

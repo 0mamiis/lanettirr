@@ -243,6 +243,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const mixOn = effectiveMixOn ? 'checked' : '';
   const mixSyncOn = cfg.mixSync !== false ? 'checked' : '';
   const mixP2pOn = cfg.mixP2pEqual ? 'checked' : '';
+  const torModeForMix = (cfg.torMode === 'hub' || cfg.torMode === 'inline') ? cfg.torMode : 'both';
+  const mixTorInit = typeof cfg.mixTor === 'boolean' ? cfg.mixTor : (torModeForMix !== 'hub');
+  const mixTorOn = mixTorInit ? 'checked' : '';
   const liveTvOn = cfg.liveTv !== false ? 'checked' : '';
   const ltvAllInit = Boolean(cfg.ltvAll);
   const ktOn = cfg.kickTwitch !== false ? 'checked' : '';
@@ -1812,6 +1815,13 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                     '</div>' +
                     '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="mixSyncOn" ' + mixSyncOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
                   '</label>' +
+                  '<label class="mix-row mix-row-sep" for="mixTorOn">' +
+                    '<div class="mix-info">' +
+                      '<span class="lim-title" data-i18n="mixTorTitle">' + esc(tr('mixTorTitle')) + '</span>' +
+                      '<span class="lim-hint" data-i18n="mixTorHint">' + esc(tr('mixTorHint')) + '</span>' +
+                    '</div>' +
+                    '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="mixTorOn" ' + mixTorOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                  '</label>' +
                   '<label class="mix-row mix-row-sep" for="mixP2pOn">' +
                     '<div class="mix-info">' +
                       '<span class="lim-title" data-i18n="mixP2pTitle">' + esc(tr('mixP2pTitle')) + '</span>' +
@@ -2485,6 +2495,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const TOR_SOURCES = ' + safeScriptJson(torSources) + ';' +
     'const OFF_TOR_INIT = ' + safeScriptJson(offTorInit) + ';' +
     'let torMode = ' + safeScriptJson(torModeInit) + ';' +
+    'let mixTorUserTouched = ' + safeScriptJson(mixTorInit !== (torModeInit !== 'hub')) + ';' +
     'let trCatLangMode = ' + safeScriptJson(trCatLangModeInit) + ';' +
     'let trCatLang = ' + safeScriptJson(trCatLangInit) + ';' +
     'let offCatSet = new Set(' + safeScriptJson(offCatInit) + ');' +
@@ -2822,6 +2833,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const mixLangChips = document.getElementById("mixLangChips");' +
     'const mixQualChips = document.getElementById("mixQualChips");' +
     'const mixSyncOnEl = document.getElementById("mixSyncOn");' +
+    'const mixTorOnEl = document.getElementById("mixTorOn");' +
     'const mixP2pOnEl = document.getElementById("mixP2pOn");' +
     'const mixModeHint = document.getElementById("mixModeHint");' +
     'const mixSingleLangWarn = document.getElementById("mixSingleLangWarn");' +
@@ -3831,6 +3843,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const mBy = (mixBySel && mixBySel.value) || "qual";' +
     '  const mAud = (mixAudSel && mixAudSel.value) || "audio";' +
     '  const mSync = mixSyncOnEl ? mixSyncOnEl.checked : true;' +
+    '  const mTor = mixTorOnEl ? mixTorOnEl.checked : (torMode !== "hub");' +
     '  const mP2p = !!(mixP2pOnEl && mixP2pOnEl.checked);' +
     '  const mLangs = [...mixLangsSet].filter(c => ls.includes(c));' +
     '  const mQuals = getOrderedMixQuals();' +
@@ -3846,6 +3859,9 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '    parts.push("mixqs=" + mixQualScope);' +
     '    if (mixQualScope === "custom" && mQuals.length) parts.push("mixq=" + mQuals.join(","));' +
     '    if (!mSync) parts.push("mixsync=0");' +
+    '    const effTorModeForMix = (torOnEl && torOnEl.checked) ? torMode : "both";' +
+    '    const defMixTor = (effTorModeForMix === "inline" || effTorModeForMix === "both");' +
+    '    if (mTor !== defMixTor) parts.push("mixtor=" + (mTor ? "1" : "0"));' +
     '    if (mP2p) parts.push("mixp2p=1");' +
     '  }' +
     '  const ltvOn = !liveTvOnEl || liveTvOnEl.checked;' +
@@ -3919,7 +3935,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbauto: failoverAuto, fbto: fbVal, to: toVal, ltv: ltvOn, ltvall: ltvAllOn, kt: ktOnVal, ktall: ktAllOn, ktplats: selKtPlats, ltvcats: selLtvCats, offltv: [...offLtvSet], tor: torOnVal, torm: torMode, torms: torMinSeedVal, tordb: torDebridVal, tordbk: torDebridKeyVal, offtor: offTorList, torov: torOvState, trcat: trcOn, trcatl: selTrCats, trcatm: trCatLangMode, trcatlang: trCatLang, trcatj: trCatMerge, offcat: activeOffCat, rpdb: curRpdb, nodv: noDvVal, nohdr: noHdrVal, noremux: noRemuxVal, maxgb: maxGbVal, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixqs: mixQualScope, mixq: mQuals, mixsync: mSync, mixp2p: mP2p, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbauto: failoverAuto, fbto: fbVal, to: toVal, ltv: ltvOn, ltvall: ltvAllOn, kt: ktOnVal, ktall: ktAllOn, ktplats: selKtPlats, ltvcats: selLtvCats, offltv: [...offLtvSet], tor: torOnVal, torm: torMode, torms: torMinSeedVal, tordb: torDebridVal, tordbk: torDebridKeyVal, offtor: offTorList, torov: torOvState, trcat: trcOn, trcatl: selTrCats, trcatm: trCatLangMode, trcatlang: trCatLang, trcatj: trCatMerge, offcat: activeOffCat, rpdb: curRpdb, nodv: noDvVal, nohdr: noHdrVal, noremux: noRemuxVal, maxgb: maxGbVal, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixqs: mixQualScope, mixq: mQuals, mixsync: mSync, mixtor: mTor, mixp2p: mP2p, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch (_e) {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -4112,7 +4128,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'function setTorEnabled(v) { if (torOnEl) torOnEl.checked = v; if (torOnPanelEl) torOnPanelEl.checked = v; if (secTorSettingsEl) secTorSettingsEl.classList.toggle("is-mix-off", !v); if (torSettingsBox) torSettingsBox.classList.toggle("hidden", !v); renderTorSources(); renderPreview(); syncOutputUrl(true); }' +
     'if (torOnEl) torOnEl.addEventListener("change", () => setTorEnabled(torOnEl.checked));' +
     'if (torOnPanelEl) torOnPanelEl.addEventListener("change", () => setTorEnabled(torOnPanelEl.checked));' +
-    'document.querySelectorAll(".seg button[data-tormode]").forEach(b => b.addEventListener("click", () => { torMode = (b.dataset.tormode === "inline" || b.dataset.tormode === "both") ? b.dataset.tormode : "hub"; document.querySelectorAll(".seg button[data-tormode]").forEach(x => x.classList.toggle("is-active", x.dataset.tormode === torMode)); if (torModeHint) { const hk = torMode === "inline" ? "torModeInlineHint" : (torMode === "both" ? "torModeBothHint" : "torModeHubHint"); torModeHint.dataset.i18n = hk; torModeHint.textContent = t(hk); } renderTorSources(); renderPreview(); syncOutputUrl(true); }));' +
+    'document.querySelectorAll(".seg button[data-tormode]").forEach(b => b.addEventListener("click", () => { torMode = (b.dataset.tormode === "inline" || b.dataset.tormode === "both") ? b.dataset.tormode : "hub"; if (!mixTorUserTouched && mixTorOnEl) mixTorOnEl.checked = (torMode !== "hub"); document.querySelectorAll(".seg button[data-tormode]").forEach(x => x.classList.toggle("is-active", x.dataset.tormode === torMode)); if (torModeHint) { const hk = torMode === "inline" ? "torModeInlineHint" : (torMode === "both" ? "torModeBothHint" : "torModeHubHint"); torModeHint.dataset.i18n = hk; torModeHint.textContent = t(hk); } renderTorSources(); renderPreview(); syncOutputUrl(true); }));' +
     'if (torAllOnBtn) torAllOnBtn.addEventListener("click", () => { offTorSet.clear(); renderTorSources(); syncOutputUrl(true); });' +
     'if (torAllOffBtn) torAllOffBtn.addEventListener("click", () => { TOR_SOURCES.forEach(s => offTorSet.add(s.id)); renderTorSources(); syncOutputUrl(true); });' +
     'ltvCatInputs.forEach(inp => inp.addEventListener("change", () => { const lb = inp.closest(".trcat-chip"); if (lb) lb.classList.toggle("is-on", inp.checked); syncOutputUrl(true); }));' +
@@ -4133,6 +4149,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (hubSortSel) hubSortSel.value = "code_asc";' +
     '  torMode = "both";' +
     '  mixScope = "all";' +
+    '  if (mixTorOnEl) mixTorOnEl.checked = true;' +
+    '  mixTorUserTouched = false;' +
     '  if (mixP2pOnEl) mixP2pOnEl.checked = true;' +
     '  let labelKey = "presetCinema4k";' +
     '  if (kind === "cinema4k") {' +
@@ -4362,6 +4380,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'if (mixOnQuickEl) mixOnQuickEl.addEventListener("change", () => { if (mixOnEl) mixOnEl.checked = mixOnQuickEl.checked; syncControlStates(); renderPreview(); syncOutputUrl(true); });' +
     'if (mixOnlyOnEl) mixOnlyOnEl.addEventListener("change", () => { syncControlStates(); renderPreview(); syncOutputUrl(true); });' +
     'if (mixSyncOnEl) mixSyncOnEl.addEventListener("change", () => { syncOutputUrl(true); });' +
+    'if (mixTorOnEl) mixTorOnEl.addEventListener("change", () => { mixTorUserTouched = true; syncOutputUrl(true); });' +
     'if (mixP2pOnEl) mixP2pOnEl.addEventListener("change", () => { syncOutputUrl(true); });' +
     'if (mixBySel) mixBySel.addEventListener("change", () => { syncOutputUrl(true); });' +
     'if (mixAudSel) mixAudSel.addEventListener("change", () => { syncOutputUrl(true); });' +
@@ -5119,6 +5138,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (s.mixqs === "all" || s.mixqs === "custom") mixQualScope = s.mixqs;' +
     '      if (Array.isArray(s.mixq)) mixQualsSet = new Set(s.mixq);' +
     '      if (typeof s.mixsync === "boolean" && mixSyncOnEl) mixSyncOnEl.checked = s.mixsync;' +
+    '      if (typeof s.mixtor === "boolean" && mixTorOnEl) { mixTorOnEl.checked = s.mixtor; const rTm = (s.torm === "hub" || s.torm === "inline" || s.torm === "both") ? s.torm : torMode; mixTorUserTouched = (s.mixtor !== (rTm !== "hub")); }' +
     '      if (typeof s.mixp2p === "boolean" && mixP2pOnEl) mixP2pOnEl.checked = s.mixp2p;' +
     '      if (typeof s.ltv === "boolean" && liveTvOnEl) { liveTvOnEl.checked = s.ltv; if (liveTvOnAltEl) liveTvOnAltEl.checked = s.ltv; if (ltvSettingsBodyEl) ltvSettingsBodyEl.classList.toggle("hidden", !s.ltv); }' +
     '      if (typeof s.ltvall === "boolean") ltvAllOn = s.ltvall;' +

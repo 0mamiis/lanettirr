@@ -297,6 +297,14 @@
       {
         "name": "Ivadz PT-BR",
         "url": "https://raw.githubusercontent.com/Ivadzf/ivadz-nuvio-repo/main/manifest.json"
+      },
+      {
+        "name": "Saimuel PT-BR",
+        "url": "https://raw.githubusercontent.com/saimuelbr/saimuel-nuvio-repo/main/manifest.json"
+      },
+      {
+        "name": "Liet Nuvio PT-BR",
+        "url": "https://raw.githubusercontent.com/lawlietbr/liet-nuvio/main/manifest.json"
       }
     ],
     "cs3Repos": [
@@ -816,13 +824,8 @@
     "name": "Macarca",
     "native": "Magyar",
     "flag": "🇭🇺",
-    "kind": "nuvio",
-    "repos": [
-      {
-        "name": "Magyar Nuvio",
-        "url": "https://raw.githubusercontent.com/Player798xy/nuvio-magyar-plugin/main/manifest.json"
-      }
-    ],
+    "kind": "enhub_subset",
+    "repos": [],
     "cs3Repos": [
       {
         "name": "AllForU HU CS3",
