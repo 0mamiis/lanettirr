@@ -4148,7 +4148,10 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const setQuals = (arr) => { const s = new Set(arr); qInputs.forEach(i => { i.checked = s.has(i.value); }); };' +
     '  if (hubSortSel) hubSortSel.value = "code_asc";' +
     '  torMode = "both";' +
+    '  document.querySelectorAll(".seg button[data-tormode]").forEach(x => x.classList.toggle("is-active", x.dataset.tormode === torMode));' +
+    '  if (torModeHint) { torModeHint.dataset.i18n = "torModeBothHint"; torModeHint.textContent = t("torModeBothHint"); }' +
     '  mixScope = "all";' +
+    '  mixQualScope = "all";' +
     '  if (mixTorOnEl) mixTorOnEl.checked = true;' +
     '  mixTorUserTouched = false;' +
     '  if (mixP2pOnEl) mixP2pOnEl.checked = true;' +

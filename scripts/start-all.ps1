@@ -348,7 +348,8 @@ function Test-LocalPort([int]$p) {
 while ($true) {
     Start-Sleep -Seconds 8
     if (-not (Test-Path -LiteralPath $SpecFile)) { break }
-    try { $specs = @(Get-Content -LiteralPath $SpecFile -Raw | ConvertFrom-Json) } catch { continue }
+    # Windows PowerShell 5.1 emits a JSON array as one object; ForEach-Object unrolls it into services.
+    try { $specs = @(Get-Content -LiteralPath $SpecFile -Raw | ConvertFrom-Json | ForEach-Object { $_ }) } catch { continue }
     $changed = $false
     foreach ($s in $specs) {
         $alive = $false
@@ -376,7 +377,8 @@ while ($true) {
                         $plist.Add([PSCustomObject]@{ name = [string]$s.name; port = [int]$s.port; pid = [int]$s.pid; startedAt = (Get-Date).ToString("o") })
                     }
                 }
-                $pf.processes = @($plist)
+                # @() around a generic list throws in Windows PowerShell 5.1.
+                $pf.processes = $plist.ToArray()
                 $pf.updatedAt = (Get-Date).ToString("o")
                 ($pf | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath $PidFile -Encoding UTF8
             }

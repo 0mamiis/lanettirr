@@ -21,6 +21,7 @@ const MAX_LIFETIME_DIAG_EVENTS = 80;
 const PROXY_ERR_DEDUP_WINDOW_MS = 60 * 1000;
 const MAX_PROXY_ERR_DEDUP_KEYS = 64;
 const STATE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const UNSENT_PERIOD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const STATE_DEBOUNCE_MS = 1500;
 const NOTIF_STARTUP_DELAY_MS = 45 * 1000;
 const NOTIF_POLL_MS = 30 * 60 * 1000;
@@ -136,6 +137,24 @@ function getPlatformString() {
   return process.platform;
 }
 
+// Windows antivirus or indexers can hold the target for a moment, which fails the rename.
+function replaceFileSync(tmpPath, targetPath, payload) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.renameSync(tmpPath, targetPath);
+      return;
+    } catch (err) {
+      if (!err || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10 * (attempt + 1));
+    }
+  }
+  try {
+    fs.writeFileSync(targetPath, payload, 'utf8');
+  } finally {
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }
+}
+
 function sanitizeNotificationItem(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const id = typeof raw.id === 'string' ? raw.id.trim().slice(0, 64) : '';
@@ -213,6 +232,9 @@ function createTelemetryManager(opts = {}) {
   let period = makeMetricBucket();
   const lifetimeDiagEvents = [];
   let periodDiagEvents = [];
+  // Data being uploaded right now; still unsent until the server accepts it.
+  let sentPeriod = null;
+  let sentDiagEvents = null;
   const recentProxyErrs = new Map();
   const proxyErrDedupWindowMs = Number.isFinite(opts.proxyErrDedupWindowMs) && opts.proxyErrDedupWindowMs >= 0
     ? opts.proxyErrDedupWindowMs
@@ -272,7 +294,7 @@ function createTelemetryManager(opts = {}) {
         items: notifItems.slice(0, MAX_CACHED_NOTIFICATIONS),
       }, null, 2);
       fs.writeFileSync(tmp, payload, 'utf8');
-      fs.renameSync(tmp, notifFilePath);
+      replaceFileSync(tmp, notifFilePath, payload);
     } catch {}
   }
 
@@ -452,7 +474,42 @@ function createTelemetryManager(opts = {}) {
       providerErrors: Object.assign({}, metrics.providerErrors),
       muxEvents: Object.assign({}, metrics.muxEvents),
       recentEvents: lifetimeDiagEvents.slice(-MAX_LIFETIME_DIAG_EVENTS),
+      unsent: getPersistedState().consent === false ? undefined : buildUnsentSnapshot(),
     };
+  }
+
+  // What the next upload still has to carry, including an upload that has not been accepted yet.
+  function buildUnsentSnapshot() {
+    const bucket = makeMetricBucket();
+    if (sentPeriod) mergeMetricBuckets(bucket, sentPeriod);
+    mergeMetricBuckets(bucket, period);
+    return {
+      period: bucket,
+      diagEvents: (sentDiagEvents || []).concat(periodDiagEvents).slice(-MAX_PERIOD_DIAG_EVENTS),
+    };
+  }
+
+  function discardUnsent() {
+    period = makeMetricBucket();
+    periodDiagEvents = [];
+    sentPeriod = null;
+    sentDiagEvents = null;
+    recentProxyErrs.clear();
+  }
+
+  function restoreUnsent(unsent, ageMs) {
+    if (!unsent || !unsent.period || ageMs > UNSENT_PERIOD_MAX_AGE_MS) return;
+    if (getPersistedState().consent === false) return;
+    try {
+      mergeMetricBuckets(period, unsent.period);
+    } catch {
+      period = makeMetricBucket();
+    }
+    if (Array.isArray(unsent.diagEvents)) {
+      periodDiagEvents = unsent.diagEvents
+        .filter((ev) => ev && typeof ev.t === 'string' && typeof ev.kind === 'string')
+        .slice(-MAX_PERIOD_DIAG_EVENTS);
+    }
   }
 
   function loadPersistedRingState() {
@@ -464,7 +521,10 @@ function createTelemetryManager(opts = {}) {
       const savedAt = Number(data.savedAt);
       if (!Number.isFinite(savedAt) || savedAt <= 0) return;
       const ageMs = Date.now() - savedAt;
-      if (ageMs > STATE_MAX_AGE_MS || ageMs < -60 * 1000) return;
+      if (ageMs < -60 * 1000) return;
+      // Unsent upload data outlives the short-lived bug report ring: uploads are a day apart.
+      restoreUnsent(data.unsent, ageMs);
+      if (ageMs > STATE_MAX_AGE_MS) return;
       if (Number.isFinite(data.hubRequests) && data.hubRequests > 0) {
         metrics.hubRequests = Math.round(data.hubRequests);
       }
@@ -528,7 +588,11 @@ function createTelemetryManager(opts = {}) {
     try {
       await fs.promises.mkdir(dir, { recursive: true });
       await fs.promises.writeFile(tmpPath, payload, 'utf8');
-      await fs.promises.rename(tmpPath, stateFilePath);
+      try {
+        await fs.promises.rename(tmpPath, stateFilePath);
+      } catch {
+        replaceFileSync(tmpPath, stateFilePath, payload);
+      }
       return true;
     } catch {
       try { await fs.promises.unlink(tmpPath); } catch {}
@@ -572,8 +636,6 @@ function createTelemetryManager(opts = {}) {
     }, stateDebounceMs);
     if (typeof persistTimer.unref === 'function') persistTimer.unref();
   }
-
-  loadPersistedRingState();
 
   function getIngestConfig() {
     return resolveIngestUrl(ingestOverride);
@@ -630,6 +692,9 @@ function createTelemetryManager(opts = {}) {
     return { consent, consentAt, lastTelemetryAt };
   }
 
+  // Runs after the consent helpers exist: restoring unsent upload data depends on them.
+  loadPersistedRingState();
+
   function incrementBoundedMap(mapObj, kind) {
     const key = String(kind || 'unknown').trim().slice(0, 48) || 'unknown';
     if (Object.prototype.hasOwnProperty.call(mapObj, key)) {
@@ -647,11 +712,13 @@ function createTelemetryManager(opts = {}) {
       if (c === 'nuvio' || c === 'stremio' || c === 'cs3') b.byClient[c] += 1;
       if (mt) b.mediaTypes[mt] += 1;
     }
+    schedulePersistRingState();
   }
 
   function recordConfigureView() {
     metrics.configureViews += 1;
     period.configureViews += 1;
+    schedulePersistRingState();
   }
 
   function recordHubRequest({ slug, ms, streamCount, ok, mediaType } = {}) {
@@ -694,6 +761,7 @@ function createTelemetryManager(opts = {}) {
         b.featureRequests[key] = n;
       }
     }
+    schedulePersistRingState();
   }
 
   function recordStreamProvider(provider, count = 1) {
@@ -707,6 +775,7 @@ function createTelemetryManager(opts = {}) {
         b.streamProviders[key] = n;
       }
     }
+    schedulePersistRingState();
   }
 
   function recordProviderError(kind) {
@@ -977,8 +1046,6 @@ function createTelemetryManager(opts = {}) {
     if (typeof fetchImpl !== 'function') return { ok: false, skipped: 'no_fetch' };
 
     telemetryInFlight = true;
-    let sentPeriod = null;
-    let sentDiagEvents = null;
     const restoreSwapped = () => {
       if (sentPeriod) {
         mergeMetricBuckets(period, sentPeriod);
@@ -992,6 +1059,8 @@ function createTelemetryManager(opts = {}) {
     try {
       const installId = ensureInstallId();
       const ffVer = await probeFfmpegVersion();
+      // The user may have opted out while ffmpeg was being probed.
+      if (getPersistedState().consent !== true) return { ok: false, skipped: 'no_consent' };
       sentPeriod = period;
       sentDiagEvents = periodDiagEvents;
       period = makeMetricBucket();
@@ -1020,6 +1089,10 @@ function createTelemetryManager(opts = {}) {
         const now = Date.now();
         memLastTelemetryAt = now;
         try { writeSavedPrefs({ installId, lastTelemetryAt: now }); } catch {}
+        // Forget the accepted data on disk too, so a restart does not upload it again.
+        sentPeriod = null;
+        sentDiagEvents = null;
+        await flushPersistedState().catch(() => {});
         try {
           if (typeof res.json === 'function') {
             const body = await res.json();
@@ -1058,6 +1131,11 @@ function createTelemetryManager(opts = {}) {
     } catch (err) {
       persisted = false;
       console.error('[TELEMETRY] Failed to persist consent to disk:', err && err.message ? err.message : err);
+    }
+    // Nothing recorded before an opt-out, or during the opted-out time, may be uploaded.
+    if (consent === false || prev.consent === false) {
+      discardUnsent();
+      flushPersistedState().catch(() => {});
     }
     if (consentTimer) {
       clearTimeout(consentTimer);

@@ -435,6 +435,15 @@ export async function testDohResolver(mode, testHost = 'api.themoviedb.org', cus
   };
 }
 
+function dnsCacheKey(host) {
+  const dohMode = getDohMode();
+  return dohMode + '|' + (dohMode === 'custom' ? getDohCustomUrl() : '') + '|' + host;
+}
+function isUnresolvedHost(rawHost) {
+  const host = String(rawHost || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
+  return Boolean(pinnedDnsCache.get(dnsCacheKey(host))?.unresolved);
+}
+
 export async function resolvePublicHost(rawHost) {
   const host = String(rawHost || '').replace(/^\[|\]$/g, '').replace(/\.+$/, '').toLowerCase();
   if (isBlockedHostname(host)) return null;
@@ -445,8 +454,7 @@ export async function resolvePublicHost(rawHost) {
   }
   const now = Date.now();
   const dohMode = getDohMode();
-  const dohCustom = dohMode === 'custom' ? getDohCustomUrl() : '';
-  const cacheKey = dohMode + '|' + dohCustom + '|' + host;
+  const cacheKey = dnsCacheKey(host);
   const cached = pinnedDnsCache.get(cacheKey);
   if (cached && now < cached.exp) return cached.val;
   const inflight = pinnedDnsInflight.get(cacheKey);
@@ -486,7 +494,7 @@ export async function resolvePublicHost(rawHost) {
       while (pinnedDnsCache.size > 512) pinnedDnsCache.delete(pinnedDnsCache.keys().next().value);
       return val;
     } catch {
-      pinnedDnsCache.set(cacheKey, { val: null, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
+      pinnedDnsCache.set(cacheKey, { val: null, unresolved: true, exp: Date.now() + PINNED_DNS_NEG_TTL_MS });
       while (pinnedDnsCache.size > 512) pinnedDnsCache.delete(pinnedDnsCache.keys().next().value);
       return null;
     } finally {
@@ -730,7 +738,11 @@ export async function pinnedFetch(rawUrl, opts = {}) {
       localChainAllowed = false;
       pinned = await resolvePublicHost(u.hostname);
     }
-    if (!pinned) throw Object.assign(new Error('forbidden target'), { status: 403 });
+    if (!pinned) {
+      // Both cases fail closed; only the report differs.
+      if (isUnresolvedHost(u.hostname)) throw Object.assign(new Error('dns lookup failed'), { status: 502 });
+      throw Object.assign(new Error('forbidden target'), { status: 403 });
+    }
     const res = await singlePinnedRequest(u, pinned, { ...opts, method: curMethod, body: curBody, headers: curHeaders, allowIncompleteChain: Boolean(opts.allowIncompleteChain), _isPublic: !startedLocal && !isLocalHop });
     if (opts.redirect === 'manual') return res;
     if (res.status >= 300 && res.status < 400) {

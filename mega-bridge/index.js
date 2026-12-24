@@ -2624,7 +2624,7 @@ const telemetry = createTelemetryManager({
       failover: Boolean(c.failover),
       failoverAuto: Boolean(c.failoverAuto),
       hubSeq: Boolean(c.hubSeq),
-      timeoutSec: Number.isInteger(c.timeoutSec) ? clampInt(c.timeoutSec, 10, NUVIO_MAX_SCRAPE_SEC, DEFAULT_TIMEOUT_SEC) : DEFAULT_TIMEOUT_SEC,
+      timeoutSec: Number.isInteger(c.timeoutSec) ? Math.max(10, Math.min(NUVIO_MAX_SCRAPE_SEC, c.timeoutSec)) : DEFAULT_TIMEOUT_SEC,
       autoUpdate: Boolean(loadAutoUpdatePref()),
       lanAccess: Boolean(loadLanAccessPref()),
       autoStart: Boolean(loadAutoStartPref()),
@@ -4399,13 +4399,18 @@ async function loadAll() {
     }
   });
 
+  // Only a broad failure means a fetch problem: one dead repo must not freeze the list.
+  const failedManifests = manifests.filter(r => r.status === 'rejected' || !r.value.parsed).length;
+  const degraded = failedManifests * 2 >= manifests.length
+    || loaded.length === 0 || loaded.length < loadQueue.length / 2;
+
   // Add TR Hub as a direct local upstream provider (CS3 + all TR Nuvio repos)
   loaded.push(buildTrHubProvider());
   loaded.push(build111477Provider());
 
   console.log(`\n  🎬  ${loaded.length} providers ready\n`);
 
-  return { loaded, meta: buildStremioMeta(loaded) };
+  return { loaded, meta: buildStremioMeta(loaded), degraded };
 }
 
 function buildTrHubProvider() {
@@ -4570,6 +4575,12 @@ function isSafePublicStreamUrl(rawUrl) {
   }
   return true;
 }
+// Accepts "👤 42", "Seeders: 1,234" and "42 seeds". Thousands separators are part of the number.
+function parseSeedCount(text) {
+  const m = String(text || "").match(/(?:👤|👥|\bseed(?:er)?s?\b\s*[:=]?)\s*(\d{1,3}(?:,\d{3})+|\d+)(?![.,]?\d)|(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d+)\s*seed(?:er)?s?\b/iu);
+  const n = m ? Number(String(m[1] || m[2]).replace(/,/g, "")) : 0;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 function parseCustomStremioStreams(rawStreams, item, opts = {}) {
   const list = Array.isArray(rawStreams) ? rawStreams.slice(0, 40) : [];
   const label = String((item && item.name) || "Stremio").trim().slice(0, 60);
@@ -4628,7 +4639,7 @@ function parseCustomStremioStreams(rawStreams, item, opts = {}) {
           url: "http://127.0.0.1:" + portNum + "/tor-stream/" + tok,
           quality,
           ...(size ? { size, _torSizeStr: size } : {}),
-          ...(function(){ const sm2 = rawTitle.match(/(?:👤|👥|seed(?:er)?s?s*[:=]?s*)(d+)|(d+)s*seed(?:er)?s?/i); const n = sm2 ? Number(sm2[1] || sm2[2]) : 0; return Number.isFinite(n) && n > 0 ? { _torSeeds: n } : {}; })(),
+          ...(function(){ const n = parseSeedCount(rawTitle); return n > 0 ? { _torSeeds: n } : {}; })(),
           _isTorHttp: true,
           _isTorrent: true,
           _latencyMs: 250,
@@ -4748,6 +4759,9 @@ function buildStremioMeta(loaded) {
 }
 // ─── Cache management ─────────────────────────────────────────────────────────
 let enProvidersLoaded = false;
+const PROVIDER_RELOAD_RETRY_MS = 60000;
+const PROVIDER_RELOAD_RETRY_MAX_MS = 30 * 60000;
+let providerReloadFailures = 0;
 async function ensureProviders(opts = {}) {
   const needEn = opts.needEn !== false;
   if (!needEn) {
@@ -4758,23 +4772,35 @@ async function ensureProviders(opts = {}) {
     return;
   }
   if (enProvidersLoaded && providers && (Date.now() - lastLoad) < CACHE_TTL_MS) return;
-  if (loadPromise) return loadPromise;
+  // A usable but expired list is refreshed in the background: a full reload takes long enough
+  // on phones to push the request that triggered it past the client timeout.
+  const hasUsableList = Boolean(enProvidersLoaded && providers && providers.length > 5);
+  if (loadPromise) return hasUsableList ? undefined : loadPromise;
+
+  const keepListAndRetry = (why) => {
+    const retryMs = Math.min(PROVIDER_RELOAD_RETRY_MS * 2 ** providerReloadFailures++, PROVIDER_RELOAD_RETRY_MAX_MS);
+    console.warn('  Keeping the previous provider list (' + why + '), retrying in ' + Math.round(retryMs / 60000) + ' min.');
+    lastLoad = Date.now() - CACHE_TTL_MS + retryMs;
+  };
 
   loadPromise = loadAll()
-    .then(({ loaded, meta }) => {
+    .then(({ loaded, meta, degraded }) => {
+      loadPromise = null;
+      if (degraded && hasUsableList) { keepListAndRetry('degraded reload'); return; }
+      if (!degraded) providerReloadFailures = 0;
       providers   = loaded;
       stremioMeta = meta;
       enProvidersLoaded = loaded.length > 1;
       lastLoad    = loaded.length > 5 ? Date.now() : (Date.now() - CACHE_TTL_MS + 30000);
-      loadPromise = null;
     })
     .catch((e) => {
       console.error('Fatal load error:', e.message);
-      if (!providers || !providers.length) { providers = [buildTrHubProvider()]; stremioMeta = buildStremioMeta(providers); }
       loadPromise = null;
+      if (hasUsableList) { keepListAndRetry(e.message); return; }
+      if (!providers || !providers.length) { providers = [buildTrHubProvider()]; stremioMeta = buildStremioMeta(providers); }
     });
 
-  return loadPromise;
+  return hasUsableList ? undefined : loadPromise;
 }
 
 // ─── Parse Stremio ID ─────────────────────────────────────────────────────────
@@ -5358,7 +5384,18 @@ function makeDynCs3Provider(p, code) {
 }
 async function getProvidersForLangs(langs, disabledRepos = [], opts = {}) {
   const want = new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()));
-  await ensureProviders({ needEn: langsNeedEnRepos([...want]) });
+  let timedOut = false;
+  const bounded = async (prom) => {
+    if (!Number.isFinite(opts?.deadlineAt)) return prom;
+    const pending = Symbol("pending");
+    Promise.resolve(prom).catch(() => {});
+    // At least 1 ms so work that is already done still wins after the deadline.
+    const v = await raceWithTimeout(prom, Math.max(1, opts.deadlineAt - Date.now()), pending);
+    if (v !== pending) return v;
+    timedOut = true;
+    return undefined;
+  };
+  await bounded(ensureProviders({ needEn: langsNeedEnRepos([...want]) }));
   const out = [];
   const seenById = new Map();
   const addP = (p) => {
@@ -5376,7 +5413,8 @@ async function getProvidersForLangs(langs, disabledRepos = [], opts = {}) {
     if (k) seenById.set(k, wrapped);
     out.push(wrapped);
   };
-  for (const p of (providers || [])) {
+  const baseList = (providers && providers.length) ? providers : (timedOut ? [buildTrHubProvider()] : []);
+  for (const p of baseList) {
     if (p.meta?.id === "trhub") { if (want.has("tr")) addP(p); }
     else if (want.has("en") && scraperMatchesLang(p.meta, "en")) {
       const pLs = scraperLangs(p.meta);
@@ -5394,8 +5432,15 @@ async function getProvidersForLangs(langs, disabledRepos = [], opts = {}) {
   }
   const extraCodes = [...want].filter(c => LANG_CATALOG[c] && LANG_CATALOG[c].kind === "nuvio");
   if (extraCodes.length) {
-    const extraLists = await runPool(extraCodes, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 4, loadLangProviders);
-    for (const list of extraLists) for (const p of list) addP(p);
+    const extraLists = extraCodes.map(code => {
+      const hit = langProviderCache.get(code);
+      return hit && Date.now() - hit.t < CACHE_TTL_MS ? hit.list : null;
+    });
+    const missing = extraCodes.map((code, i) => [code, i]).filter(([, i]) => !extraLists[i]);
+    if (missing.length) {
+      await bounded(runPool(missing, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 4, async ([code, i]) => { extraLists[i] = await loadLangProviders(code); }));
+    }
+    for (const list of extraLists) for (const p of (list || [])) addP(p);
   }
   const dynCs3Langs = [...want].filter(c => c !== "tr" && LANG_CATALOG[c] && Array.isArray(LANG_CATALOG[c].cs3Repos) && LANG_CATALOG[c].cs3Repos.length);
   if (dynCs3Langs.length) {
@@ -5413,6 +5458,7 @@ async function getProvidersForLangs(langs, disabledRepos = [], opts = {}) {
   if (wantCustomStremio) {
     for (const cp of getCustomStremioProviders()) addP(cp);
   }
+  if (timedOut) out._partial = true;
   return out;
 }
 function resolveTrCatalogOpts(cfg, orderedLangs) {
@@ -6034,6 +6080,15 @@ function collectAudioLangCodes(s, fallbackLang, origLang = null) {
   return out;
 }
 
+// Torrent languages come from the listing text, which can name dubs the file does not contain. Until the file
+// itself has been probed, only the original language counts as present, so a real dub can still be merged in.
+function confirmedAudioBases(s, codes, origLang) {
+  const bases = (codes || []).map(c => String(c).slice(0, 2));
+  if (!s?._isTorrent || s._audioProbed) return new Set(bases);
+  const origBase = String(origLang || "en").toLowerCase().slice(0, 2);
+  return new Set(bases.filter(b => b === origBase));
+}
+
 function cleanProviderNameText(raw) {
   let t = String(raw || "").replace(/[\u200B-\u200F\u2060\uFE00-\uFE0F\uFEFF]/g, "").replace(/\p{Variation_Selector}/gu, "").replace(/\[\s*\]/g, " ").trim();
   t = t.replace(/\[([^\][\u00b7\u2022,|]+?)\s*[\u00b7\u2022,|][^\]]*\]/g, " $1 ");
@@ -6269,6 +6324,8 @@ function resolveHubMixOtherLangs(cfg, slug, orderedLangs) {
   return others;
 }
 
+const HUB_ENRICH_RESERVE_MS = 6000;
+const HUB_MIN_SCRAPE_MS = 8000;
 function computeHubRequestBudgets(nuvioScrapeSec, opts = {}) {
   const scrapeSec = Math.max(10, Math.min(Number(nuvioScrapeSec) || DEFAULT_TIMEOUT_SEC, NUVIO_MAX_SCRAPE_SEC));
   const isMix = Boolean(opts.isMix);
@@ -6291,7 +6348,13 @@ function computeHubRequestBudgets(nuvioScrapeSec, opts = {}) {
   const mixCollectBudgetMs = Math.min(maxMixCollectRem, desiredMixCollectMs);
   const seqDeadlineAt = Math.min(hardReqDeadlineAt - 500, hubStartMs + mixWorkCeilingMs + 1500);
   const seqWaitMs = Math.max(0, seqDeadlineAt - now);
+  // Outer bounds for cold or slow requests. They sit near the hard ceiling so a normal
+  // configured scrape is never shortened by them.
+  const scrapeDeadlineAt = hardReqDeadlineAt - HUB_ENRICH_RESERVE_MS;
+  const providerDeadlineAt = scrapeDeadlineAt - HUB_MIN_SCRAPE_MS;
   return {
+    scrapeDeadlineAt,
+    providerDeadlineAt,
     hardReqDeadlineAt,
     workCeilingMs,
     mixWorkCeilingMs,
@@ -6596,7 +6659,7 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg, runOpts = null) 
     if (hit2 && Date.now() - hit2.t < (hit2.partial ? 10000 : 90000)) return hit2.v;
     const cfgLangs = Array.isArray(effCfg.langs) && effCfg.langs.length ? effCfg.langs : ["en", "tr"];
     const includeCustomStremio = slug === "en" || (!cfgLangs.includes("en") && slug === cfgLangs[0]);
-    const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { fast: !!effCfg._mixFast, includeCustomStremio });
+    const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { fast: !!effCfg._mixFast, includeCustomStremio, deadlineAt: runOpts?.scrapeDeadlineAt });
     if (list && list._aborted) return { picked: [], allVerified: [], audioDonors: [], aborted: true };
     const parsedId = parseId(stType, sid);
     const expectedDurationSec = Number(list?._expectedDurationSec) || null;
@@ -6840,6 +6903,11 @@ function streamProviderName(s) {
   const parts = String(s?.name || "").split(/\s*[\u00b7\u2022]\s*/).map(x => x.trim()).filter(Boolean);
   return parts.length ? parts[parts.length - 1] : "";
 }
+// Real provider behind a stream. The last "·" segment of a display name is often a latency,
+// size or server label, so prefer the identity recorded by getStreams.
+function providerIdentity(s) {
+  return String(s?._provider || "") || cleanProviderNameText(s?.name) || streamProviderName(s);
+}
 function isBlacklisted(mediaKey, s) {
   if (!s) return false;
   const items = loadBlacklist();
@@ -6847,13 +6915,14 @@ function isBlacklisted(mediaKey, s) {
   const mk = normalizeMediaKey(mediaKey);
   const u = String(s.url || "").trim();
   const uNorm = normalizeBlacklistUrl(u);
-  const prov = streamProviderName(s).toLowerCase();
+  // Manual provider-only entries may hold either the real name or the label shown on a card.
+  const provs = [providerIdentity(s), streamProviderName(s)].map(x => x.toLowerCase()).filter(Boolean);
   for (const it of items) {
     const itMk = normalizeMediaKey(it.mediaKey);
     if (itMk !== "*" && itMk !== mk) continue;
     if (it.url) {
       if (u && (it.url === u || (uNorm && normalizeBlacklistUrl(it.url) === uNorm))) return true;
-    } else if (it.provider && prov && it.provider.toLowerCase() === prov) {
+    } else if (it.provider && provs.includes(it.provider.toLowerCase())) {
       return true;
     }
   }
@@ -8349,6 +8418,7 @@ async function probeTopMixCandidates(candidates, isTv, cfg, mediaKey = null, max
               if (m.durationSec > 30) s._durationSec = m.durationSec;
               if (Array.isArray(m.audioLangs) && m.audioLangs.length) {
                 s._audioLangs = m.audioLangs;
+                s._audioProbed = true;
                 if (mediaKey) recordCrossHubAudio(mediaKey, s, m.audioLangs);
               }
               if (Array.isArray(m.subLangs) && m.subLangs.length) s._subLangs = m.subLangs;
@@ -9451,7 +9521,9 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   const offTrNuvioIds = [...offSet].filter(k => k.startsWith("tr_nuvio_"));
   const offTrCs3Ids = [...offSet].filter(k => k.startsWith("tr_cs3_"));
   const trGroups = langs.includes("tr") && (offSet.has("tr_cs3") || offSet.has("tr_nuvio") || offTrNuvioIds.length || offTrCs3Ids.length || offPSet.size) ? await fetchTrHubGroups() : null;
-  const activeProviders = (await getProvidersForLangs(langs, disabledRepos, { includeCustomStremio: runOpts?.includeCustomStremio })).filter(p => {
+  const deadlineAt = Number.isFinite(runOpts?.deadlineAt) ? runOpts.deadlineAt : null;
+  const langProviders = await getProvidersForLangs(langs, disabledRepos, { includeCustomStremio: runOpts?.includeCustomStremio, deadlineAt: deadlineAt && deadlineAt - HUB_MIN_SCRAPE_MS });
+  const activeProviders = langProviders.filter(p => {
     if (p.meta?.id === "trhub") {
       if (offSet.has("tr_trhub") || (offSet.has("tr_cs3") && offSet.has("tr_nuvio"))) return false;
       return true;
@@ -9475,7 +9547,9 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   const rawTimeoutMs = Math.max(fastMode ? 7000 : 10000, Math.min(NUVIO_MAX_SCRAPE_SEC * 1000, (parseInt(timeoutSec, 10) || DEFAULT_TIMEOUT_SEC) * 1000));
   const isOnlyTrHub = activeProviders.length === 1 && activeProviders[0].meta?.id === "trhub";
   const trFloorMs = Math.max(rawTimeoutMs, 15000);
-  const baseTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 1500, 9000), 10500) : trFloorMs) : rawTimeoutMs;
+  const wantedTimeoutMs = isOnlyTrHub ? (fastMode ? Math.min(Math.max(rawTimeoutMs + 1500, 9000), 10500) : trFloorMs) : rawTimeoutMs;
+  const baseTimeoutMs = deadlineAt ? Math.min(wantedTimeoutMs, Math.max(3000, deadlineAt - Date.now())) : wantedTimeoutMs;
+  runOpts?.onScrapeBudget?.(Boolean(langProviders._partial) || baseTimeoutMs < wantedTimeoutMs);
   console.log(`🔍  ${mediaType} | ${tmdbId} | S${season??'-'}E${episode??'-'} | [${langs.join(",")}] | ${activeProviders.length} providers | to=${Math.round(baseTimeoutMs/1000)}s`);
 
   activeProviders.sort((a, b) => providerPriorityScore(a) - providerPriorityScore(b));
@@ -9636,7 +9710,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   }
 
   const streams = [];
-  let anyPartial = false;
+  let anyPartial = Boolean(langProviders._partial) || baseTimeoutMs < wantedTimeoutMs;
   const singleHub = (Array.isArray(langs) && langs.length === 1) ? String(langs[0]).toLowerCase() : null;
   const CODE_TO_EN = Object.assign({ tr: "Turkish" }, Object.fromEntries(LANGS.map(l => [l[2], l[0]])));
   const reqTitleNorm = requestedTitle ? String(requestedTitle).trim() : "";
@@ -9763,6 +9837,7 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
       const cleanNameFixed = stripConflictingRes(cleanName) || cleanName;
       const displayTitleFixed = stripConflictingRes(displayTitle) || displayTitle;
       const stream = {
+        _provider: provObj.meta?.id === 'trhub' ? (cleanProviderNameText(rawName) || providerName) : providerName,
         name  : resolution ? `${resolution} · ${langTag}${cleanNameFixed}` : `${langTag}${cleanNameFixed}`,
         title : `${langTag}${displayTitleFixed}`,
         description: `${langTag}${resolution ? resolution + ' · ' : ''}${displayTitleFixed}`,
@@ -9833,7 +9908,9 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   });
   console.log('  -> after dedupe: ' + unique.length + '\n');
   unique.all = streams;
-  const expectedDurSec = await expectedDurPromise;
+  const expectedDurSec = deadlineAt
+    ? await raceWithTimeout(expectedDurPromise, Math.max(300, deadlineAt - Date.now()), null)
+    : await expectedDurPromise;
   if (expectedDurSec > 60) unique._expectedDurationSec = expectedDurSec;
   if (info.originalLang) unique._origLang = info.originalLang;
   if (anyPartial) unique._partial = true;
@@ -9866,6 +9943,22 @@ function adminJson(res, status, data, opts = {}) {
 // ---- Mega HLS master: single card, quality + audio selectable in player ----
 const streamCache = new Map();
 const inflightStreams = new Map();
+// A request joining another caller's scrape keeps its own deadline.
+function boundByDeadline(prom, deadlineAt) {
+  if (!Number.isFinite(deadlineAt)) return prom;
+  return raceWithTimeout(prom, Math.max(1, deadlineAt + 1000 - Date.now()), Object.assign([], { _partial: true }));
+}
+const DEADLINE_JOIN_SLACK_MS = 2000;
+// A shortened scrape may only serve callers whose own deadline would shorten it about as much.
+// `shared` is a running or cached scrape: its deadline and, once known, whether it was cut.
+function canShareScrape(shared, deadlineAt) {
+  if (!Number.isFinite(shared.deadlineAt)) return true;
+  const mine = Number.isFinite(deadlineAt) ? deadlineAt : Infinity;
+  if (shared.deadlineAt >= mine - DEADLINE_JOIN_SLACK_MS) return true;
+  if (shared.cut !== null) return !shared.cut;
+  // Providers are still loading: share only if a full scrape clearly fits before its deadline.
+  return shared.deadlineAt - Date.now() >= Math.max(15000, shared.to * 1000) + DEADLINE_JOIN_SLACK_MS;
+}
 async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_TIMEOUT_SEC, disabledRepos = [], disabledProvs = [], runOpts = null) {
   const offKey = [...new Set((disabledRepos || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const offPKey = [...new Set((disabledProvs || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
@@ -9875,19 +9968,19 @@ async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = DEF
   const wantTo = parseInt(timeoutSec, 10) || DEFAULT_TIMEOUT_SEC;
   const fastMode = !!runOpts?.fast;
   const hitTtl = hit?.partial ? 10000 : 600000;
-  if (hit && Date.now() - hit.t < hitTtl && (hit.to || DEFAULT_TIMEOUT_SEC) >= wantTo && (!hit.fast || fastMode)) return hit.v;
+  if (hit && Date.now() - hit.t < hitTtl && (hit.to || DEFAULT_TIMEOUT_SEC) >= wantTo && (!hit.fast || fastMode) && canShareScrape(hit, runOpts?.deadlineAt)) return hit.v;
   for (const entry of inflightStreams.values()) {
-    if (entry.k === k && (!entry.fast || fastMode) && entry.to >= wantTo && (!fastMode || entry.to <= wantTo + 4)) {
-      return entry.prom;
+    if (entry.k === k && (!entry.fast || fastMode) && entry.to >= wantTo && (!fastMode || entry.to <= wantTo + 4) && canShareScrape(entry, runOpts?.deadlineAt)) {
+      return boundByDeadline(entry.prom, runOpts?.deadlineAt);
     }
   }
   const inflightKey = k + "|to=" + wantTo + "|f=" + (fastMode ? "1" : "0");
   const existing = inflightStreams.get(inflightKey);
-  if (existing) return existing.prom;
-  const entry = { k, to: wantTo, fast: fastMode, prom: null };
-  const prom = getStreams(type, id, langs, wantTo, disabledRepos, disabledProvs, runOpts).then(v => {
+  if (existing && canShareScrape(existing, runOpts?.deadlineAt)) return boundByDeadline(existing.prom, runOpts?.deadlineAt);
+  const entry = { k, to: wantTo, fast: fastMode, prom: null, deadlineAt: runOpts?.deadlineAt, cut: null };
+  const prom = getStreams(type, id, langs, wantTo, disabledRepos, disabledProvs, { ...runOpts, onScrapeBudget: (cut) => { entry.cut = cut; } }).then(v => {
     if (v && !v._aborted && (v.length > 0 || (v.all && v.all.length > 0))) {
-      streamCache.set(k, { t: Date.now(), to: wantTo, fast: fastMode, partial: Boolean(v._partial), v });
+      streamCache.set(k, { t: Date.now(), to: wantTo, fast: fastMode, partial: Boolean(v._partial), v, deadlineAt: entry.deadlineAt, cut: entry.cut });
       capMap(streamCache, IS_TERMUX ? 120 : IS_LOW_MEM ? 160 : 320);
     }
     return v;
@@ -13215,7 +13308,7 @@ async function handleHttpRequest(req, res) {
       if (effCfg.failover && picked.length) {
         planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
         const allVer = liveVerified;
-        const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
+        const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: providerIdentity(x), res: x._realRes || detectResolution(x.name) || "720p" });
         const slots = picked.map(prim => {
           const pRes = prim._realRes || detectResolution(prim.name) || "720p";
           const pRank = RES_RANK[pRes] ?? 3;
@@ -13414,7 +13507,7 @@ async function handleHttpRequest(req, res) {
         json(res, 200, payload);
         return seqWaitActualMs;
       };
-      const unrel = await isTmdbUnreleased(cleanId, stType, se, ep).catch(() => ({ unreleased: false, date: null }));
+      const unrel = await raceWithTimeout(isTmdbUnreleased(cleanId, stType, se, ep).catch(() => null), Math.min(8000, hubBudgets.providerDeadlineAt - Date.now()), null);
       if (unrel && unrel.unreleased) {
         console.log(`[UNRELEASED] ${slug} ${stType}|${sid} release=${unrel.date} -> 0 streams`);
         await sendOrdered([]);
@@ -13462,7 +13555,7 @@ async function handleHttpRequest(req, res) {
       const providerLangsForEnsure = slug === "mix"
         ? orderedLangs
         : (hubMixOtherLangs.length ? [slug, ...hubMixOtherLangs] : slug);
-      await ensureProviders({ needEn: langsNeedEnRepos(providerLangsForEnsure) });
+      await raceWithTimeout(ensureProviders({ needEn: langsNeedEnRepos(providerLangsForEnsure) }), hubBudgets.providerDeadlineAt - Date.now(), null);
       mediaKey = stType + "|" + sid;
       let picked = [];
       let allVerPool = [];
@@ -13475,7 +13568,7 @@ async function handleHttpRequest(req, res) {
           await sendOrdered([]);
           return;
         }
-        await ensureProviders({ needEn: langsNeedEnRepos(orderedLangs) });
+        await raceWithTimeout(ensureProviders({ needEn: langsNeedEnRepos(orderedLangs) }), hubBudgets.providerDeadlineAt - Date.now(), null);
         if (orderedLangs.length > 1) {
           syncDynamicCs3(orderedLangs, effCfg.disabledRepos, { async: true }).catch(() => {});
         }
@@ -13527,6 +13620,7 @@ async function handleHttpRequest(req, res) {
             const langCfg = (lc === "en") ? mixEnCfg : mixLangCfg;
             const entry = await getEnrichedHubStreams(stType, sid, lc, langCfg, {
               enrichDeadlineAt: mixRunBudgets.enrichDeadlineAt,
+              scrapeDeadlineAt: mixRunBudgets.scrapeDeadlineAt,
               collectAudioDonors: true,
             });
             if (entry) hubMap.set(lc, entry);
@@ -13603,7 +13697,7 @@ async function handleHttpRequest(req, res) {
         for (const vid of topVideos) {
           if (vid._isDead === true) continue;
           const vidCodes = collectAudioLangCodes(vid, vid._hubLang, vid._origLang || mixOrigLang);
-          const vidBases = new Set(vidCodes.map(c => c.slice(0, 2)));
+          const vidBases = confirmedAudioBases(vid, vidCodes, vid._origLang || mixOrigLang);
           const donorGroups = [];
           const seenDonorUrls = new Set();
           const seenDonorBases = new Set();
@@ -13640,12 +13734,13 @@ async function handleHttpRequest(req, res) {
         const otherMixCfg = shouldInjectHubMix ? buildMixScrapeCfg(otherMixBaseCfg) : otherMixBaseCfg;
         const curHubProm = getEnrichedHubStreams(stType, sid, slug, hubEffCfg, {
           enrichDeadlineAt: hubBudgets.enrichDeadlineAt,
+          scrapeDeadlineAt: hubBudgets.scrapeDeadlineAt,
           collectAudioDonors: shouldInjectHubMix,
         });
         const otherEntriesProm = shouldInjectHubMix
           ? runPool(hubMixOtherLangs, IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 4, async (lc) => [
               lc,
-              await getEnrichedHubStreams(stType, sid, lc, otherMixCfg, { enrichDeadlineAt: hubBudgets.enrichDeadlineAt }),
+              await getEnrichedHubStreams(stType, sid, lc, otherMixCfg, { enrichDeadlineAt: hubBudgets.enrichDeadlineAt, scrapeDeadlineAt: hubBudgets.scrapeDeadlineAt }),
             ])
           : Promise.resolve([]);
         const useHubMixTor = Boolean(shouldInjectHubMix && shouldUseMixTorrents(effCfg));
@@ -13706,7 +13801,7 @@ async function handleHttpRequest(req, res) {
           for (const bestVideo of allCands.slice(0, 3)) {
             if (!bestVideo || bestVideo._isDead === true) continue;
             const vidCodes = collectAudioLangCodes(bestVideo, bestVideo._hubLang, bestVideo._origLang || hubOrigLang);
-            const alreadyHasLang = vidCodes.some(c => c === slug || c.slice(0, 2) === slug.slice(0, 2));
+            const alreadyHasLang = confirmedAudioBases(bestVideo, vidCodes, bestVideo._origLang || hubOrigLang).has(slug.slice(0, 2));
             if (alreadyHasLang) break;
             const donors = pickAudioDonorsForLang(curDonorPool, slug, bestVideo.url, effCfg, bestVideo);
             if (donors.length) {
@@ -13765,7 +13860,7 @@ async function handleHttpRequest(req, res) {
       if (effCfg.failover && hasDirectPlayables) {
         planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
         const allVer = allVerPool.filter(x => x && !x._isMergedMux && !x._isTorrent);
-        const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
+        const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: providerIdentity(x), res: x._realRes || detectResolution(x.name) || "720p" });
         const slots = picked.map(prim => {
           if (prim._isMergedMux || prim._isTorrent) return [];
           const pRes = prim._realRes || detectResolution(prim.name) || "720p";
@@ -13819,9 +13914,12 @@ async function handleHttpRequest(req, res) {
       if (recordTelemetry) {
         telemetry.recordHubRequest({ slug, ms: hubWorkMs, streamCount: out.length, ok: true, mediaType: stType });
         if (slug === 'torrent') telemetry.recordFeatureRequest('torrent');
-        for (const sItem of out.slice(0, 12)) {
-          const pName = String(sItem?.provider || sItem?.name || '').split(/[\n·|]/)[0].trim();
-          if (pName) telemetry.recordStreamProvider(pName, 1);
+        for (let i = 0; i < Math.min(out.length, 12); i++) {
+          const src = picked[i];
+          const names = src?._isMergedMux
+            ? String(src._mergedTitle || '').split(' + ')
+            : [src?._isTorrent ? String(out[i]?.name || '').split(/[\n·|]/)[0] : providerIdentity(src)];
+          for (const n of names) if (n.trim()) telemetry.recordStreamProvider(n.trim(), 1);
         }
         if (hubWorkMs >= 8000 || out.length === 0) {
           telemetry.recordDiagEvent({ kind: out.length === 0 ? 'hub_empty' : 'hub_slow', slug, media: mediaKey, ms: hubWorkMs, msg: 'streams=' + out.length });
@@ -14019,7 +14117,7 @@ async function handleHttpRequest(req, res) {
         if (cfg.failover && hasDirectStremio) {
           planId = "p_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6);
           const allVer = liveVerified.filter(x => x && !x._isTorrent);
-          const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: streamProviderName(x), res: x._realRes || detectResolution(x.name) || "720p" });
+          const toCand = (x) => ({ url: x.url, headers: x.behaviorHints?.proxyHeaders?.request || {}, isHls: !!x._needsProxy || isLikelyHlsUrl(x.url), provider: providerIdentity(x), res: x._realRes || detectResolution(x.name) || "720p" });
           const slots = picked.map(prim => {
             if (prim._isTorrent) return [];
             const pRes = prim._realRes || detectResolution(prim.name) || "720p";
@@ -14361,6 +14459,11 @@ module.exports = {
   extractStremioManifestInfo,
   customStremioProviderId,
   buildCustomStremioStreamUrl,
+  getStreams,
+  getStreamsCached,
+  getProvidersForLangs,
+  langProviderCache,
+  REPOS,
   parseCustomStremioStreams,
   buildCustomStremioProvider,
   classifyProviderHealth,

@@ -44,8 +44,50 @@ function getTorrentStream() {
   return torrentStreamFn;
 }
 
-function createPieceFileStoreFactory(tmpDir, maxCacheBytes) {
-  return function PieceFileChunkStore(chunkLength, storeOpts) {
+// torrent-stream (1.2.x) never downloads a piece twice and exposes no API to forget one. Its
+// per-piece state lives in two arrays built with torrent.pieces.map() right after engine.torrent
+// is assigned, so capture them there. Returns a function that marks a piece as missing again.
+function attachPieceInvalidation(engine) {
+  let torrent = engine.torrent;
+  let pieces = null;
+  let reservations = null;
+  let PieceState = null;
+  Object.defineProperty(engine, "torrent", {
+    configurable: true,
+    enumerable: true,
+    get: () => torrent,
+    set(value) {
+      torrent = value;
+      const list = value && value.pieces;
+      if (!Array.isArray(list)) return;
+      list.map = function captureMap(fn, thisArg) {
+        const out = Array.prototype.map.call(list, fn, thisArg);
+        if (!pieces) {
+          pieces = out;
+          PieceState = out[0] && out[0].constructor;
+        } else {
+          reservations = out;
+          delete list.map;
+        }
+        return out;
+      };
+    },
+  });
+  return function invalidatePiece(index) {
+    if (!pieces || !reservations || !PieceState || !engine.bitfield) return false;
+    if (!pieces[index]) {
+      const last = torrent.pieces.length - 1;
+      const length = index === last ? (torrent.length % torrent.pieceLength) || torrent.pieceLength : torrent.pieceLength;
+      pieces[index] = new PieceState(length);
+      reservations[index] = [];
+      engine.bitfield.set(index, false);
+    }
+    return true;
+  };
+}
+
+function createPieceFileStoreFactory(tmpDir, maxCacheBytes, hooks = {}) {
+  function PieceFileChunkStore(chunkLength, storeOpts) {
     const pieceLength = Math.max(1, Number(chunkLength) || 1);
     const files = Array.isArray(storeOpts && storeOpts.files) ? storeOpts.files : [];
     const totalLength = files.reduce((sum, f) => sum + (Number(f && f.length) || 0), 0);
@@ -53,9 +95,13 @@ function createPieceFileStoreFactory(tmpDir, maxCacheBytes) {
     const piecesDir = path.join(tmpDir, "pieces");
     const capBytes = Math.max(pieceLength * 8, Number(maxCacheBytes) || (512 * 1024 * 1024));
     const lru = new Map();
+    const unlinking = new Map();
+    const writing = new Set();
     let totalBytes = 0;
+    let writingBytes = 0; // on disk already, but not yet in the LRU
     let closed = false;
     let dirPromise = null;
+    if (hooks.onOpen) hooks.onOpen(capBytes);
 
     function piecePath(index) {
       return path.join(piecesDir, String(index) + ".bin");
@@ -75,14 +121,32 @@ function createPieceFileStoreFactory(tmpDir, maxCacheBytes) {
     }
 
     function evictOverflow(keepIndex) {
-      if (totalBytes <= capBytes) return;
+      if (totalBytes + writingBytes <= capBytes) return;
       for (const [idx, sz] of lru.entries()) {
-        if (totalBytes <= capBytes) break;
-        if (idx === keepIndex || isPinned(idx)) continue;
+        if (totalBytes + writingBytes <= capBytes) break;
+        if (idx === keepIndex || isPinned(idx) || (hooks.isProtected && hooks.isProtected(idx))) continue;
+        // A piece the engine cannot be told to forget must stay on disk.
+        if (hooks.onEvict && hooks.onEvict(idx) === false) continue;
         lru.delete(idx);
         totalBytes = Math.max(0, totalBytes - sz);
-        fs.promises.unlink(piecePath(idx)).catch(() => {});
+        const removal = fs.promises.unlink(piecePath(idx)).catch(() => {}).then(() => {
+          if (unlinking.get(idx) === removal) unlinking.delete(idx);
+        });
+        unlinking.set(idx, removal);
       }
+    }
+
+    function forget(index) {
+      const sz = lru.get(index);
+      if (sz !== undefined) {
+        lru.delete(index);
+        totalBytes = Math.max(0, totalBytes - sz);
+      }
+      if (hooks.onEvict) hooks.onEvict(index);
+    }
+
+    function whenIdle() {
+      return Promise.all([...writing, ...unlinking.values()]);
     }
 
     return {
@@ -91,12 +155,21 @@ function createPieceFileStoreFactory(tmpDir, maxCacheBytes) {
         const done = typeof cb === "function" ? cb : () => {};
         if (closed) return process.nextTick(() => done(new Error("Storage is closed")));
         const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
-        ensureDir()
+        writingBytes += data.length;
+        evictOverflow(index);
+        let pending = true;
+        const settle = () => {
+          if (pending) writingBytes -= data.length;
+          pending = false;
+        };
+        const write = ensureDir()
+          .then(() => unlinking.get(index))
           .then(() => {
             if (closed) throw new Error("Storage is closed");
             return fs.promises.writeFile(piecePath(index), data);
           })
           .then(() => {
+            settle();
             if (closed) return done(null);
             const prev = lru.get(index) || 0;
             if (prev) {
@@ -108,7 +181,14 @@ function createPieceFileStoreFactory(tmpDir, maxCacheBytes) {
             evictOverflow(index);
             done(null);
           })
-          .catch((err) => done(err));
+          .catch((err) => {
+            settle();
+            // e.g. disk full: the engine already counts this piece as present.
+            if (!closed) forget(index);
+            done(err);
+          })
+          .finally(() => writing.delete(write));
+        writing.add(write);
       },
       get(index, opts, cb) {
         let options = opts;
@@ -130,24 +210,32 @@ function createPieceFileStoreFactory(tmpDir, maxCacheBytes) {
             const end = options && options.length != null ? start + Number(options.length) : buf.length;
             done(null, start > 0 || end < buf.length ? buf.subarray(start, end) : buf);
           })
-          .catch((err) => done(err));
+          .catch((err) => {
+            if (!closed && err && err.code === "ENOENT") forget(index);
+            done(err);
+          });
       },
       close(cb) {
         closed = true;
-        if (typeof cb === "function") process.nextTick(() => cb(null));
+        whenIdle().then(() => {
+          if (typeof cb === "function") cb(null);
+        });
       },
       destroy(cb) {
         closed = true;
         lru.clear();
         totalBytes = 0;
-        fs.promises.rm(piecesDir, { recursive: true, force: true })
+        whenIdle()
+          .then(() => fs.promises.rm(piecesDir, { recursive: true, force: true }))
           .catch(() => {})
           .finally(() => {
             if (typeof cb === "function") cb(null);
           });
       },
     };
-  };
+  }
+  PieceFileChunkStore.hooks = hooks;
+  return PieceFileChunkStore;
 }
 
 function createTorrentHttpBridge(opts = {}) {
@@ -276,6 +364,7 @@ function createTorrentHttpBridge(opts = {}) {
     const entry = engines.get(hash);
     if (!entry) return;
     engines.delete(hash);
+    for (const abort of [...entry.streams]) abort();
     try {
       entry.engine.destroy(() => {
         removeDirAsync(entry.tmpDir);
@@ -323,18 +412,33 @@ function createTorrentHttpBridge(opts = {}) {
     let magnet = "magnet:?xt=urn:btih:" + meta.infoHash;
     if (meta.fileName) magnet += "&dn=" + encodeURIComponent(meta.fileName.slice(0, 100));
     for (const tr of meta.trackers) magnet += "&tr=" + encodeURIComponent(tr);
+    const windows = new Set(); // piece ranges that open responses still have to read
+    const storeState = { cap: maxCacheBytes, invalidate: null };
+    const storeHooks = {
+      onOpen: (cap) => { storeState.cap = cap; },
+      isProtected: (index) => {
+        for (const w of windows) if (index >= w.from && index <= w.to) return true;
+        return false;
+      },
+      onEvict: (index) => (storeState.invalidate ? storeState.invalidate(index) : false),
+    };
     const engine = tsFn(magnet, {
       connections: 60,
       uploads: 2,
       tmp: tmpDir,
-      storage: createPieceFileStoreFactory(tmpDir, maxCacheBytes),
+      storage: createPieceFileStoreFactory(tmpDir, maxCacheBytes, storeHooks),
+      // verify only controls the startup scan of existing files; downloaded pieces are always hash-checked.
       verify: false,
       dht: true,
       tracker: true,
       trackers: meta.trackers,
     });
+    storeState.invalidate = attachPieceInvalidation(engine);
     const entry = {
       engine,
+      windows,
+      storeState,
+      streams: new Set(),
       tmpDir,
       ready: false,
       files: [],
@@ -487,7 +591,29 @@ function createTorrentHttpBridge(opts = {}) {
     entry.activeStreams++;
     let closed = false;
     let stallTimer = null;
-    const rs = file.createReadStream({ start, end });
+    let rs = null;
+    let held = null;
+    let prefetch = null;
+    // Without a bounded read-ahead the engine downloads the whole range at swarm speed and the
+    // store would have to evict pieces that the player has not read yet.
+    const pieceLength = Number(entry.engine.torrent && entry.engine.torrent.pieceLength) || 0;
+    // A response protects its window and the next one, so all open responses share half the cap.
+    const windowShare = () => (pieceLength
+      ? Math.max(1, Math.floor(entry.storeState.cap / pieceLength / (4 * Math.max(1, entry.streams.size))))
+      : 0);
+    let windowPieces = 0;
+    let position = start; // next byte to hand to the response
+    const fileOffset = Number(file.offset) || 0;
+    const pieceOf = (byte) => Math.floor((fileOffset + byte) / pieceLength);
+    const windowEnd = (from) => (windowPieces
+      ? Math.min(end, (pieceOf(from) + windowPieces) * pieceLength - fileOffset - 1)
+      : end);
+    const releaseWindow = () => {
+      if (held) entry.windows.delete(held);
+      held = null;
+      if (prefetch) entry.engine.deselect(prefetch.from, prefetch.to, false, prefetch.notify);
+      prefetch = null;
+    };
     const clearStallTimer = () => {
       if (stallTimer) {
         clearTimeout(stallTimer);
@@ -500,7 +626,14 @@ function createTorrentHttpBridge(opts = {}) {
       clearStallTimer();
       entry.activeStreams = Math.max(0, entry.activeStreams - 1);
       entry.lastAccess = Date.now();
+      entry.streams.delete(abort);
+      releaseWindow();
       try { rs.destroy(); } catch {}
+    };
+    // Drop the connection so the player sees a failed transfer and retries the range.
+    const abort = () => {
+      done();
+      try { if (!res.writableEnded) res.destroy(); } catch {}
     };
     const armStallTimer = () => {
       clearStallTimer();
@@ -510,22 +643,59 @@ function createTorrentHttpBridge(opts = {}) {
       }, streamStallTimeoutMs);
       if (stallTimer.unref) stallTimer.unref();
     };
-    armStallTimer();
-    rs.on("data", () => {
+    const onData = (chunk) => {
+      position += chunk.length;
       entry.lastAccess = Date.now();
       armStallTimer();
-    });
-    rs.on("end", done);
-    rs.on("close", done);
-    rs.on("error", () => {
-      done();
-      try { if (!res.writableEnded) res.end(); } catch {}
-    });
+    };
+    const openWindow = (from) => {
+      releaseWindow();
+      windowPieces = windowShare();
+      const to = windowEnd(from);
+      let next = null;
+      if (windowPieces) {
+        const nextEnd = to < end ? windowEnd(to + 1) : to;
+        held = { from: pieceOf(from), to: pieceOf(nextEnd) };
+        entry.windows.add(held);
+        if (to < end) next = { from: pieceOf(to + 1), to: pieceOf(nextEnd), notify: () => {} };
+      }
+      const current = file.createReadStream({ start: from, end: to });
+      rs = current;
+      if (next) {
+        prefetch = next;
+        entry.engine.select(next.from, next.to, false, next.notify);
+      }
+      let ended = false;
+      // A replaced stream can still emit a buffered chunk that never reaches the response.
+      current.on("data", (chunk) => { if (current === rs) onData(chunk); });
+      current.on("end", () => {
+        ended = true;
+        if (closed || current !== rs) return;
+        if (to < end) return openWindow(to + 1);
+        done();
+        res.end();
+      });
+      // torrent-stream reports a failed piece read as a bare "close", without "error" or "end".
+      current.on("close", () => { if (!ended && !closed && current === rs) abort(); });
+      current.on("error", abort);
+      current.pipe(res, { end: false });
+    };
+    // Another response opened: restart this one from its position with a smaller window.
+    abort.rebalance = () => {
+      if (closed || !rs || position > end || windowShare() >= windowPieces) return;
+      const previous = rs;
+      previous.unpipe(res);
+      openWindow(position);
+      previous.destroy();
+    };
+    entry.streams.add(abort);
+    armStallTimer();
     res.on("finish", done);
     res.on("close", () => {
       if (!res.writableEnded) done();
     });
-    rs.pipe(res);
+    openWindow(start);
+    for (const other of entry.streams) if (other !== abort) other.rebalance();
   }
 
   loadPersistedRegistry();
@@ -566,4 +736,4 @@ function createTorrentHttpBridge(opts = {}) {
   };
 }
 
-module.exports = { createTorrentHttpBridge, createPieceFileStoreFactory };
+module.exports = { createTorrentHttpBridge, createPieceFileStoreFactory, attachPieceInvalidation };

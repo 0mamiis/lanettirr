@@ -2695,9 +2695,28 @@ function shouldStopRolling(session, worker) {
     || (Date.now() - session.lastAccess > ROLLING_IDLE_STOP_MS);
 }
 
-async function startRollingVideoCopy(session, startSeg, opts = {}) {
+// A failover replaces session.video. Work started on the previous source must not be cached or served afterwards.
+async function assertSameVideoSource(session, gen) {
+  if (session._failoverPromise) await session._failoverPromise.catch(() => {});
+  if (gen !== (session._videoGen || 0)) throw new Error('video source changed during segment build');
+}
+
+function startRollingVideoCopy(session, startSeg, opts = {}) {
   const active = session.rolling;
-  if (active && !active.done && !active.failed && !active.killed && startSeg >= active.startSeg && startSeg <= active.highestLogicalSeg + 8) return active;
+  if (active && !active.done && !active.failed && !active.killed && startSeg >= active.startSeg && startSeg <= active.highestLogicalSeg + 8) return Promise.resolve(active);
+  // Spawning is asynchronous, so session.rolling does not yet show a start that is still being prepared.
+  const pending = session._rollingStart;
+  if (pending && startSeg >= pending.startSeg && startSeg <= pending.startSeg + 8) return pending.promise;
+  const entry = { startSeg, promise: null };
+  session._rollingStart = entry;
+  entry.promise = spawnRollingWorker(session, startSeg, opts, entry).finally(() => {
+    if (session._rollingStart === entry) session._rollingStart = null;
+  });
+  return entry.promise;
+}
+
+async function spawnRollingWorker(session, startSeg, opts, entry) {
+  const active = session.rolling;
   if (active && !active.done) stopRollingWorker(session);
 
   // Do not interrupt workers that still have a request or video segment waiting on them.
@@ -2721,8 +2740,9 @@ async function startRollingVideoCopy(session, startSeg, opts = {}) {
   const codec = normalizeCodec(session.info.vcodec);
   const bsf = codec === 'hevc' ? ['-bsf:v', 'hevc_mp4toannexb'] : (codec === 'h264' ? ['-bsf:v', 'h264_mp4toannexb'] : []);
   const pre = ['-ss', seekStart.toFixed(3), '-readrate', '2.5', '-readrate_initial_burst', '45'];
-  const source = session.video.mediaUrl || session.video.url;
-  const input = buildFfmpegInputArgs(source, session.video.headers, pre);
+  const video = session.video;
+  const source = video.mediaUrl || video.url;
+  const input = buildFfmpegInputArgs(source, video.headers, pre);
   const segmentArgs = opts.splitOffset
     ? ['-segment_times', Array.from({ length: Math.max(1, Math.ceil((session.info.duration - seekStart) / SEG)) }, (_, i) => (seekStart + opts.splitOffset + i * SEG).toFixed(3)).join(',')]
     : ['-segment_time', String(SEG)];
@@ -2738,6 +2758,10 @@ async function startRollingVideoCopy(session, startSeg, opts = {}) {
   try { safeArgs = await rewriteProcMediaArgs(FFMPEG, args); }
   catch (e) { return null; }
   if (session._disposed || session._aborted) return null;
+  if (session.video !== video || !session.info) return null;
+  // A newer start for another position replaced this one while it was being prepared: spawn only theirs.
+  if (session._rollingStart && session._rollingStart !== entry) return session._rollingStart.promise;
+  if (session.rolling && !session.rolling.done && !session.rolling.killed) return session.rolling;
   let proc;
   try { proc = spawn(FFMPEG, safeArgs, { windowsHide: true, stdio: ['pipe', 'ignore', 'pipe'] }); }
   catch (e) { return null; }
@@ -2962,6 +2986,12 @@ async function waitForRollingSegment(session, n, timeoutMs = 45000) {
   const tooFarAhead = worker && n > Math.max(worker.startSeg + 8, frontier + 8);
   if (!covered || tooFarAhead || worker.done || worker.failed) worker = await startRollingVideoCopy(session, n);
   if (!worker) return { buf: null, preempted: false, stalled: false };
+  const gen = session._videoGen || 0;
+  // A newer request for another position may own the worker that was started.
+  const startCovers = (start) => n >= start && n <= start + 8;
+  if (n < worker.startSeg || n > Math.max(worker.startSeg + 8, getWorkerFrontier(worker) + 8)) {
+    return { buf: null, preempted: true, stalled: false };
+  }
   const deadline = Date.now() + timeoutMs;
   let restartAttempted = false;
   const dir = path.join(CACHE_ROOT, session.id);
@@ -2988,6 +3018,7 @@ async function waitForRollingSegment(session, n, timeoutMs = 45000) {
       }
     } catch {}
     if (worker.done || worker.failed || worker.killed) {
+      if (gen !== (session._videoGen || 0)) break;
       const rep = session.rolling;
       if (rep && rep !== worker && !rep.done && !rep.failed && !rep.killed) {
         const repFrontier = getWorkerFrontier(rep);
@@ -2995,6 +3026,7 @@ async function waitForRollingSegment(session, n, timeoutMs = 45000) {
         if (repCovers) { worker = rep; lastBytes = -1; lastProgressAt = Date.now(); continue; }
         return { buf: null, preempted: true, stalled: false };
       }
+      if (session._rollingStart && !startCovers(session._rollingStart.startSeg)) return { buf: null, preempted: true, stalled: false };
       if (!restartAttempted && !worker.stalled && !session._disposed) {
         restartAttempted = true;
         const replacement = await startRollingVideoCopy(session, n);
@@ -3011,6 +3043,7 @@ async function buildSingleVideoSegmentCopy(session, n) {
   const win = segWindow(session, n);
   if (!win) throw new Error('bad video segment');
   const expectedCodec = normalizeCodec(session.info?.vcodec);
+  const gen = session._videoGen || 0;
   const prevMeta = n > 0 ? session.videoSegMeta.get(n - 1) : null;
   const startAt = prevMeta ? prevMeta.end : win.start;
   const seekAt = prevMeta ? (prevMeta.end + 0.015) : win.start;
@@ -3031,10 +3064,12 @@ async function buildSingleVideoSegmentCopy(session, n) {
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
   ], { timeout: 25000, binary: true, expectTs: true, session, priority: 'high' });
+  await assertSameVideoSource(session, gen);
   const temp = segFile(session, 'v' + n + '.validate-' + process.pid + '-' + Date.now() + '.ts');
   try {
     fs.writeFileSync(temp, buf);
     const meta = await probeLocalSegment(temp);
+    await assertSameVideoSource(session, gen);
     const isLast = n >= segCount(session) - 1;
     if (meta.codec !== expectedCodec) throw new Error('single-copy codec mismatch');
     if (meta.dur < 1.5 && !isLast) throw new Error('single-copy segment is too short');
@@ -3051,12 +3086,13 @@ async function buildSingleVideoSegmentCopy(session, n) {
 async function buildVideoSegmentFallbackTranscode(session, n) {
   const win = segWindow(session, n);
   if (!win) throw new Error('bad video segment');
+  const gen = session._videoGen || 0;
   const encArgs = await getFallbackVideoEncoderArgs();
   const vidSrcUrl = session.video.mediaUrl || session.video.url;
   const input = buildFfmpegInputArgs(vidSrcUrl, session.video.headers, ['-ss', win.start.toFixed(3)]);
   const tsOff = win.start + (session.info?.startTime || 0);
   const alignedVidOff = Math.floor(Math.round(Math.max(0, tsOff) * 90000) / 9) * 9 / 90000;
-  return runProc(FFMPEG, [
+  const buf = await runProc(FFMPEG, [
     '-hide_banner', '-loglevel', 'error',
     ...input,
     '-t', win.dur.toFixed(3),
@@ -3069,6 +3105,8 @@ async function buildVideoSegmentFallbackTranscode(session, n) {
     '-muxdelay', '0', '-muxpreload', '0',
     '-f', 'mpegts', 'pipe:1',
   ], { timeout: 120000, binary: true, expectTs: true, session, priority: 'high' });
+  await assertSameVideoSource(session, gen);
+  return buf;
 }
 
 async function validateSequentialCachedVideo(session, n, file) {
@@ -3131,7 +3169,8 @@ async function buildVideoSegmentRequest(session, n, opts = {}) {
     // Never switch codecs mid-stream once lossless copy has produced any segment, or for n > 0 / preempted seeks.
     const hasVideoFallbacks = Array.isArray(session.videoFallbacks) && session.videoFallbacks.length > 0;
     if (n > 0 || session.videoSegMeta.size > 0 || waitRes?.preempted || (hasVideoFallbacks && canCopy)) {
-      throw new Error('video copy timeout for v' + n + '.ts');
+      // A request replaced by a newer one says nothing about the source's health; do not fail over for it.
+      throw Object.assign(new Error('video copy timeout for v' + n + '.ts'), { preempted: Boolean(waitRes?.preempted) });
     }
     session.copyDisabled = true;
     if (session.rolling && !session.rolling.done && session.rolling.startSeg === 0) stopRollingWorker(session);
@@ -3150,6 +3189,7 @@ async function getVideoSegment(session, n, opts = {}) {
     return existing.then((buf) => (buf && buf.length > 0 ? buf : getVideoSegment(session, n, {})));
   }
   const idleBeforeReqMs = Date.now() - (session._lastVideoServedOkAt || 0);
+  const gen = session._videoGen || 0;
   const promise = buildVideoSegmentRequest(session, n, opts);
   const wrapped = promise.then(
     (buf) => {
@@ -3163,7 +3203,13 @@ async function getVideoSegment(session, n, opts = {}) {
       return buf;
     },
     async (err) => {
+      if (session._failoverPromise) await session._failoverPromise.catch(() => {});
+      // The failure belongs to a source that has since been replaced: retry on the current one.
+      if (!opts.warmup && !session._aborted && gen !== (session._videoGen || 0)) {
+        return buildVideoSegmentRequest(session, n, opts);
+      }
       const hasFallbacks = !opts.warmup
+        && !err?.preempted
         && Array.isArray(session.videoFallbacks)
         && session.videoFallbacks.length > 0;
       if (hasFallbacks) {
@@ -3255,7 +3301,8 @@ function buildFmp4ToTsArgs(vcodec, hlsCodecs = '', encArgs = null) {
 function fetchHlsVideoSegment(session, n, { priority = 'high' } = {}) {
   const win = segWindow(session, n);
   const file = segFile(session, 'v' + n + '.ts');
-  return cachedBuild(file, 'v', async () => {
+  const gen = session._videoGen || 0;
+  const build = async () => {
     if (session?._aborted) throw new Error('mux session aborted');
     const headers = buildFetchHeaders(session.video.headers);
     const mapUrl = win.hlsItem?.mapUrl || '';
@@ -3319,6 +3366,11 @@ function fetchHlsVideoSegment(session, n, { priority = 'high' } = {}) {
       if (!isMpegTsBuffer(raw)) throw new Error('upstream HLS segment is not MPEG-TS');
       return raw;
     }
+  };
+  return cachedBuild(file, 'v', async () => {
+    const out = await build();
+    await assertSameVideoSource(session, gen);
+    return out;
   }, priority);
 }
 
@@ -3330,11 +3382,11 @@ async function getOrigAudioSegment(session, trackIdx, n) {
   }
   const win = segWindow(session, n);
   if (!win) throw new Error('segment out of range');
-  const isOrigDefault = session.defaultDubIndex < 0 && trackIdx === getDefaultOrigAudioIndex(session);
+  const isOrigDefault = isDefaultOrigTrack(session, trackIdx);
   const origStartupProbe = !isOrigDefault && n <= 1 && session._masterServedAt
     && (!session._lastVideoServedOkAt || Date.now() - session._masterServedAt < 10000);
   if (origStartupProbe) {
-    const aud = session.info?.audios?.[trackIdx] || {};
+    const aud = session.info?.audios?.[resolveEffectiveOrigTrackIndex(session, trackIdx)] || {};
     const ch = aud._outChannels || (session._supportsAac6Ch && Number(aud.channels) >= 6 ? 6 : 2);
     const isLast = n >= segCount(session) - 1;
     return {
@@ -3346,7 +3398,7 @@ async function getOrigAudioSegment(session, trackIdx, n) {
   }
   const file = segFile(session, 'o' + trackIdx + '_' + n + '.ts');
 
-  const sepAud = session.info?.audios && session.info.audios[trackIdx];
+  const sepAud = session.info?.audios && session.info.audios[resolveEffectiveOrigTrackIndex(session, trackIdx)];
   const maxPrefetch = isLowMemAndroid()
     ? 0
     : ((session.hls || (sepAud && sepAud.url)) ? 2 : 1);
@@ -3391,8 +3443,7 @@ function shouldAllowOrigAudioFailover(session, trackIdx, n, errMsg, now = Date.n
     const lastDubAct = Math.max(session._lastDubReqAt || 0, session._lastDubServedOkAt || 0);
     if (lastDubAct > 0 && (now - lastDubAct) <= 30000) return false;
   }
-  const isDefaultOrigTrack = session.defaultDubIndex < 0 && trackIdx === getDefaultOrigAudioIndex(session);
-  if (isDefaultOrigTrack) return true;
+  if (isDefaultOrigTrack(session, trackIdx)) return true;
   const dubRecentlyServed = Boolean(session._lastDubServedOkAt && (now - session._lastDubServedOkAt) <= 12000);
   return n >= 2 && !dubRecentlyServed;
 }
@@ -3405,9 +3456,34 @@ function computeHasOrigAudio(sepAuds, probed) {
   );
 }
 
+// The player keeps using the track list of the master playlist it loaded, even after a failover to a source
+// with fewer or differently ordered audio tracks.
+function rememberAdvertisedOrigAudio(session) {
+  const audios = (session.info?.audios || []).slice(0, 6);
+  session._advertisedOrig = {
+    langs: audios.length ? audios.map((a) => iso3(a?.lang)) : ['und'],
+    defaultIdx: getDefaultOrigAudioIndex(session),
+  };
+}
+
+function origTrackCount(session) {
+  return Math.max(session.info?.audios?.length || 1, session._advertisedOrig?.langs.length || 0);
+}
+
+function isDefaultOrigTrack(session, trackIdx) {
+  if (session.defaultDubIndex >= 0) return false;
+  return trackIdx === (session._advertisedOrig ? session._advertisedOrig.defaultIdx : getDefaultOrigAudioIndex(session));
+}
+
 function resolveEffectiveOrigTrackIndex(session, trackIdx) {
   const idx = Number.isInteger(trackIdx) && trackIdx >= 0 ? trackIdx : 0;
-  const origCount = Array.isArray(session?.info?.audios) ? session.info.audios.length : 0;
+  const audios = Array.isArray(session?.info?.audios) ? session.info.audios : [];
+  const origCount = audios.length;
+  const wantLang = session?._advertisedOrig?.langs[idx];
+  if (wantLang && wantLang !== 'und' && iso3(audios[idx]?.lang) !== wantLang) {
+    const sameLang = audios.findIndex((a) => iso3(a?.lang) === wantLang);
+    if (sameLang >= 0) return sameLang;
+  }
   if (origCount > 0 && idx >= origCount) return 0;
   return idx;
 }
@@ -3432,6 +3508,7 @@ function buildOrigAudioSegment(session, trackIdx, n, opts = {}) {
       winStart: initState.curWin.start, baseStartTime: initState.curBaseStart, isFirstSeg: n === 0, isLast: initState.curIsLast,
     }).then((buf) => ({ buf, noStore: true }));
   }
+  const gen = session._videoGen || 0;
   const encode = async (channelsOverride = null) => {
     if (session._aborted) throw new Error('mux session aborted');
     const { curWin: win, curTrackIdx: effectiveTrackIdx, curAudio: audio, curIsLast: isLast, curTiming: timing } = resolveOrigState();
@@ -3588,6 +3665,7 @@ function buildOrigAudioSegment(session, trackIdx, n, opts = {}) {
   return cachedBuild(file, 'a', async () => {
     const st = resolveOrigState();
     const buf = await encode(opts?.channelsOverride || st.curAudio._outChannels || 2);
+    await assertSameVideoSource(session, gen);
     if (!buf || buf.length < (st.curIsLast ? 512 : 4096)) {
       throw new Error('orig audio truncated (' + (buf ? buf.length : 0) + 'B)');
     }
@@ -3597,6 +3675,9 @@ function buildOrigAudioSegment(session, trackIdx, n, opts = {}) {
     return buf;
   }).catch(async (e) => {
     if (session._aborted) throw e;
+    // Neither cache nor count the old source's result once failover has replaced it; rebuild on the current one.
+    if (session._failoverPromise) await session._failoverPromise.catch(() => {});
+    if (gen !== (session._videoGen || 0)) return buildOrigAudioSegment(session, trackIdx, n, opts);
     const now = Date.now();
     const errMsg = e?.message || String(e || '');
     const curSt = resolveOrigState();
@@ -5232,6 +5313,12 @@ async function tryFailoverSessionVideo(session, reason, opts = {}) {
     if (session._syncCache instanceof Map) session._syncCache.clear();
     try {
       await ensureSessionInitialized(session, { fromFailover: true });
+      // Invalidate segment work started on the old source so new requests do not join it.
+      session._videoGen = (session._videoGen || 0) + 1;
+      const sessionDir = path.join(CACHE_ROOT, session.id) + path.sep;
+      for (const key of [...pendingSegs.keys()]) {
+        if (key.startsWith(sessionDir) && /^(?:v\d+|o\d+_\d+)\.ts$/.test(key.slice(sessionDir.length))) pendingSegs.delete(key);
+      }
       session._syncStarted = false;
       const resetSyncState = (target) => {
         if (!target) return;
@@ -5319,6 +5406,35 @@ function sendBuf(req, res, buf, contentType, extraHeaders = {}) {
   res.end(isHead ? undefined : buf);
 }
 
+// Longest time an audio segment request may stay unanswered. If a player gives up on the first segments of one
+// audio track, it can reject the whole audio group and open the stream without any audio track.
+const audioReplyLimits = { firstOrigMs: 20000, firstDubMs: 30000, laterMs: 45000 };
+const AUDIO_REPLY_LATE = Symbol('audio reply late');
+
+async function untilDeadline(promise, deadlineAt) {
+  let timer;
+  promise.catch(() => {});
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => { timer = setTimeout(() => resolve(AUDIO_REPLY_LATE), Math.max(0, deadlineAt - Date.now())); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// `view` holds the last known timeline, because session.info is empty while a failover is running.
+async function buildLateAudioReply(view, kind, trackIdx, n) {
+  const win = segWindow(view, n);
+  if (!win) return null;
+  const baseStartTime = view.info?.startTime || 0;
+  const track = kind === 'd' ? view.dubs?.[trackIdx] : view.info?.audios?.[trackIdx];
+  return makeSilenceSegment(win.start + baseStartTime, win.dur, track?._outChannels || 2, {
+    winStart: win.start, baseStartTime, isFirstSeg: n === 0, isLast: n >= segCount(view) - 1,
+  });
+}
+
 async function handleMuxRequest(req, res, muxId, fileName) {
   const method = String(req?.method || 'GET').toUpperCase();
   if (method === 'OPTIONS') {
@@ -5347,7 +5463,23 @@ async function handleMuxRequest(req, res, muxId, fileName) {
     if (fileName === 'master.m3u8' && method !== 'HEAD' && isLowMemAndroid()) {
       abortStaleMuxSessions({ excludeId: session.id, idleMs: 0 });
     }
-    await ensureSessionInitialized(session);
+    const audioReq = method === 'HEAD' ? null : /^([od])(\d+)_(\d+)\.ts$/.exec(fileName);
+    const audioDeadlineAt = audioReq
+      ? Date.now() + (Number(audioReq[3]) > 1 ? audioReplyLimits.laterMs : (audioReq[1] === 'o' ? audioReplyLimits.firstOrigMs : audioReplyLimits.firstDubMs))
+      : 0;
+    const replyLate = async () => {
+      const buf = await buildLateAudioReply(session._timelineView, audioReq[1], Number(audioReq[2]), Number(audioReq[3]));
+      if (!buf) return false;
+      console.log('[MUX-AUDIO-LATE]', session.id, fileName, '-> silence, real audio still loading');
+      sendBuf(req, res, buf, 'video/mp2t', { 'Cache-Control': 'no-store' });
+      return true;
+    };
+    const ready = ensureSessionInitialized(session);
+    if (audioReq && session._timelineView) {
+      if (await untilDeadline(ready, audioDeadlineAt) === AUDIO_REPLY_LATE && await replyLate()) return;
+    }
+    await ready;
+    session._timelineView = { info: session.info, hls: session.hls, dubs: session.dubs };
     if (fileName === 'master.m3u8') {
       if (method !== 'HEAD') {
         if (Array.isArray(session.videoFallbacks) && session.videoFallbacks.length > 0 && Date.now() - (session._lastVideoVerifiedAt || 0) > 45000) {
@@ -5372,6 +5504,7 @@ async function handleMuxRequest(req, res, muxId, fileName) {
         }
       }
       const pl = buildMasterPlaylist(session);
+      if (method !== 'HEAD') rememberAdvertisedOrigAudio(session);
       sendBuf(req, res, Buffer.from(pl, 'utf8'), 'application/vnd.apple.mpegurl', { 'Cache-Control': 'no-cache' });
       return;
     }
@@ -5383,7 +5516,7 @@ async function handleMuxRequest(req, res, muxId, fileName) {
     let m;
     if ((m = /^([od])(\d+)\.m3u8$/.exec(fileName))) {
       const trackIdx = Number(m[2]);
-      const maxTracks = m[1] === 'o' ? (session.info?.audios?.length || 1) : (session.dubs?.length || 0);
+      const maxTracks = m[1] === 'o' ? origTrackCount(session) : (session.dubs?.length || 0);
       if (trackIdx < 0 || trackIdx >= maxTracks) {
         res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
         res.end(method === 'HEAD' ? undefined : 'Track not found');
@@ -5461,13 +5594,18 @@ async function handleMuxRequest(req, res, muxId, fileName) {
     if ((m = /^o(\d+)_(\d+)\.ts$/.exec(fileName))) {
       const trackIdx = Number(m[1]);
       const segIdx = Number(m[2]);
-      if (trackIdx < 0 || trackIdx >= (session.info?.audios?.length || 1) || !segWindow(session, segIdx)) {
+      if (trackIdx < 0 || trackIdx >= origTrackCount(session) || !segWindow(session, segIdx)) {
         res.writeHead(404, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
         res.end(method === 'HEAD' ? undefined : 'Segment out of range');
         return;
       }
       if (await tryServeCachedHead('public, max-age=600')) return;
-      const result = await getOrigAudioSegment(session, trackIdx, segIdx);
+      const work = getOrigAudioSegment(session, trackIdx, segIdx);
+      let result = audioReq ? await untilDeadline(work, audioDeadlineAt) : await work;
+      if (result === AUDIO_REPLY_LATE) {
+        if (await replyLate()) return;
+        result = await work;
+      }
       const buf = result?.noStore ? result.buf : result;
       if (method !== 'HEAD') {
         prunePlayedSegments(session, Math.max(Number.isInteger(session.lastServedVideoSeg) ? session.lastServedVideoSeg : 0, segIdx));
@@ -5484,7 +5622,12 @@ async function handleMuxRequest(req, res, muxId, fileName) {
         return;
       }
       if (await tryServeCachedHead('no-cache')) return;
-      const result = await getDubAudioSegment(session, dubIdx, segIdx);
+      const work = getDubAudioSegment(session, dubIdx, segIdx);
+      let result = audioReq ? await untilDeadline(work, audioDeadlineAt) : await work;
+      if (result === AUDIO_REPLY_LATE) {
+        if (await replyLate()) return;
+        result = await work;
+      }
       const buf = result?.noStore ? result.buf : result;
       if (method !== 'HEAD') {
         prunePlayedSegments(session, Math.max(Number.isInteger(session.lastServedVideoSeg) ? session.lastServedVideoSeg : 0, segIdx));
@@ -5646,6 +5789,7 @@ module.exports = {
   buildOrigAudioSegment,
   resolveEffectiveOrigTrackIndex,
   computeHasOrigAudio,
+  _audioReplyLimits: audioReplyLimits,
   _sessions: sessions,
   _globalActiveProcs: globalActiveProcs,
   isKnownFakeDub,

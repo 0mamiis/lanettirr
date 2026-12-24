@@ -2184,19 +2184,6 @@
       ]
     },
     {
-      "id": "te_9plusnews",
-      "lang": "te",
-      "name": "9 Plus News",
-      "category": "News",
-      "logo": "https://jiotvimages.cdn.jio.com/dare_images/images/9plusnews.png",
-      "streams": [
-        {
-          "url": "https://stream.ottlive.co.in/9plusnews/index.m3u8",
-          "label": "9 Plus News Official"
-        }
-      ]
-    },
-    {
       "id": "te_10tv",
       "lang": "te",
       "name": "10 TV",
@@ -2596,19 +2583,6 @@
         {
           "url": "https://streaming004.gestec-video.com/hls/7TVCORDOBA.m3u8",
           "label": "7TV Cordoba Official"
-        }
-      ]
-    },
-    {
-      "id": "es_es_7tvmalaga",
-      "lang": "es_es",
-      "name": "7TV Malaga",
-      "category": "General",
-      "logo": "https://i.imgur.com/rnzMR9R.png",
-      "streams": [
-        {
-          "url": "https://streaming004.gestec-video.com/hls/7TVMALAGA.m3u8",
-          "label": "7TV Malaga Official"
         }
       ]
     },
@@ -3419,19 +3393,6 @@
       ]
     },
     {
-      "id": "es_la_xhzhztdt",
-      "lang": "es_la",
-      "name": "XHZHZ-TDT",
-      "category": "General",
-      "logo": "https://i.imgur.com/RxhABeK.png",
-      "streams": [
-        {
-          "url": "https://5f2c1b0d880e5.streamlock.net/zacatecas/videozacatecas/playlist.m3u8",
-          "label": "XHZHZ-TDT Official"
-        }
-      ]
-    },
-    {
       "id": "es_la_giktvmx",
       "lang": "es_la",
       "name": "GikTVMX",
@@ -3740,19 +3701,6 @@
         {
           "url": "https://live.ntdtv.com/mllive860/playlist.m3u8",
           "label": "NTD TV Canada Official"
-        }
-      ]
-    },
-    {
-      "id": "fr_ca_amazingdiscoveriestv",
-      "lang": "fr_ca",
-      "name": "Amazing Discoveries TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/I0oPFTj.png",
-      "streams": [
-        {
-          "url": "https://uni01rtmp.tulix.tv/amazingdtv/amazingdtv/playlist.m3u8",
-          "label": "Amazing Discoveries TV Official"
         }
       ]
     },
@@ -10725,19 +10673,6 @@
       ]
     },
     {
-      "id": "bn_m3uworld",
-      "lang": "bn",
-      "name": "M3U World 4K",
-      "category": "Documentary",
-      "logo": "https://i.imgur.com/9V6lrgV.png",
-      "streams": [
-        {
-          "url": "https://m3uworld4k.paid4k.workers.dev/index.m3u8",
-          "label": "M3U World 4K Official"
-        }
-      ]
-    },
-    {
       "id": "bn_sonarbangla",
       "lang": "bn",
       "name": "Sonar Bangla",
@@ -11631,19 +11566,6 @@
         {
           "url": "https://samitaorigin.tangotv.in/NANAKSARLIVE/SAMITAORIGIN/index.m3u8",
           "label": "Nanaksar Live Official"
-        }
-      ]
-    },
-    {
-      "id": "pa_namdharitv",
-      "lang": "pa",
-      "name": "Namdhari TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/NalsXTo.png",
-      "streams": [
-        {
-          "url": "https://samitaorigin.tangotv.in/NAMDHARICHANNEL/SAMITAORIGIN/index.m3u8",
-          "label": "Namdhari TV Official"
         }
       ]
     },
@@ -12671,19 +12593,6 @@
         {
           "url": "https://d2iclbsmm559pr.cloudfront.net/7dda7e8e5e4a49ff9ac6e6e78a5e6ae0/etv0NXKE.m3u8",
           "label": "ETV Telangana Official"
-        }
-      ]
-    },
-    {
-      "id": "te_hindudharmam",
-      "lang": "te",
-      "name": "Hindu Dharmam",
-      "category": "General",
-      "logo": "https://dtil.tmsimg.com/assets/s143131_ld_h15_aa.png?lock=720x540",
-      "streams": [
-        {
-          "url": "https://mumt01.tangotv.in/O5aw8Zn3HINDUDHARMAM/index.m3u8",
-          "label": "Hindu Dharmam Official"
         }
       ]
     },
@@ -19226,19 +19135,6 @@
       ]
     },
     {
-      "id": "es_ame47",
-      "lang": "es",
-      "name": "Ame 47",
-      "category": "General",
-      "logo": "https://i.imgur.com/MUEbjeP.png",
-      "streams": [
-        {
-          "url": "https://ss2.tvrdomi.com:1936/ame47/ame47/playlist.m3u8",
-          "label": "Ame 47 Official"
-        }
-      ]
-    },
-    {
       "id": "es_audiokiss",
       "lang": "es",
       "name": "Audiokiss",
@@ -19599,19 +19495,6 @@
         {
           "url": "https://stmv2.voxtvhd.com.br/canal21/canal21/playlist.m3u8",
           "label": "Canal 21 Tachira Official"
-        }
-      ]
-    },
-    {
-      "id": "es_canal13chiquimula",
-      "lang": "es",
-      "name": "Canal 13 Chiquimula",
-      "category": "General",
-      "logo": "https://scontent.fgua13-1.fna.fbcdn.net/v/t39.30808-6/841533063_2004411224260271_3379917015417336204_n.jpg?stp=dst-jpg_tt6&cstp=mx960x960&ctp=s960x960&_nc_cat=100&_nc_map=urlgen_bucketless&ccb=1-7&_nc_sid=6ee11a&_nc_ohc=hMG-8Vr_VJcQ7kNvwGTXw7g&_nc_oc=Adr_H8nFtoVtkkocFCfnj8k3-dcY1haZjkf_31ptYbwkvoXA6QQRo6-P-DKaKT-ZKqHBxKVcVpa0QhBTTl_2bSur&_nc_zt=23&_nc_ht=scontent.fgua13-1.fna&_nc_gid=WsfZOEA4uGDavxF5-Ldntw&_nc_ss=7b3a8&oh=00_AQQ8xEJjbZfwX9Rekt6bH-vgHf2l8OhcgEfeIPQhO4O2dw&oe=6B0D1507",
-      "streams": [
-        {
-          "url": "https://vs20.live.opencaster.com/canal13tlcom_bef56183/index.m3u8",
-          "label": "Canal 13 Chiquimula Official"
         }
       ]
     },
@@ -20561,19 +20444,6 @@
         {
           "url": "https://ott-balancer.tvri.go.id/live/eds/Aceh/hls/Aceh.m3u8",
           "label": "TVRI Aceh Official"
-        }
-      ]
-    },
-    {
-      "id": "id_astroblitartv",
-      "lang": "id",
-      "name": "Astro Blitar TV",
-      "category": "General",
-      "logo": "https://i.imgur.com/rORKbGw.png",
-      "streams": [
-        {
-          "url": "https://5bf7b725107e5.streamlock.net/abtv/abtv/playlist.m3u8",
-          "label": "Astro Blitar TV Official"
         }
       ]
     },

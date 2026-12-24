@@ -846,7 +846,7 @@ test('v3.2.0: muxer avoids HLS/dub prefetch priority inversion, aborts stale ses
   assert.ok(src.includes('cancelQueuedProcsForSession(session)'), 'abortMuxSession must cancel queued proc waiters');
   assert.ok(src.includes('/p/<tok>/'), 'runProc error output must redact long /p/ base64 tokens');
   const abortIdx = src.indexOf("if (fileName === 'master.m3u8' && method !== 'HEAD' && isLowMemAndroid())");
-  const initIdx = src.indexOf('await ensureSessionInitialized(session);', abortIdx);
+  const initIdx = src.indexOf('ensureSessionInitialized(session);', abortIdx);
   assert.ok(abortIdx !== -1 && initIdx > abortIdx, 'low-mem master.m3u8 must abort stale sessions before ensureSessionInitialized');
 });
 
