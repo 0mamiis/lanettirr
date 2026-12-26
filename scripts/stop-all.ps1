@@ -38,6 +38,13 @@ foreach ($row in $procRows) {
     $childrenOf[$rowPpid].Add($rowPid)
 }
 
+$serviceCommands = @{
+    'cs-host' = @{ Exe = 'cmd.exe'; Script = 'run-host.cmd' }
+    'egress' = @{ Exe = 'node.exe'; Script = 'egress.mjs' }
+    'kraptor-bridge' = @{ Exe = 'node.exe'; Script = 'server.mjs' }
+    'trhub' = @{ Exe = 'node.exe'; Script = 'hub.mjs' }
+    'mega-bridge' = @{ Exe = 'node.exe'; Script = 'index.js' }
+}
 function Test-PidMatchesService {
     param([int]$ProcId, $Item)
     if (-not $procInfo.ContainsKey($ProcId)) { return $false }
@@ -49,6 +56,14 @@ function Test-PidMatchesService {
     $rootNorm = $Root.TrimEnd('\')
     if ($cmdLine -and ($cmdLine.IndexOf($rootNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { return $true }
     if ($exePath -and ($exePath.IndexOf($rootNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) { return $true }
+    # Services are started with a relative script name, so their command line does not contain the install folder.
+    # Accept the recorded PID when it runs the expected script and no other process owns the service port.
+    $expected = $serviceCommands[$svcName]
+    if ((-not $expected) -or ($exeName -ne $expected.Exe)) { return $false }
+    if ($cmdLine -notmatch ('[\s"]' + [regex]::Escape($expected.Script) + '"?\s*$')) { return $false }
+    $listeners = @(Get-NetTCPConnection -LocalPort ([int]$Item.port) -State Listen -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.OwningProcess })
+    if ($listeners.Count -eq 0) { return $true }
+    foreach ($candidate in (Get-SubtreePids -RootPid $ProcId)) { if ($listeners -contains $candidate) { return $true } }
     return $false
 }
 $protected = New-Object 'System.Collections.Generic.HashSet[int]'

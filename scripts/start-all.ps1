@@ -192,6 +192,19 @@ if (Test-Path -LiteralPath $PidFile) {
     }
 }
 
+# PID of a Lanettirr service that listens on the port, or 0 when the port belongs to another program.
+function Get-OwnListenerPid {
+    param([int]$Port, [string[]]$ArgumentList)
+    $listener = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $listener) { return 0 }
+    $info = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + [int]$listener.OwningProcess) -ErrorAction SilentlyContinue
+    if ((-not $info) -or (-not $info.CommandLine)) { return 0 }
+    $inRoot = $info.CommandLine.IndexOf(([string]$Root).TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    $runsScript = ($info.Name -eq 'node.exe') -and ($info.CommandLine -match ('[\s"]' + [regex]::Escape($ArgumentList[-1]) + '"?\s*$'))
+    if ($inRoot -or $runsScript) { return [int]$info.ProcessId }
+    return 0
+}
+
 function Start-ServiceProc {
     param(
         [string]$Name,
@@ -202,6 +215,17 @@ function Start-ServiceProc {
     )
     $outLog = Join-Path $LogDir ($Name + '.out.log')
     $errLog = Join-Path $LogDir ($Name + '.err.log')
+
+    # Up to 4.0.4 stop-all.ps1 forgot running services without stopping them. Such an untracked service still runs
+    # the code from before the update, so replace it.
+    if (($Port -gt 0) -and (-not ($tracked | Where-Object { $_.name -eq $Name }))) {
+        $leftover = Get-OwnListenerPid -Port $Port -ArgumentList $ArgumentList
+        if ($leftover -gt 0) {
+            Write-Host ('[YENILE] ' + $Name + ' eski surec kapatiliyor (PID ' + $leftover + ')') -ForegroundColor Yellow
+            Stop-Process -Id $leftover -Force -ErrorAction SilentlyContinue
+            for ($i = 0; ($i -lt 25) -and (Test-TcpPort -HostName '127.0.0.1' -Port $Port); $i++) { Start-Sleep -Milliseconds 200 }
+        }
+    }
 
     if (($Port -gt 0) -and (Test-TcpPort -HostName '127.0.0.1' -Port $Port)) {
         $prevEntry = $tracked | Where-Object { $_.name -eq $Name } | Select-Object -First 1

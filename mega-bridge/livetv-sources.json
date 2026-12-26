@@ -2054,19 +2054,6 @@
       ]
     },
     {
-      "id": "tl_hopechannelphilippines",
-      "lang": "tl",
-      "name": "Hope Channel Philippines",
-      "category": "General",
-      "logo": "https://i.imgur.com/LB2vmMt.png",
-      "streams": [
-        {
-          "url": "https://jstre.am/live/jsl:nX5eC7gQvZb.m3u8",
-          "label": "Hope Channel Philippines Official"
-        }
-      ]
-    },
-    {
       "id": "tl_incradio",
       "lang": "tl",
       "name": "INC Radio",
@@ -3220,19 +3207,6 @@
         {
           "url": "https://5ca9af4645e15.streamlock.net/nuevetv/videonuevetv/.m3u8",
           "label": "Nueve TV Official"
-        }
-      ]
-    },
-    {
-      "id": "es_la_xhttgtdt",
-      "lang": "es_la",
-      "name": "XHTTG-TDT",
-      "category": "General",
-      "logo": "https://i.imgur.com/dw6puHC.png",
-      "streams": [
-        {
-          "url": "https://5ca9af4645e15.streamlock.net/chiapas/videochiapas/playlist.m3u8",
-          "label": "XHTTG-TDT Official"
         }
       ]
     },
@@ -10569,19 +10543,6 @@
       ]
     },
     {
-      "id": "bn_madanichannelbangla",
-      "lang": "bn",
-      "name": "Madani Channel Bangla",
-      "category": "General",
-      "logo": "https://i.imgur.com/vIJTVia.png",
-      "streams": [
-        {
-          "url": "https://streaming.madanichannel.tv/static/streaming-playlists/hls/d3e49b76-ac06-4689-a641-9200445b647f/master.m3u8",
-          "label": "Madani Channel Bangla Official"
-        }
-      ]
-    },
-    {
       "id": "bn_channelsunitedkingdom",
       "lang": "bn",
       "name": "Channel S (United Kingdom)",
@@ -10591,19 +10552,6 @@
         {
           "url": "https://app.ncare.live/c3VydmVyX8RpbEU9Mi8xNy8yMDE0GIDU6RgzQ6NTAgdEoaeFzbF92YWxIZTO0U0ezN1IzMyfvcGVMZEJCTEFWeVN3PTOmdFsaWRtaW51aiPhnPTI/chsukoff.stream/playlist.m3u8",
           "label": "Channel S (United Kingdom) Official"
-        }
-      ]
-    },
-    {
-      "id": "bn_nantv",
-      "lang": "bn",
-      "name": "NAN TV",
-      "category": "News",
-      "logo": "https://www.jagobd.com/wp-content/uploads/2019/11/NAN-TV-Logo-02.png",
-      "streams": [
-        {
-          "url": "https://app.ncare.live/c3VydmVyX8RpbEU9Mi8xNy8yMDE0GIDU6RgzQ6NTAgdEoaeFzbF92YWxIZTO0U0ezN1IzMyfvcGVMZEJCTEFWeVN3PTOmdFsaWRtaW51aiPhnPTI2/nantv.stream/live-orgin/nantv.stream/playlist.m3u8",
-          "label": "NAN TV Official"
         }
       ]
     },
@@ -11033,19 +10981,6 @@
         {
           "url": "https://server.zillarbarta.com/zbcatun/video.m3u8",
           "label": "ZB Cartoon Official"
-        }
-      ]
-    },
-    {
-      "id": "bn_zbmusic",
-      "lang": "bn",
-      "name": "ZB Music",
-      "category": "Music",
-      "logo": "https://jiotvimages.cdn.jio.com/dare_images/images/zbmusic.png",
-      "streams": [
-        {
-          "url": "https://server.zillarbarta.com/zbmusic/index.m3u8",
-          "label": "ZB Music Official"
         }
       ]
     },
@@ -14599,19 +14534,6 @@
       ]
     },
     {
-      "id": "en_anews",
-      "lang": "en",
-      "name": "A News",
-      "category": "News",
-      "logo": "https://i.imgur.com/6tWCzTp.png",
-      "streams": [
-        {
-          "url": "https://raw.githubusercontent.com/yaskar661-lgtm/stream/refs/heads/main/filbox/anewshd.m3u8",
-          "label": "A News Official"
-        }
-      ]
-    },
-    {
       "id": "tr_kanal12",
       "lang": "tr",
       "name": "Kanal 12",
@@ -14664,19 +14586,6 @@
       ]
     },
     {
-      "id": "tr_tivibuspor",
-      "lang": "tr",
-      "name": "Tivibu Spor",
-      "category": "Sports",
-      "logo": "https://i.imgur.com/qvrKQY3.png",
-      "streams": [
-        {
-          "url": "https://raw.githubusercontent.com/yaskar661-lgtm/stream/refs/heads/main/filbox/tivibusporhd.m3u8",
-          "label": "Tivibu Spor Official"
-        }
-      ]
-    },
-    {
       "id": "tr_meltemtv",
       "lang": "tr",
       "name": "Meltem TV",
@@ -14714,7 +14623,7 @@
       "logo": "https://i.imgur.com/9ZKqdQJ.png",
       "streams": [
         {
-          "url": "https://raw.githubusercontent.com/yaskar661-lgtm/stream/refs/heads/main/filbox/krthd.m3u8",
+          "url": "https://www.youtube.com/@krtcanli/live",
           "label": "KRT Official"
         }
       ]
@@ -14939,7 +14848,7 @@
       "logo": "https://i.imgur.com/BxpdvsG.png",
       "streams": [
         {
-          "url": "https://raw.githubusercontent.com/yaskar661-lgtm/stream/refs/heads/main/filbox/szchd.m3u8",
+          "url": "https://www.youtube.com/@Sozcutelevizyonu/live",
           "label": "Sozcu TV Official"
         }
       ]
@@ -19265,19 +19174,6 @@
       ]
     },
     {
-      "id": "es_cenovision",
-      "lang": "es",
-      "name": "Cenovision HD",
-      "category": "General",
-      "logo": "https://imgur.com/ShPaOvn.jpg",
-      "streams": [
-        {
-          "url": "https://5790d294af2dc.streamlock.net/cenovision/cenovision/playlist.m3u8",
-          "label": "Cenovision HD Official"
-        }
-      ]
-    },
-    {
       "id": "es_americaparaguay",
       "lang": "es",
       "name": "America Paraguay",
@@ -19343,19 +19239,6 @@
       ]
     },
     {
-      "id": "es_canal70",
-      "lang": "es",
-      "name": "Canal 70",
-      "category": "General",
-      "logo": "https://imgur.com/LfcHA2d.jpg",
-      "streams": [
-        {
-          "url": "https://183.giatvcdn.com/giatv/giatv-cnal70tv/cnal70tv/playlist.m3u8",
-          "label": "Canal 70 Official"
-        }
-      ]
-    },
-    {
       "id": "es_canalmas",
       "lang": "es",
       "name": "Canal Mas",
@@ -19391,19 +19274,6 @@
         {
           "url": "https://cloud.fastchannel.es/manifiest/hls/prog9/btatv.m3u8",
           "label": "BTA TV Official"
-        }
-      ]
-    },
-    {
-      "id": "es_canal100chinique",
-      "lang": "es",
-      "name": "Canal 100 Chinique",
-      "category": "General",
-      "logo": "https://i.imgur.com/ygNKJXx.png",
-      "streams": [
-        {
-          "url": "https://183.giatvcdn.com/giatv/giatv-chinique100tvenvivo/chinique100tvenvivo/playlist.m3u8",
-          "label": "Canal 100 Chinique Official"
         }
       ]
     },
@@ -20665,19 +20535,6 @@
         {
           "url": "https://ott-balancer.tvri.go.id/live/eds/Sumut/hls/Sumut.m3u8",
           "label": "TVRI North Sumatra Official"
-        }
-      ]
-    },
-    {
-      "id": "id_vtvindonesia",
-      "lang": "id",
-      "name": "VTV (Indonesia)",
-      "category": "Kids",
-      "logo": "https://i.postimg.cc/cJRJr3BR/2560px-VTV-Indonesia-White-2023-svg.png",
-      "streams": [
-        {
-          "url": "https://flv.intechmedia.net/live/ch107.m3u8",
-          "label": "VTV (Indonesia) Official"
         }
       ]
     },
