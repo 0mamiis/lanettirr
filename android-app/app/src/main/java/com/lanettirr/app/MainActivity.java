@@ -1336,9 +1336,24 @@ public final class MainActivity extends Activity implements LanettirrService.Sta
         }
         String displayUrl = "http://" + ip + ":" + CONFIGURE_PORT + "/configure";
         String pair = NodeProcessManager.getTvPairToken();
-        String qrUrl = (pair != null && !pair.isEmpty()) ? (displayUrl + "?pair=" + pair) : displayUrl;
-        tvQrUrlText.setText(displayUrl);
-        tvQrHintText.setText("Aynı Wi-Fi'daki telefonundan okut; dil, kaynak ve 4K dublaj ayarlarını kumandasız yap.");
+        String code = NodeProcessManager.getTvPairCode();
+        if (pair == null || pair.isEmpty() || code == null || code.length() != 6) {
+            tvQrUrlText.setText("QR kod hazırlanıyor...");
+            tvQrHintText.setText("Servis başlayınca QR kod ve giriş kodu burada görünür.");
+            tvQrImage.setImageBitmap(null);
+            lastQrUrl = "";
+            return;
+        }
+        String qrUrl = displayUrl + "?pair=" + pair;
+        // Large enough to read from the sofa.
+        android.text.SpannableString urlAndCode = new android.text.SpannableString(displayUrl + "\nKod: " + code.substring(0, 3) + " " + code.substring(3));
+        int codeStart = displayUrl.length() + 1;
+        int codeEnd = urlAndCode.length();
+        urlAndCode.setSpan(new android.text.style.RelativeSizeSpan(1.9f), codeStart, codeEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        urlAndCode.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), codeStart, codeEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        urlAndCode.setSpan(new android.text.style.ForegroundColorSpan(PRIMARY), codeStart, codeEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        tvQrUrlText.setText(urlAndCode);
+        tvQrHintText.setText("Aynı Wi-Fi'daki telefonundan QR'ı okut. Telefon kod isterse alttaki 6 haneli kodu yaz.");
         if (!qrUrl.equals(lastQrUrl)) {
             Bitmap bmp = QrCodeGenerator.generateBitmap(qrUrl, dp(176));
             if (bmp != null) {

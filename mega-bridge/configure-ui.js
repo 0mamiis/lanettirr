@@ -218,6 +218,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
   const failoverAutoInit = Boolean(cfg.failoverAuto);
   const netSpeedInit = (opts && opts.netSpeedState && typeof opts.netSpeedState === 'object') ? opts.netSpeedState : null;
   const failoverSec = (failoverAutoInit && netSpeedInit && netSpeedInit.ok && Number.isInteger(netSpeedInit.recommendedSec)) ? netSpeedInit.recommendedSec : (Number.isInteger(cfg.failoverSec) ? cfg.failoverSec : 15);
+  const stop = cfg.stopRule ? (cfg.stopRule.auto ? { auto: true } : cfg.stopRule) : {};
   const timeoutSec = Number.isInteger(cfg.timeoutSec) ? Math.max(10, Math.min(34, cfg.timeoutSec)) : 20;
   const mixMode = (cfg.mixMode === 'hub' || cfg.mixMode === 'both') ? cfg.mixMode : 'mixhub';
   const mixOnlyOn = cfg.mixOnly ? 'checked' : '';
@@ -375,6 +376,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'button,input,select,textarea{font:inherit;color:inherit}' +
     'button{cursor:pointer}' +
     'button:disabled,input:disabled,select:disabled{opacity:.48;cursor:not-allowed}' +
+    '.arc-select-native:disabled{opacity:0}' +
     'a{color:inherit}' +
     '.hidden{display:none!important}' +
     '.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}' +
@@ -578,6 +580,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '.mix-ctrl{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-shrink:0}' +
     '.mix-ctrl--select{min-width:190px}' +
     '.mix-ctrl--debrid{min-width:240px;flex-direction:column;align-items:flex-end;gap:6px}' +
+    '.stop-head{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px 16px}.stop-head .mix-info{flex:1 1 260px}.stop-time{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.stop-grid:disabled .lim-hint{opacity:.48}.stop-grid{border:0;margin:0;padding:0;min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.stop-field{display:flex;flex-direction:column;gap:6px;min-width:0}.stop-field .arc-select,.stop-field .sel{width:100%}.stop-field .stepper{align-self:flex-start}' +
     '.lim-ctrls{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;flex-shrink:0}' +
     '.mix-head-text{display:flex;flex-direction:column;gap:2px;min-width:0}' +
     '.mix-head-sub{font-size:var(--text-xs);color:var(--text-secondary);line-height:1.35}' +
@@ -1520,23 +1523,64 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
                   '</div>' +
                   '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="dubOnlyOn" ' + dubOnlyOn + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
                 '</label>' +
-                '<div class="mix-row mix-row-sep">' +
-                  '<div class="mix-info"><span class="lim-title" data-i18n="timeoutTitle">' + esc(tr('timeoutTitle')) + '</span><span class="lim-hint" data-i18n="timeoutHint">' + esc(tr('timeoutHint')) + '</span></div>' +
-                  '<div class="lim-ctrls">' +
+                '<div class="mix-row-col">' +
+                  '<div class="stop-head"><div class="mix-info"><span class="lim-title" data-i18n="stopTitle">' + esc(tr('stopTitle')) + '</span><span class="lim-hint" id="stopHint"></span></div>' +
+                    '<div class="seg"><button type="button" data-stopmode="time" data-i18n="stopByTime">' + esc(tr('stopByTime')) + '</button><button type="button" data-stopmode="rule" data-i18n="stopByRule">' + esc(tr('stopByRule')) + '</button></div>' +
+                  '</div>' +
+                  '<label class="mix-row" id="stopAutoRow" for="stopAutoOn"><div class="mix-info"><span class="lim-title" data-i18n="stopAuto">' + esc(tr('stopAuto')) + '</span><span class="lim-hint" data-i18n="stopAutoHint">' + esc(tr('stopAutoHint')) + '</span></div>' +
+                    '<span class="mix-ctrl"><span class="switch-wrap"><input class="sr" type="checkbox" id="stopAutoOn" ' + (!cfg.stopRule || stop.auto ? 'checked' : '') + ' /><span class="switch-track"><span class="switch-thumb"></span></span></span></span>' +
+                  '</label>' +
+                  '<div class="lim-hint" id="stopAutoNow"></div>' +
+                  '<fieldset class="stop-grid" id="stopGrid">' +
+                    '<div class="stop-field"><label class="lim-hint" for="stopQual_trigger" data-i18n="stopQual">' + esc(tr('stopQual')) + '</label><select class="sel" id="stopQual">' +
+                      opt('any', stop.qual || 'any', tr('stopAny'), 'stopAny') +
+                      opt('720p', stop.qual || 'any', '720p+') +
+                      opt('1080p', stop.qual || 'any', '1080p+') +
+                      opt('1440p', stop.qual || 'any', '1440p+') +
+                      opt('2160p', stop.qual || 'any', '4K') +
+                    '</select></div>' +
+                    '<div class="stop-field"><label class="lim-hint" for="stopLang_trigger" data-i18n="stopLang">' + esc(tr('stopLang')) + '</label><select class="sel" id="stopLang">' +
+                      opt('any', stop.lang || 'any', tr('stopAny'), 'stopAny') +
+                      opt('dub', stop.lang || 'any', tr('stopDub'), 'stopDub') +
+                      opt('sub', stop.lang || 'any', tr('stopSub'), 'stopSub') +
+                    '</select></div>' +
+                    '<div class="stop-field"><label class="lim-hint" for="stopVideo_trigger" data-i18n="stopVideo">' + esc(tr('stopVideo')) + '</label><select class="sel" id="stopVideo">' +
+                      opt('any', stop.video || 'any', tr('stopAny'), 'stopAny') +
+                      opt('hdr', stop.video || 'any', 'HDR / Dolby Vision') +
+                      opt('dv', stop.video || 'any', 'Dolby Vision') +
+                    '</select></div>' +
+                    '<div class="stop-field"><label class="lim-hint" for="stopAudio_trigger" data-i18n="stopAudio">' + esc(tr('stopAudio')) + '</label><select class="sel" id="stopAudio">' +
+                      opt('any', stop.audio || 'any', tr('stopAny'), 'stopAny') +
+                      opt('5.1', stop.audio || 'any', '5.1+') +
+                      opt('7.1', stop.audio || 'any', '7.1') +
+                      opt('atmos', stop.audio || 'any', 'Dolby Atmos') +
+                    '</select></div>' +
+                    '<div class="stop-field"><label class="lim-hint" for="stopMbps" data-i18n="stopMbps">' + esc(tr('stopMbps')) + '</label><div class="stepper">' +
+                      '<button type="button" class="step-btn" data-step="-1" data-target="stopMbps" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
+                      '<input type="number" min="0" max="100" class="num-inp" id="stopMbps" value="' + esc(stop.mbps || 0) + '" />' +
+                      '<button type="button" class="step-btn" data-step="1" data-target="stopMbps" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
+                    '</div></div>' +
+                    '<div class="stop-field"><label class="lim-hint" for="stopCount" data-i18n="stopCount">' + esc(tr('stopCount')) + '</label><div class="stepper">' +
+                      '<button type="button" class="step-btn" data-step="-1" data-target="stopCount" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
+                      '<input type="number" min="1" max="10" class="num-inp" id="stopCount" value="' + esc(stop.count || 3) + '" />' +
+                      '<button type="button" class="step-btn" data-step="1" data-target="stopCount" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
+                    '</div></div>' +
+                  '</fieldset>' +
+                  '<div class="stop-field"><label class="lim-hint" for="timeoutInp" id="timeoutLbl"></label><div class="stop-time">' +
                     '<div class="quick-chips" data-qgroup="timeoutSec">' +
-                      '<button type="button" class="qchip" data-val="10">10s</button>' +
-                      '<button type="button" class="qchip" data-val="15">15s</button>' +
-                      '<button type="button" class="qchip" data-val="20">20s</button>' +
-                      '<button type="button" class="qchip" data-val="25">25s</button>' +
-                      '<button type="button" class="qchip" data-val="30">30s</button>' +
-                      '<button type="button" class="qchip" data-val="34">34s</button>' +
+                      '<button type="button" class="qchip" data-val="10">10</button>' +
+                      '<button type="button" class="qchip" data-val="15">15</button>' +
+                      '<button type="button" class="qchip" data-val="20">20</button>' +
+                      '<button type="button" class="qchip" data-val="25">25</button>' +
+                      '<button type="button" class="qchip" data-val="30">30</button>' +
+                      '<button type="button" class="qchip" data-val="34">34</button>' +
                     '</div>' +
                     '<div class="stepper">' +
-                      '<button type="button" class="step-btn" data-step="-5" data-target="timeoutInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
+                      '<button type="button" class="step-btn" data-step="-1" data-target="timeoutInp" data-i18n-aria="decrease" aria-label="' + esc(tr('decrease')) + '">-</button>' +
                       '<input type="number" min="10" max="34" class="num-inp" id="timeoutInp" value="' + esc(timeoutSec) + '" />' +
-                      '<button type="button" class="step-btn" data-step="5" data-target="timeoutInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
+                      '<button type="button" class="step-btn" data-step="1" data-target="timeoutInp" data-i18n-aria="increase" aria-label="' + esc(tr('increase')) + '">+</button>' +
                     '</div>' +
-                  '</div>' +
+                  '</div></div>' +
                 '</div>' +
                 '<label class="mix-row mix-row-sep" for="hubSeqOn">' +
                   '<div class="mix-info">' +
@@ -2671,7 +2715,36 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'const failoverAutoBar = document.getElementById("failoverAutoBar");' +
     'const failoverAutoMsg = document.getElementById("failoverAutoMsg");' +
     'const failoverRetestBtn = document.getElementById("failoverRetestBtn");' +
+    'const stopSels = ["stopQual", "stopLang", "stopVideo", "stopAudio"].map(id => document.getElementById(id));' +
+    'const stopMbpsInp = document.getElementById("stopMbps");' +
+    'const stopCountInp = document.getElementById("stopCount");' +
     'const timeoutInp = document.getElementById("timeoutInp");' +
+    'const stopAutoOnEl = document.getElementById("stopAutoOn");' +
+    'let stopMode = ' + safeScriptJson(cfg.stopRule ? 'rule' : 'time') + ';' +
+    'let stopManual = null;' +
+    // While automatic is on, the locked fields show what it really looks for (same rules as buildAutoStopRule in index.js).
+    'function showAutoStop() {' +
+    '  const now = document.getElementById("stopAutoNow");' +
+    '  const isAuto = stopMode === "rule" && stopAutoOnEl.checked;' +
+    '  now.classList.toggle("hidden", !isAuto);' +
+    '  const put = (v) => { stopSels.forEach((s, i) => { s.value = v[i]; }); stopMbpsInp.value = v[4]; stopCountInp.value = v[5]; syncArcSelects(); };' +
+    '  if (!isAuto) { if (stopManual) { put(stopManual); stopManual = null; } return; }' +
+    '  if (!stopManual) stopManual = stopSels.map(s => s.value).concat(stopMbpsInp.value, stopCountInp.value);' +
+    '  const picked = qInputs.filter(i => i.checked).map(i => i.value);' +
+    '  const quals = ["2160p", "1440p", "1080p", "720p", "480p"].filter(q => (picked.length ? picked : ["2160p", "1440p", "1080p", "720p"]).includes(q));' +
+    '  const usual = quals.find(q => parseInt(q, 10) <= 1080) || quals[0];' +
+    '  const first = getStopSort();' +
+    '  const want = first === "qual:desc" || first.startsWith("bitrate") ? quals[0] : usual;' +
+    '  const dubOnly = Boolean(dubOnlyOnEl && dubOnlyOnEl.checked);' +
+    '  const lang = !dubOnly && first === "dub:asc" ? "sub" : "dub";' +
+    '  const bases = [...new Set((langOrder.length ? langOrder : ["en", "tr"]).map(c => c.split("_")[0]))].slice(0, 4);' +
+    '  const each = bases.length > 2 ? 1 : 2;' +
+    '  put([[...stopSels[0].options].some(o => o.value === want) ? want : "any", lang, "any", "any", 0, 2]);' +
+    '  const label = (q) => (q === "2160p" ? "4K" : q);' +
+    '  now.textContent = tf("stopAutoNow", { q: label(want), langs: bases.map(c => locLangName(c) + (c === "en" ? "" : " " + t(lang === "sub" ? "stopSub" : "stopDub").toLowerCase())).join(" + "), n: each, s: clamp(timeoutInp.value, 10, 34) / 2, u: label(usual) });' +
+    '}' +
+    'function getStopSort() { return String(getSortString() || "qual:desc").split(",")[0]; }' +
+    'function getStopString() { if (stopMode !== "rule") return "time"; if (stopAutoOnEl.checked) return "auto"; const v = stopSels.map(s => s.value || "any"); const mbps = clamp(stopMbpsInp.value, 0, 100); return v.every(x => x === "any") && !mbps ? "time" : v.concat(mbps, clamp(stopCountInp.value, 1, 10)).join(","); }' +
     'const liveTvOnEl = document.getElementById("liveTvOn");' +
     'const liveTvOnAltEl = document.getElementById("liveTvOnAlt");' +
     'const ltvSettingsBodyEl = document.getElementById("ltvSettingsBody");' +
@@ -3031,7 +3104,17 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const activeSort = sortState.filter(x => x.on);' +
     '  return (activeSort.length ? activeSort : sortState.slice(0, 1)).map(x => x.k + ":" + x.d).join(",");' +
     '}' +
+    'function syncStopMode() {' +
+    '  const byRule = stopMode === "rule";' +
+    '  document.querySelectorAll(".seg button[data-stopmode]").forEach(b => { const on = b.dataset.stopmode === stopMode; b.classList.toggle("is-active", on); b.setAttribute("aria-pressed", String(on)); });' +
+    '  document.getElementById("stopGrid").classList.toggle("hidden", !byRule);' +
+    '  document.getElementById("stopGrid").disabled = stopAutoOnEl.checked;' +
+    '  document.getElementById("stopAutoRow").classList.toggle("hidden", !byRule);' +
+    '  [["stopHint", byRule ? "stopHintRule" : "stopHintTime"], ["timeoutLbl", byRule ? "stopMaxTime" : "stopTime"]].forEach(([id, key]) => { const el = document.getElementById(id); el.dataset.i18n = key; el.textContent = t(key); });' +
+    '  syncQuickChips("timeoutSec", clamp(timeoutInp.value, 10, 34));' +
+    '}' +
     'function syncControlStates() {' +
+    '  syncStopMode();' +
     '  syncLangOrder();' +
     '  inputs.forEach(i => i.closest(".lang-item").classList.toggle("is-selected", i.checked));' +
     '  selCount.textContent = tf("selCount", { n: langOrder.length });' +
@@ -3051,7 +3134,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  });' +
     '  syncQuickChips("qlimAll", clamp(qlimAllInp.value, 0, 50));' +
     '  syncQuickChips("hubLim", clamp(hubLimInp.value, 0, 200));' +
-    '  syncQuickChips("timeoutSec", clamp(timeoutInp.value, 10, 34));' +
     '  if (torMinSeedInp) syncQuickChips("torMinSeed", clamp(torMinSeedInp.value, 0, 500));' +
     '  if (torDebridKeyWrap && torDebridSel) torDebridKeyWrap.classList.toggle("hidden", !torDebridSel.value);' +
     '  if (torOnEl) { const tOn = torOnEl.checked; if (torOnPanelEl && torOnPanelEl.checked !== tOn) torOnPanelEl.checked = tOn; if (secTorSettingsEl) secTorSettingsEl.classList.toggle("is-mix-off", !tOn); if (torSettingsBox) torSettingsBox.classList.toggle("hidden", !tOn); }' +
@@ -3811,6 +3893,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  }' +
     '}' +
     'function syncOutputUrl(persistLocal) {' +
+    '  showAutoStop();' +
     '  if (persistLocal === undefined) persistLocal = true;' +
     '  const ls = langOrder.length ? langOrder.slice() : ["en", "tr"];' +
     '  const hsort = hubSortSel.value;' +
@@ -3820,7 +3903,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  const allMode = qlimAllToggle.checked;' +
     '  const qlimAllVal = clamp(qlimAllInp.value, 0, 50);' +
     '  const hubLimVal = clamp(hubLimInp.value, 0, 200);' +
-    '  const toVal = clamp(timeoutInp.value, 10, 34);' +
+    '  const stopVal = getStopString();' +
     '  const fbOn = failoverOnEl.checked;' +
     '  const fbVal = clamp(failoverInp.value, 5, 45);' +
     '  const ssort = getSortString();' +
@@ -3834,7 +3917,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  parts.push("hublim=" + hubLimVal);' +
     '  parts.push("ssort=" + ssort);' +
     '  parts.push("hsort=" + hsort);' +
-    '  parts.push("to=" + toVal);' +
+    '  parts.push("to=" + clamp(timeoutInp.value, 10, 34));' +
+    '  parts.push("stop=" + stopVal);' +
     '  if (hubSeqOnEl.checked) parts.push("hseq=1");' +
     '  if (fbOn) { parts.push("fb=1"); parts.push("fbto=" + (failoverAuto ? "auto" : fbVal)); }' +
     '  const mOn = !!(mixOnEl && mixOnEl.checked);' +
@@ -3935,7 +4019,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '  if (persistLocal) {' +
     '    try {' +
     '      const qmapObj = {}; qMapInputs.forEach(inp => { qmapObj[inp.dataset.qmap] = clamp(inp.value, 0, 50); });' +
-    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbauto: failoverAuto, fbto: fbVal, to: toVal, ltv: ltvOn, ltvall: ltvAllOn, kt: ktOnVal, ktall: ktAllOn, ktplats: selKtPlats, ltvcats: selLtvCats, offltv: [...offLtvSet], tor: torOnVal, torm: torMode, torms: torMinSeedVal, tordb: torDebridVal, tordbk: torDebridKeyVal, offtor: offTorList, torov: torOvState, trcat: trcOn, trcatl: selTrCats, trcatm: trCatLangMode, trcatlang: trCatLang, trcatj: trCatMerge, offcat: activeOffCat, rpdb: curRpdb, nodv: noDvVal, nohdr: noHdrVal, noremux: noRemuxVal, maxgb: maxGbVal, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixqs: mixQualScope, mixq: mQuals, mixsync: mSync, mixtor: mTor, mixp2p: mP2p, off: [...disabledRepos], offp: [...disabledProvs] }));' +
+    '      localStorage.setItem(STORAGE_KEY, JSON.stringify({ langs: langOrder.slice(), quals: qPicked.slice(), qlm: allMode ? "all" : "per", qlim: qlimAllVal, qmap: qmapObj, hublim: hubLimVal, ssort, hsort, hseq: hubSeqOnEl.checked, fb: fbOn, fbauto: failoverAuto, fbto: fbVal, to: clamp(timeoutInp.value, 10, 34), stop: stopVal, ltv: ltvOn, ltvall: ltvAllOn, kt: ktOnVal, ktall: ktAllOn, ktplats: selKtPlats, ltvcats: selLtvCats, offltv: [...offLtvSet], tor: torOnVal, torm: torMode, torms: torMinSeedVal, tordb: torDebridVal, tordbk: torDebridKeyVal, offtor: offTorList, torov: torOvState, trcat: trcOn, trcatl: selTrCats, trcatm: trCatLangMode, trcatlang: trCatLang, trcatj: trCatMerge, offcat: activeOffCat, rpdb: curRpdb, nodv: noDvVal, nohdr: noHdrVal, noremux: noRemuxVal, maxgb: maxGbVal, dubonly: dubOnlyVal, mix: mOn, mixm: mixMode, mixonly: mOnly, mixlim: mLim, mixby: mBy, mixaud: mAud, mixsc: mixScope, mixl: mLangs, mixqs: mixQualScope, mixq: mQuals, mixsync: mSync, mixtor: mTor, mixp2p: mP2p, off: [...disabledRepos], offp: [...disabledProvs] }));' +
     '    } catch (_e) {}' +
     '    saveUiPrefs();' +
     '  }' +
@@ -4376,6 +4460,15 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     'failoverInp.addEventListener("change", commitFailoverInp);' +
     'failoverInp.addEventListener("blur", commitFailoverInp);' +
     'bindClampedNumber(timeoutInp, 10, 34);' +
+    'document.querySelectorAll("[data-qgroup=timeoutSec] .qchip").forEach(btn => btn.addEventListener("click", () => { timeoutInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
+    'document.querySelectorAll(".seg button[data-stopmode]").forEach(b => b.addEventListener("click", () => {' +
+    '  stopMode = b.dataset.stopmode;' +
+    '  syncControlStates(); syncOutputUrl(true);' +
+    '}));' +
+    'stopAutoOnEl.addEventListener("change", () => { showAutoStop(); if (getStopString() === "time") { stopSels[0].value = "1080p"; syncArcSelects(); } syncControlStates(); syncOutputUrl(true); });' +
+    'bindClampedNumber(stopMbpsInp, 0, 100);' +
+    'bindClampedNumber(stopCountInp, 1, 10);' +
+    'stopSels.forEach(s => s.addEventListener("change", () => { syncOutputUrl(true); }));' +
     'if (torMinSeedInp) bindClampedNumber(torMinSeedInp, 0, 500);' +
     'if (torDebridSel) torDebridSel.addEventListener("change", () => { syncControlStates(); syncOutputUrl(true); });' +
     'if (torDebridKeyInp) torDebridKeyInp.addEventListener("input", () => { syncOutputUrl(true); });' +
@@ -4401,7 +4494,6 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}));' +
     'document.querySelectorAll("[data-qgroup=qlimAll] .qchip").forEach(btn => btn.addEventListener("click", () => { qlimAllInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
     'document.querySelectorAll("[data-qgroup=hubLim] .qchip").forEach(btn => btn.addEventListener("click", () => { hubLimInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
-    'document.querySelectorAll("[data-qgroup=timeoutSec] .qchip").forEach(btn => btn.addEventListener("click", () => { timeoutInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
     'document.querySelectorAll("[data-qgroup=failoverSec] .qchip").forEach(btn => btn.addEventListener("click", () => { if (btn.dataset.val === "auto") { failoverAuto = true; syncControlStates(); syncOutputUrl(true); fetchNetSpeed(false); } else { failoverAuto = false; failoverInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); } }));' +
     'document.querySelectorAll("[data-qgroup=torMinSeed] .qchip").forEach(btn => btn.addEventListener("click", () => { if (!torMinSeedInp) return; torMinSeedInp.value = btn.dataset.val; syncControlStates(); syncOutputUrl(true); }));' +
     'const blListEl = document.getElementById("blList");' +
@@ -5089,6 +5181,7 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '}' +
     'mountArcSelect(uiLangSel, { full: false, minWidth: 230, renderPrefix: renderUiLangPrefix });' +
     'mountArcSelect(hubSortSel, { full: true, minWidth: 220 });' +
+    'stopSels.forEach(s => mountArcSelect(s, { full: true, minWidth: 150 }));' +
     'if (mixBySel) mountArcSelect(mixBySel, { full: true, minWidth: 220 });' +
     'if (torDebridSel) mountArcSelect(torDebridSel, { full: true, minWidth: 190 });' +
     'if (trCatLangSel) mountArcSelect(trCatLangSel, { full: false, minWidth: 210, renderPrefix: renderUiLangPrefix });' +
@@ -5125,6 +5218,8 @@ function renderConfigureHtml(origin, cfg, catalog, repoCatalog, opts = {}) {
     '      if (typeof s.fbauto === "boolean") failoverAuto = s.fbauto;' +
     '      if (s.fbto !== undefined) failoverInp.value = clamp(s.fbto, 5, 45);' +
     '      if (s.to !== undefined) timeoutInp.value = clamp(s.to, 10, 34);' +
+    '      if (typeof s.stop === "string") stopMode = s.stop === "time" ? "time" : "rule";' +
+    '      if (s.stop && s.stop !== "auto" && s.stop !== "time") { stopAutoOnEl.checked = false; const sv = s.stop.split(","); stopSels.forEach((el, i) => { if ([...el.options].some(o => o.value === sv[i])) el.value = sv[i]; }); stopMbpsInp.value = clamp(sv[4], 0, 100); stopCountInp.value = clamp(sv[5], 1, 10); }' +
     '      if (typeof s.mix === "boolean" && mixOnEl) mixOnEl.checked = s.mix;' +
     '      if (s.mixm === "hub" || s.mixm === "mixhub" || s.mixm === "both") mixMode = s.mixm;' +
     '      if (typeof s.mixonly === "boolean" && mixOnlyOnEl) mixOnlyOnEl.checked = s.mixonly;' +

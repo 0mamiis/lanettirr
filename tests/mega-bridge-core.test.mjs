@@ -995,6 +995,7 @@ test('Contract #2 / SEC-3: TV LAN admin requires QR pairing cookie with HttpOnly
 
     const rUnpaired = await runMockReq('/configure');
     assert.equal(rUnpaired.status, 401);
+    assert.equal(rUnpaired.headers['www-authenticate'], undefined, 'no prompt for a password nobody knows');
 
     const rBadPair = await runMockReq('/configure?pair=wrong_token_value');
     assert.equal(rBadPair.status, 403);
@@ -2402,4 +2403,93 @@ test('mixMode=both enables dedicated Mix Hub AND in-hub merging without hiding l
   const man = bridge.buildNuvioRepoManifest(cfg);
   const ids = (man.scrapers || []).map(s => s.id);
   assert.deepEqual(ids.slice(0, 3), ['hub_mix', 'hub_en', 'hub_tr']);
+});
+
+test('a phone without the QR session signs in with the code on the TV instead of an unknown password', async () => {
+  const keys = ['LANETTIRR_TV_LAN_ADMIN', 'LANETTIRR_TV_PAIR_TOKEN', 'LANETTIRR_TV_PAIR_CODE'];
+  const before = keys.map(k => process.env[k]);
+  const call = async (method, url, { headers = {}, body = '', ip = '192.168.1.50' } = {}) => {
+    const { Readable } = await import('node:stream');
+    const req = Object.assign(Readable.from(body ? [Buffer.from(body)] : []), { method, url, headers: { host: '192.168.1.10:17410', ...headers }, socket: { remoteAddress: ip } });
+    const out = { status: 0, headers: {}, body: '' };
+    const res = {
+      headersSent: false, writableEnded: false,
+      setHeader(k, v) { out.headers[k.toLowerCase()] = v; },
+      getHeader(k) { return out.headers[k.toLowerCase()]; },
+      writeHead(s, h) { out.status = s; this.headersSent = true; for (const [k, v] of Object.entries(h || {})) out.headers[k.toLowerCase()] = v; return this; },
+      write(c) { out.body += c; }, end(c) { if (c) out.body += c; this.writableEnded = true; },
+      on() {}, once() {}, removeListener() {},
+    };
+    await bridge.handleHttpRequest(req, res);
+    return out;
+  };
+  const enter = (code, opts = {}) => call('POST', '/tv-pair', { body: 'code=' + encodeURIComponent(code), ...opts });
+  try {
+    process.env.LANETTIRR_TV_LAN_ADMIN = '1';
+    process.env.LANETTIRR_TV_PAIR_TOKEN = 'c'.repeat(32);
+    process.env.LANETTIRR_TV_PAIR_CODE = '042137';
+    const page = await call('GET', '/configure', { headers: { 'accept-language': 'tr-TR,tr' } });
+    assert.equal(page.status, 401);
+    assert.equal(page.headers['www-authenticate'], undefined);
+    assert.match(page.body, /6 haneli kodu gir/);
+    assert.match(page.body, /action="\/tv-pair"/);
+    assert.doesNotMatch(page.body, /042137|cccc/);
+
+    const wrong = await enter('111111');
+    assert.equal(wrong.status, 403);
+    assert.equal(wrong.headers['set-cookie'], undefined);
+    assert.equal((await enter('042137', { headers: { 'sec-fetch-site': 'cross-site' } })).headers['set-cookie'], undefined);
+    assert.equal((await enter('042137', { headers: { host: 'evil.example' } })).headers['set-cookie'], undefined);
+    assert.equal((await enter('042137', { ip: '8.8.8.8' })).headers['set-cookie'], undefined);
+
+    const ok = await enter('042 137');
+    assert.equal(ok.status, 303);
+    assert.equal(ok.headers.location, '/configure');
+    const cookie = String(ok.headers['set-cookie']).split(';')[0];
+    assert.match(ok.headers['set-cookie'], /Max-Age=2592000/);
+    process.env.LANETTIRR_TV_PAIR_CODE = '999999'; // the TV app restarted: new code, same pairing
+    assert.equal((await call('GET', '/configure', { headers: { cookie } })).status, 200);
+
+    const stale = await call('GET', '/configure?pair=' + 'd'.repeat(32));
+    assert.equal(stale.status, 403);
+    assert.match(stale.body, /action="\/tv-pair"/);
+
+    for (let i = 0; i < 10; i++) await enter('000000');
+    const locked = await enter('999999');
+    assert.equal(locked.status, 429);
+    assert.equal(locked.headers['set-cookie'], undefined, 'the right code is refused while locked');
+
+    process.env.LANETTIRR_TV_PAIR_CODE = ''; // older app without a code on screen
+    const old = await call('GET', '/configure');
+    assert.doesNotMatch(old.body, /<form/);
+  } finally {
+    keys.forEach((k, i) => { if (before[i] === undefined) delete process.env[k]; else process.env[k] = before[i]; });
+  }
+});
+
+
+test('a website cannot read answers that may contain the Debrid key, apps still can', async () => {
+  const baseUrl = 'http://127.0.0.1:' + addr.port;
+  const foreign = ['https://evil.example', 'http://evil.example:17410', 'null', 'https://strem.io.evil.example', 'not a url'];
+  const own = ['', 'http://127.0.0.1:17410', 'http://localhost:3000', 'http://tauri.localhost', 'tauri://localhost', 'http://192.168.1.20:17410', 'https://app.strem.io', 'https://web.stremio.com'];
+  for (const o of foreign) assert.equal(bridge.isForeignWebsiteOrigin(o), true, o);
+  for (const o of own) assert.equal(bridge.isForeignWebsiteOrigin(o), false, o);
+
+  const save = (cfg) => fetch(baseUrl + '/api/save-config', { method: 'POST', headers: { 'content-type': 'application/json', 'x-lanettirr-token': adminToken }, body: JSON.stringify({ cfg }) });
+  const cors = async (origin) => {
+    const r = await fetch(baseUrl + '/saved/nuvio-repo/hub/torrent?mediaType=movie&tmdbId=1', { headers: origin ? { origin } : {} });
+    await r.text();
+    return r.headers.get('access-control-allow-origin');
+  };
+  const before = (await (await fetch(baseUrl + '/api/saved-config', { headers: { 'x-lanettirr-token': adminToken } })).json()).cfg;
+  try {
+    assert.equal((await save('langs=en&tordb=realdebrid&tordbk=SECRETKEY')).status, 200);
+    assert.equal(await cors('https://evil.example'), null);
+    assert.equal(await cors('https://app.strem.io'), '*');
+    assert.equal(await cors(''), '*');
+    assert.equal((await save('langs=en')).status, 200);
+    assert.equal(await cors('https://evil.example'), '*', 'nothing secret, nothing changes');
+  } finally {
+    await save(before);
+  }
 });

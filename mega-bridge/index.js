@@ -414,7 +414,7 @@ function getTvPairToken() {
   return String(process.env.LANETTIRR_TV_PAIR_TOKEN || '').trim();
 }
 const TV_PAIR_COOKIE_NAME = 'lanettirr_tv_sess';
-const TV_PAIR_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const TV_PAIR_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 function getTvSessionSigningKey(pairToken) {
   return crypto.createHmac('sha256', PROXY_HMAC_KEY).update('tv-lan-sess:' + String(pairToken || '')).digest();
 }
@@ -466,6 +466,9 @@ function isAdminRemoteAllowed(req) {
   if (isDirectLoopback(req)) return true;
   return hasValidTvLanSession(req);
 }
+const ADMIN_PASSWORD_CONFIGURED = Boolean(String(process.env.LANETTIRR_ADMIN_PASSWORD || process.env.MEGA_ADMIN_PASSWORD || '').trim());
+// Without a configured password a random one is used, so nobody can know it: never ask the browser for it.
+const ADMIN_CHALLENGE_HEADERS = ADMIN_PASSWORD_CONFIGURED ? { "WWW-Authenticate": 'Basic realm="Lanettirr Admin"' } : {};
 const ADMIN_AUTH_PASSWORD = String(process.env.LANETTIRR_ADMIN_PASSWORD || process.env.MEGA_ADMIN_PASSWORD || '').trim() || crypto.randomBytes(18).toString('base64url');
 function safeSecretEqual(aStr, bStr) {
   const a = Buffer.from(String(aStr || ''), 'utf8');
@@ -492,6 +495,59 @@ function isAdminAuthenticated(req) {
     }
   }
   return false;
+}
+// The TV shows a 6-digit code next to the QR for phones that lost, or never got, the QR session.
+function getTvPairCode() {
+  const code = String(process.env.LANETTIRR_TV_PAIR_CODE || '').trim();
+  return /^\d{6}$/.test(code) ? code : '';
+}
+function canPairWithTv(req) {
+  return isTvLanAdminEnabled() && Boolean(getTvPairToken())
+    && (isPrivateLanRemoteAddr(req) || isLoopbackRemoteAddr(req)) && !isBehindReverseProxy(req);
+}
+const TV_CODE_MAX_FAILS = 10;
+const TV_CODE_WINDOW_MS = 10 * 60 * 1000;
+let tvCodeFails = [];
+function checkTvPairCode(input, nowMs = Date.now()) {
+  tvCodeFails = tvCodeFails.filter(ts => nowMs - ts < TV_CODE_WINDOW_MS);
+  if (tvCodeFails.length >= TV_CODE_MAX_FAILS) return 'locked';
+  const code = getTvPairCode();
+  if (code && safeSecretEqual(String(input || '').replace(/\D/g, ''), code)) { tvCodeFails = []; return 'ok'; }
+  tvCodeFails.push(nowMs);
+  return 'wrong';
+}
+function tvSessionCookieHeader() {
+  return TV_PAIR_COOKIE_NAME + "=" + signTvSessionCookie() + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + Math.floor(TV_PAIR_SESSION_TTL_MS / 1000);
+}
+function sendAdminLoginPage(req, res, status, problem = '') {
+  const tr = /^\s*tr\b/i.test(String(req.headers['accept-language'] || ''));
+  const tv = canPairWithTv(req);
+  const hasCode = tv && Boolean(getTvPairCode());
+  const say = (a, b) => (tr ? a : b);
+  const problems = {
+    wrong: say('Kod yanlış. TV ekranındaki 6 haneli kodu yaz.', 'Wrong code. Enter the 6 digits shown on the TV.'),
+    locked: say('Çok fazla yanlış deneme yapıldı. 10 dakika sonra dene ya da QR kodu yeniden okut.', 'Too many wrong codes. Try again in 10 minutes or scan the QR code again.'),
+    qr: say('Bu QR kod artık geçerli değil. TV ekranındaki yeni QR kodu okut.', 'This QR code is no longer valid. Scan the new one on the TV.'),
+  };
+  const lead = hasCode ? say('TV ekranındaki QR kodun altında yazan 6 haneli kodu gir.', 'Enter the 6-digit code shown under the QR code on the TV.')
+    : tv ? say('TV ekranındaki QR kodu yeniden okut ve açılan sayfada kal.', 'Scan the QR code on the TV again and stay on the page that opens.')
+      : say('Ayarlar yalnızca Lanettirr’ın çalıştığı cihazda açılır.', 'Settings open only on the device that runs Lanettirr.');
+  const html = '<!doctype html><html lang="' + (tr ? 'tr' : 'en') + '"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Lanettirr</title><style>'
+    + 'body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0b0c;color:#f4f4f5;font:16px/1.5 system-ui,sans-serif}main{width:min(360px,calc(100% - 40px))}h1{font-size:22px;margin:0 0 8px}p{margin:0 0 16px;color:#b4b4bb}.err{color:#ff8a80}'
+    + 'label{display:block;margin-bottom:6px}input,button{box-sizing:border-box;width:100%;height:52px;border-radius:12px;font:inherit}input{border:1px solid #3f3f46;background:#18181b;color:inherit;font-size:24px;letter-spacing:.3em;text-align:center}button{margin-top:12px;border:0;background:#fbc658;color:#1b1300;font-weight:600}'
+    + '</style></head><body><main><h1>Lanettirr</h1><p>' + lead + '</p>' + (problems[problem] ? '<p class="err" role="alert">' + problems[problem] + '</p>' : '')
+    + (hasCode ? '<form method="post" action="/tv-pair"><label for="code">' + say('Kod', 'Code') + '</label><input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus/><button type="submit">' + say('Ayarları aç', 'Open settings') + '</button></form>' : '')
+    + '</main></body></html>';
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Length": Buffer.byteLength(html),
+    ...(tv ? {} : ADMIN_CHALLENGE_HEADERS),
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+  });
+  res.end(html);
 }
 function redactSensitiveUrlForLog(rawUrl) {
   return String(rawUrl || '')
@@ -4449,7 +4505,8 @@ function buildTrHubProvider() {
         // Eskiden 10.5-13 sn'lik "yumusak" sure ve 21 sn tavan vardi; 25 sn ayarda bile tarama yarida kesiliyordu.
         const hardWait = Math.max(4000, Math.min(reqTimeout - 1500, maxWaitCap));
         const softWait = hardWait;
-        const txt = await httpGet(`${HUB_URL}/g/tr/stream/${stType}/${encodeURIComponent(stId)}.json?wait=${Math.round(softWait)}&hard=${Math.round(hardWait)}`, {}, reqTimeout, 0, { signal });
+        const askHub = async (waitMs, timeoutMs) => {
+        const txt = await httpGet(`${HUB_URL}/g/tr/stream/${stType}/${encodeURIComponent(stId)}.json?wait=${Math.round(waitMs)}&hard=${Math.round(hardWait)}`, {}, timeoutMs, 0, { signal });
         const j = safeJson(txt);
         const mapped = ((j && j.streams) || []).map((s) => {
           if (!s || !s.url) return null;
@@ -4468,8 +4525,23 @@ function buildTrHubProvider() {
         }).filter(Boolean);
         if (j && j.partial) mapped._partial = true;
         return mapped;
+        };
+        const full = askHub(softWait, reqTimeout);
+        if (typeof reqOpts?.onPartial !== 'function') return await full;
+        let finished = false;
+        const watched = full.finally(() => { finished = true; });
+        (async () => {
+          // A short wait returns the sources found so far by the scan that is already running.
+          while (!finished && !signal?.aborted) {
+            await new Promise(r => setTimeout(r, 1000));
+            if (finished || signal?.aborted) return;
+            const soFar = await askHub(1000, 5000).catch(() => []);
+            if (!finished && !signal?.aborted) reqOpts.onPartial(soFar);
+          }
+        })();
+        return await watched;
       } catch (e) {
-        console.error('[TR Hub] getStreams failed:', e && e.message ? e.message : e);
+        if (!/aborted: target/.test(String(e?.message || ''))) console.error('[TR Hub] getStreams failed:', e && e.message ? e.message : e);
         return [];
       }
     },
@@ -4873,7 +4945,7 @@ function isStreamCompatAllowed(s, cfg) {
   }
   return true;
 }
-const DEFAULT_CFG_STR = "langs=en&quals=2160p,1440p,1080p,720p&qlm=all&qlim=1&hublim=0&ssort=qual:desc,dub:desc,bitrate:desc,speed:asc&hsort=code_asc&to=20&hseq=1&fb=1&fbto=auto&mix=1&mixp2p=1&ltv=0&kt=0&torm=both&torms=20&trcat=1";
+const DEFAULT_CFG_STR = "langs=en&quals=2160p,1440p,1080p,720p&qlm=all&qlim=1&hublim=0&ssort=qual:desc,dub:desc,bitrate:desc,speed:asc&hsort=code_asc&stop=auto&hseq=1&fb=1&fbto=auto&mix=1&mixp2p=1&ltv=0&kt=0&torm=both&torms=20&trcat=1";
 function parseConfig(raw) {
   const defMap = { "2160p": 1, "1440p": 1, "1080p": 1, "720p": 1, "480p": 1 };
   const def = {
@@ -4896,6 +4968,7 @@ function parseConfig(raw) {
     failoverAuto: true,
     failoverSec: 15,
     timeoutSec: DEFAULT_TIMEOUT_SEC,
+    stopRule: buildAutoStopRule(["en", "tr"], { quals: DEFAULT_QUALS, qualSet: new Set(DEFAULT_QUALS) }),
     mixOn: true,
     mixMode: "mixhub",
     mixOnly: false,
@@ -5080,7 +5153,46 @@ function parseConfig(raw) {
   const disabledRepos = [...new Set((p.get("off") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const disabledProvs = [...new Set((p.get("offp") || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean))];
   const qualSet = new Set(quals);
-  return { langs, quals, qualSet, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverAuto, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixQualScope, mixQuals, mixSync, mixP2pEqual, mixTor, liveTv: liveTvEnabled, ltvAll, kickTwitch: kickTwitchEnabled, ktAll, ktPlats, ltvCats, offLtv, torOn, offTor, torMode, torMinSeed, torDebrid, torDebridKey, torOv, trCat: trCatEnabled, trCatList, trCatLangs, trCatLang, trCatMerge, offCat, rpdb, noDv, noHdr, noRemux, maxGb, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
+  const stopRule = parseStopRule(p.get("stop") ?? "auto", langs, { quals, qualSet, no4k, noDv, noHdr, noRemux, maxGb, sortRules, dubOnly, timeoutSec });
+  return { langs, quals, qualSet, stopRule, mode, mega, no4k, qlimMode, qlimAll, qlimMap, hubLim, streamSort, sortRules, hubSort, megaPos, hubSeq, failover, failoverAuto, failoverSec, timeoutSec, mixOn, mixMode, mixOnly, mixLim, mixBy, mixAud, mixScope, mixLangs, mixQualScope, mixQuals, mixSync, mixP2pEqual, mixTor, liveTv: liveTvEnabled, ltvAll, kickTwitch: kickTwitchEnabled, ktAll, ktPlats, ltvCats, offLtv, torOn, offTor, torMode, torMinSeed, torDebrid, torDebridKey, torOv, trCat: trCatEnabled, trCatList, trCatLangs, trCatLang, trCatMerge, offCat, rpdb, noDv, noHdr, noRemux, maxGb, dubOnly, disabledRepos, disabledProvs, raw: isDefaultCfg ? "" : dec };
+}
+// "stop=1080p,dub,dv,7.1,15,3": end the search once that many sites delivered a matching source.
+// "auto" picks the condition itself and is the default, also for settings saved before 4.0.6. "time" searches for the full time.
+// Order: lowest quality, language, picture, sound, lowest Mbps, number of sites. "any"/0 = no condition.
+function parseStopRule(raw, langs, allowCfg) {
+  if (String(raw || "").trim().toLowerCase() === "auto") return buildAutoStopRule(langs, allowCfg);
+  const [q, l, v, a, b, n] = String(raw || "").toLowerCase().split(",").map(x => x.trim());
+  const qual = ["720p", "1080p", "1440p", "2160p"].includes(q) ? q : "";
+  const lang = l === "dub" || l === "sub" ? l : "";
+  const video = v === "hdr" || v === "dv" ? v : "";
+  const audio = a === "5.1" || a === "7.1" || a === "atmos" ? a : "";
+  const mbps = Math.max(0, Math.min(100, parseInt(b, 10) || 0));
+  if (!qual && !lang && !video && !audio && !mbps) return null;
+  const count = Math.max(1, Math.min(10, parseInt(n, 10) || 3));
+  const bases = [...new Set((langs || []).map(baseLangOf))];
+  const foreign = bases.filter(c => c !== "en");
+  const langBases = foreign.length ? foreign : bases;
+  return { qual, lang, video, audio, mbps, count, langBases, allowCfg, key: [qual, lang, video, audio, mbps, count, lang ? langBases.join("+") : ""].join(",") };
+}
+// "stop=auto": the condition follows the quality, language and sorting choices. It first waits for the best
+// selected quality plus sources in every selected language, and settles for less after half of the search time.
+function buildAutoStopRule(langs, allowCfg) {
+  const quals = ALL_QUALS.filter(q => (allowCfg.quals || []).includes(q));
+  const best = quals[0] || "";
+  const usual = quals.find(q => RES_RANK[q] >= RES_RANK["1080p"]) || best;
+  const first = (allowCfg.sortRules || [])[0] || { k: "qual", d: "desc" };
+  const wantsBest = first.k === "bitrate" || (first.k === "qual" && first.d !== "asc");
+  const lang = !allowCfg.dubOnly && first.k === "dub" && first.d === "asc" ? "sub" : "dub";
+  const bases = [...new Set((langs || []).map(baseLangOf))].slice(0, 4);
+  const none = { qual: "", lang: "", video: "", audio: "", mbps: 0, langBases: bases };
+  const groups = [{ ...none, qual: wantsBest ? best : usual, count: 2 }];
+  const relaxed = [{ ...none, qual: usual, count: 2 }];
+  for (const b of bases) {
+    groups.push({ ...none, qual: usual, lang: b === "en" ? "dub" : lang, langBases: [b], count: bases.length > 2 ? 1 : 2 });
+    relaxed.push({ ...none, lang: allowCfg.dubOnly ? "dub" : "any", langBases: [b], count: 1 });
+  }
+  const relaxMs = Math.round((allowCfg.timeoutSec || DEFAULT_TIMEOUT_SEC) * 500);
+  return { ...none, lang, count: 2, auto: true, groups, relaxed, relaxMs, allowCfg, key: ["auto", groups[0].qual, usual, lang, bases.join("+"), allowCfg.dubOnly ? 1 : 0, relaxMs].join(",") };
 }
 function langKey(langs) { return [...new Set((langs && langs.length ? langs : ["en", "tr"]).map(s => s.toLowerCase()))].sort().join(","); }
 const langManifestCache = new Map();
@@ -6639,6 +6751,7 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg, runOpts = null) 
     mediaKey, slug,
     effCfg.timeoutSec || DEFAULT_TIMEOUT_SEC,
     effCfg._mixFast ? "fast" : "full",
+    effCfg.stopRule ? ("stop=" + effCfg.stopRule.key) : "",
     (effCfg.quals || []).join(","),
     effCfg.qlimMode, effCfg.qlimAll,
     effCfg.qlimMode === "per" ? JSON.stringify(effCfg.qlimMap || {}) : "",
@@ -6659,7 +6772,7 @@ async function getEnrichedHubStreams(stType, sid, slug, effCfg, runOpts = null) 
     if (hit2 && Date.now() - hit2.t < (hit2.partial ? 10000 : 90000)) return hit2.v;
     const cfgLangs = Array.isArray(effCfg.langs) && effCfg.langs.length ? effCfg.langs : ["en", "tr"];
     const includeCustomStremio = slug === "en" || (!cfgLangs.includes("en") && slug === cfgLangs[0]);
-    const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { fast: !!effCfg._mixFast, includeCustomStremio, deadlineAt: runOpts?.scrapeDeadlineAt });
+    const list = await getStreamsCached(stType, sid, [slug], effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { fast: !!effCfg._mixFast, includeCustomStremio, deadlineAt: runOpts?.scrapeDeadlineAt, stopRule: effCfg.stopRule });
     if (list && list._aborted) return { picked: [], allVerified: [], audioDonors: [], aborted: true };
     const parsedId = parseId(stType, sid);
     const expectedDurationSec = Number(list?._expectedDurationSec) || null;
@@ -6884,7 +6997,25 @@ function normalizeBlacklistUrl(u) {
     return raw;
   }
 }
+// Automatic entries expire: links are replaced and hosts recover. Failures that usually pass quickly
+// (rate limit, server error, no connection) are kept only briefly. Manual entries stay until removed.
+const AUTO_BLACKLIST_TTL_MS = 6 * 60 * 60 * 1000;
+const AUTO_BLACKLIST_SHORT_TTL_MS = 20 * 60 * 1000;
+function isAutoBlacklistEntry(it) { return /^auto_/.test(String(it?.reason || "")); }
+function isExpiredBlacklistEntry(it, now) {
+  if (!isAutoBlacklistEntry(it)) return false;
+  return now >= (Number(it.expiresAt) || ((Number(it.createdAt) || 0) + AUTO_BLACKLIST_TTL_MS));
+}
+function autoBlacklistTtl(reason, unreachable) {
+  return unreachable || /http_(?:408|429|5\d\d)$/.test(String(reason || "")) ? AUTO_BLACKLIST_SHORT_TTL_MS : AUTO_BLACKLIST_TTL_MS;
+}
 function loadBlacklist() {
+  const items = readBlacklist();
+  const now = Date.now();
+  if (items.some(it => isExpiredBlacklistEntry(it, now))) blacklistMem = items.filter(it => !isExpiredBlacklistEntry(it, now));
+  return blacklistMem;
+}
+function readBlacklist() {
   if (blacklistMem !== null) return blacklistMem;
   try {
     if (!fs.existsSync(BLACKLIST_FILE)) { blacklistMem = []; return blacklistMem; }
@@ -6908,7 +7039,7 @@ function streamProviderName(s) {
 function providerIdentity(s) {
   return String(s?._provider || "") || cleanProviderNameText(s?.name) || streamProviderName(s);
 }
-function isBlacklisted(mediaKey, s) {
+function isBlacklisted(mediaKey, s, { manualOnly = false } = {}) {
   if (!s) return false;
   const items = loadBlacklist();
   if (!items.length) return false;
@@ -6918,6 +7049,7 @@ function isBlacklisted(mediaKey, s) {
   // Manual provider-only entries may hold either the real name or the label shown on a card.
   const provs = [providerIdentity(s), streamProviderName(s)].map(x => x.toLowerCase()).filter(Boolean);
   for (const it of items) {
+    if (manualOnly && isAutoBlacklistEntry(it)) continue;
     const itMk = normalizeMediaKey(it.mediaKey);
     if (itMk !== "*" && itMk !== mk) continue;
     if (it.url) {
@@ -6928,7 +7060,11 @@ function isBlacklisted(mediaKey, s) {
   }
   return false;
 }
-function addBlacklistEntry({ mediaKey, mediaLabel, provider, url, reason }) {
+// Automatic entries must never hide every source of a title: when nothing else is left, they are ignored.
+function onlyAutoBlockedLeft(mediaKey, list) {
+  return list.length > 0 && list.every(s => isBlacklisted(mediaKey, s));
+}
+function addBlacklistEntry({ mediaKey, mediaLabel, provider, url, reason, ttlMs }) {
   const mk = normalizeMediaKey(mediaKey || "*");
   const pv = String(provider || "").trim();
   const u = String(url || "").trim();
@@ -6942,6 +7078,7 @@ function addBlacklistEntry({ mediaKey, mediaLabel, provider, url, reason }) {
   ));
   if (exists) return items;
   const entry = { id: "bl_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6), mediaKey: mk, mediaLabel: String(mediaLabel || mk), provider: pv, url: u, reason: reason || "manual", createdAt: Date.now() };
+  if (isAutoBlacklistEntry(entry)) entry.expiresAt = entry.createdAt + (ttlMs || AUTO_BLACKLIST_TTL_MS);
   items.unshift(entry);
   return saveBlacklist(items);
 }
@@ -7087,7 +7224,7 @@ async function verifyStreamReady(cand, timeoutMs, opts = null) {
     }
   } catch (e) {
     const isTo = e?.name === "TimeoutError" || e?.name === "AbortError" || /timeout|aborted/i.test(String(e?.message || ""));
-    return { ok: false, reason: isTo ? "auto_timeout" : "auto_error", timedOut: isTo };
+    return { ok: false, reason: isTo ? "auto_timeout" : "auto_error", timedOut: isTo, unreachable: e?.status !== 403 };
   }
 }
 const AUDIO_LANG_MAP = {
@@ -8465,9 +8602,10 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
   const filtered = [];
   const qualExcludedForMix = [];
   const wantMixAudioDonors = Boolean(cfg?.mixOn || hubCtx?.collectAudioDonors);
+  const manualOnly = Boolean(hubCtx?.mediaKey) && onlyAutoBlockedLeft(hubCtx.mediaKey, pool.filter(s => s && s.url && !isTorrentStream(s)));
   for (const s of pool) {
     if (!s || !s.url || isTorrentStream(s)) continue;
-    if (hubCtx?.mediaKey && isBlacklisted(hubCtx.mediaKey, s)) continue;
+    if (hubCtx?.mediaKey && isBlacklisted(hubCtx.mediaKey, s, { manualOnly })) continue;
     const uKey = canonicalizeStreamUrl(s.url);
     if (seenUrls.has(uKey)) continue;
     const res = detectResolution(s.name) || detectResolution(s.title);
@@ -8507,7 +8645,8 @@ async function enrichAndApplyStreamControls(list, cfg, isTv, hubCtx = null) {
       }
     }
   }
-  const defaultEnrichTotalMs = cfg?._mixFast ? 3500 : (IS_TERMUX ? 6500 : 8000);
+  // Once the stop condition is met the wanted sources are already checked, so the rest gets less time.
+  const defaultEnrichTotalMs = cfg?._mixFast ? 3500 : list?._targetMet ? 4500 : (IS_TERMUX ? 6500 : 8000);
   const enrichDeadlineAt = Number.isFinite(hubCtx?.deadlineAt)
     ? Math.min(Date.now() + defaultEnrichTotalMs, Math.max(Date.now() + 2200, hubCtx.deadlineAt))
     : (Date.now() + defaultEnrichTotalMs);
@@ -9507,6 +9646,201 @@ function providerPriorityScore(p) {
   }
   return 100 + Math.min(st.emptyStreak, 50) * 20 + Math.min(toStreak, 20) * 120 + Math.min(20000, st.avgMs || 0) / 1000;
 }
+// One counter per title, shared by every running scan of it: it does not matter which site or hub a source came from.
+const sourceTargets = new Map();
+const TARGET_LINGER_MS = 30000;
+const TARGET_GRACE_MS = 4000;
+const TARGET_MIN_SITES = 3; // the first links are often dead
+function matchesStopRule(s, rule) {
+  const mm = s._mediaMeta || {};
+  const res = s._realRes || detectResolution(s.name) || detectResolution(s.title);
+  if (rule.qual && !((RES_RANK[res] ?? 9) <= RES_RANK[rule.qual])) return false;
+  if (rule.lang === "any") {
+    if (!["dub", "sub"].some(lang => matchesStopRule(s, { ...rule, qual: "", lang }))) return false;
+  } else if (rule.lang) {
+    const found = rule.lang === "dub" ? s._audioLangs : s._subLangs;
+    if (Array.isArray(found) && found.length) {
+      if (!found.some(c => rule.langBases.includes(baseLangOf(c)))) return false;
+    } else {
+      // The file does not name its languages, only the label is left.
+      const names = Object.entries(getCodeToEnMap()).filter(([c]) => rule.langBases.includes(baseLangOf(c))).map(([, n]) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+      const re = rule.lang === "dub" ? new RegExp("\\b(?:" + names + ")\\b(?!\\s+Sub)", "i") : new RegExp("\\b(?:" + names + ")\\s+Sub\\b", "i");
+      if (!names || !re.test(String(s.name || ""))) return false;
+    }
+  }
+  if (rule.video) {
+    const isDv = Boolean(mm.dv) || /^DV/i.test(String(mm.hdr || ""));
+    if (rule.video === "dv" ? !isDv : !(isDv || (mm.hdr && !/^sdr$/i.test(String(mm.hdr))))) return false;
+  }
+  if (rule.audio === "atmos" ? mm.acodec !== "Atmos" : rule.audio && !(parseFloat(mm.channels) >= parseFloat(rule.audio))) return false;
+  return !rule.mbps || s._kbps >= rule.mbps * 1000;
+}
+// Labels are often wrong, so a source counts only after its file or playlist was read.
+// Returns the source with what was really found in it, or null.
+async function checkStopCandidate(cand, rule, isTv) {
+  const s = { ...cand };
+  const m = await probeOneStreamMetric(s, isTv);
+  if (m.isDead || !m.latencyMs) return null;
+  s._kbps = m.kbps;
+  if (m.res) applyVerifiedResolution(s, m.res);
+  if (rule.qual && m.res && RES_RANK[m.res] > RES_RANK[rule.qual]) return null;
+  s._mediaMeta = m.mediaMeta;
+  s._audioLangs = m.audioLangs;
+  s._subLangs = m.subLangs;
+  let durationSec = m.durationSec;
+  const langKnown = !rule.lang || (rule.lang === "dub" ? m.audioLangs : m.subLangs)?.length;
+  const metaKnown = (!rule.video || m.mediaMeta?.hdr) && (!rule.audio || (m.mediaMeta?.acodec && m.mediaMeta?.channels));
+  if (!m.res || !langKnown || !metaKnown || (rule.mbps && !m.kbps)) {
+    const info = await probeStreamVideoInfo(s);
+    if (!info.res && !info.mediaMeta?.vcodec) return null;
+    if (info.res && !m.res) applyVerifiedResolution(s, info.res);
+    if (info.kbps) s._kbps = Math.max(info.kbps, s._kbps || 0);
+    s._mediaMeta = mergeMediaMeta(s._mediaMeta, info.mediaMeta);
+    if (info.audioLangs?.length) s._audioLangs = info.audioLangs;
+    if (info.subLangs?.length) s._subLangs = info.subLangs;
+    durationSec = info.durationSec || durationSec;
+  }
+  if (durationSec > 0 && durationSec < (isTv ? 240 : 1200)) return null; // trailer or placeholder
+  const res = s._realRes || detectResolution(s.name) || detectResolution(s.title);
+  return isStreamCompatAllowed(s, rule.allowCfg) && (!res || isQualAllowed(res, rule.allowCfg)) ? s : null;
+}
+function joinSourceTarget(mediaKey, rule, isTv, check = checkStopCandidate) {
+  const key = mediaKey + "|" + rule.key;
+  const plan = (groups) => groups.map(g => ({ rule: g, sites: new Set() }));
+  const full = (list) => list.length > 0 && list.every(g => g.sites.size >= g.rule.count);
+  let tg = sourceTargets.get(key);
+  if (!tg) {
+    tg = { refs: 0, met: false, groups: plan(rule.groups || [rule]), relaxed: plan(rule.relaxed || []), relaxNow: false, relaxTimer: null, lingerTimer: null, siteChecks: new Map(), seen: new Set(), queue: [], active: 0, checked: 0, listeners: new Set(), t0: Date.now() };
+    sourceTargets.set(key, tg);
+    if (tg.relaxed.length) tg.relaxTimer = setTimeout(() => { tg.relaxNow = true; settle(); }, rule.relaxMs);
+  }
+  tg.refs++;
+  clearTimeout(tg.lingerTimer);
+  const siteOf = (s) => String(s._provider || extractProviderName(s) || "_").toLowerCase();
+  const maxActive = IS_TERMUX ? 2 : IS_LOW_MEM ? 3 : 6;
+  const maxChecks = IS_LOW_MEM ? 30 : 60;
+  const settle = () => {
+    if (tg.met) return;
+    const done = full(tg.groups) ? tg.groups : tg.relaxNow && full(tg.relaxed) ? tg.relaxed : null;
+    if (!done) return;
+    tg.met = true;
+    tg.queue.length = 0;
+    clearTimeout(tg.relaxTimer);
+    console.log("  [TARGET] " + mediaKey + " " + rule.key + (done === tg.relaxed ? " (relaxed)" : "") + " met in " + ((Date.now() - tg.t0) / 1000).toFixed(1) + "s: " + [...new Set(done.flatMap(g => [...g.sites]))].join(", "));
+    for (const fn of [...tg.listeners]) fn();
+  };
+  const pump = () => {
+    while (!tg.met && tg.active < maxActive && tg.checked < maxChecks && tg.queue.length) {
+      const s = tg.queue.shift();
+      const site = siteOf(s);
+      if (tg.groups.every(g => g.sites.has(site))) continue;
+      const siteChecks = tg.siteChecks.get(site) || 0;
+      if (rule.auto && siteChecks >= 3) continue;
+      tg.siteChecks.set(site, siteChecks + 1);
+      tg.active++;
+      tg.checked++;
+      check(s, rule, isTv).catch(() => null).then((checked) => {
+        tg.active--;
+        if (checked) for (const g of [...tg.groups, ...tg.relaxed]) if (matchesStopRule(checked, g.rule)) g.sites.add(site);
+        settle();
+        pump();
+      });
+    }
+  };
+  let onMetFn = null;
+  return {
+    offer(streams) {
+      if (tg.met) return;
+      for (const s of streams) {
+        const url = canonicalizeStreamUrl(s.url);
+        if (tg.seen.has(url) || isBlacklisted(mediaKey, s)) continue;
+        tg.seen.add(url);
+        const res = detectResolution(s.name) || detectResolution(s.title);
+        if (res && (!isQualAllowed(res, rule.allowCfg) || (rule.qual && !(RES_RANK[res] <= RES_RANK[rule.qual])))) continue;
+        // Most promising label first.
+        s._stopHint = (rule.video && !videoHdrScore(s) ? 1 : 0) - 2 * tg.groups.filter(g => matchesStopRule(s, { ...g.rule, video: "", audio: "", mbps: 0 })).length;
+        tg.queue.push(s);
+      }
+      tg.queue.sort((a, b) => a._stopHint - b._stopHint);
+      pump();
+    },
+    // No 4K release exists: the usual quality is the best there is.
+    skipBest() {
+      if (tg.met || !tg.relaxed.length || tg.groups[0] === tg.relaxed[0]) return;
+      tg.groups[0] = tg.relaxed[0];
+      console.log("  [TARGET] " + mediaKey + " no 4K release, not waiting for it");
+      settle();
+    },
+    onMet(fn) {
+      onMetFn = fn;
+      if (tg.met) fn(); else tg.listeners.add(fn);
+    },
+    leave() {
+      tg.listeners.delete(onMetFn);
+      if (--tg.refs > 0) return;
+      const drop = () => {
+        clearTimeout(tg.relaxTimer);
+        tg.queue.length = 0;
+        if (sourceTargets.get(key) === tg) sourceTargets.delete(key);
+      };
+      if (tg.met) { drop(); return; }
+      // A cached scan can finish before the next language starts: its sources must still count there.
+      tg.lingerTimer = setTimeout(drop, TARGET_LINGER_MS);
+      tg.lingerTimer.unref?.();
+    },
+  };
+}
+// Many titles never got a 4K release. JustWatch lists in which quality the legal platforms offer a title, so the
+// automatic condition does not wait for 4K in vain. Asked while the scan runs. Without an answer it waits as before.
+const release4kCache = new Map();
+const release4kInflight = new Map();
+const JUSTWATCH_OFFERS = ["US", "GB", "DE", "TR"].map(c => c + ":offers(country:" + c + ",platform:WEB){presentationType}").join(" ");
+// nodes: the title, or the season and the episode. true/false, or null when no platform lists it at all.
+function judge4kOffers(nodes) {
+  const offers = (nodes || []).filter(Boolean).flatMap(n => Object.values(n).filter(Array.isArray).flat()).filter(o => o && o.presentationType);
+  if (!offers.length) return null;
+  return offers.some(o => o.presentationType === "_4K");
+}
+async function askJustWatch(query, variables, signal) {
+  const { res } = await safeFetch("https://apis.justwatch.com/graphql", {
+    method: "POST", signal,
+    headers: { "Content-Type": "application/json", "User-Agent": "Mozilla/5.0" },
+    body: JSON.stringify({ query, variables }),
+  });
+  if (!res.ok) { try { await res.body?.cancel(); } catch {} throw new Error("JustWatch HTTP " + res.status); }
+  const out = JSON.parse((await readResponseBuf(res, 2 * 1024 * 1024)).toString("utf8"));
+  if (out.errors || !out.data) throw new Error("JustWatch query failed");
+  return out.data;
+}
+async function has4kRelease(title, imdbId, isTv, season, episode, ask = askJustWatch) {
+  if (!title || !/^tt\d+$/.test(String(imdbId || ""))) return null;
+  const se = Number(season) || 1, ep = Number(episode) || 1;
+  const key = isTv ? imdbId + ":" + se + ":" + ep : imdbId;
+  const hit = release4kCache.get(key);
+  if (hit && Date.now() - hit.t < 12 * 60 * 60 * 1000) return hit.v;
+  return singleflight(release4kInflight, key, async () => {
+    try {
+      const signal = AbortSignal.timeout(4000);
+      const found = await ask("query($q:String!){popularTitles(country:US,first:5,filter:{searchQuery:$q}){edges{node{id content(country:US,language:\"en\"){externalIds{imdbId}}}}}}", { q: String(title) }, signal);
+      const id = (found.popularTitles?.edges || []).map(e => e.node).find(n => n?.content?.externalIds?.imdbId === imdbId)?.id;
+      if (!id) return null;
+      let nodes;
+      if (!isTv) {
+        nodes = [(await ask("query($id:ID!){node(id:$id){... on Movie{" + JUSTWATCH_OFFERS + "}}}", { id }, signal)).node];
+      } else {
+        const show = (await ask("query($id:ID!){node(id:$id){... on Show{seasons{id content(country:US,language:\"en\"){seasonNumber}}}}}", { id }, signal)).node;
+        const seasonId = (show?.seasons || []).find(s => s.content?.seasonNumber === se)?.id;
+        if (!seasonId) return null;
+        const s = (await ask("query($id:ID!){node(id:$id){... on Season{" + JUSTWATCH_OFFERS + " episodes{content(country:US,language:\"en\"){episodeNumber} US:offers(country:US,platform:WEB){presentationType}}}}}", { id: seasonId }, signal)).node;
+        const { episodes, ...seasonOffers } = s || {};
+        nodes = [seasonOffers, (episodes || []).find(e => e.content?.episodeNumber === ep)];
+      }
+      const v = judge4kOffers(nodes);
+      if (v !== null) { release4kCache.set(key, { t: Date.now(), v }); capMap(release4kCache, 500); }
+      return v;
+    } catch { return null; }
+  });
+}
 async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_TIMEOUT_SEC, disabledRepos = [], disabledProvs = [], runOpts = null) {
   const { tmdbId, mediaType, season, episode } = parseId(type, id);
   const info = await getTmdbInfo(tmdbId, mediaType);
@@ -9565,162 +9899,14 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
     }
   };
 
-  let results;
-  let startedN = 0;
-  const waveCleanEmpty = [];
-  const liveDiags = new Array(activeProviders.length).fill(null);
-  if (IS_LOW_MEM) {
-    try { MUXER.abortStaleMuxSessions?.({ idleMs: 12000 }); } catch {}
-  }
-  try {
-    results = await new Promise((resolveAll) => {
-      const out = new Array(activeProviders.length).fill(null).map(() => ({ status: 'rejected', reason: new Error('timeout') }));
-      if (!activeProviders.length) { resolveAll(out); return; }
-      let settled = false;
-      const ac = new AbortController();
-      if (ENABLE_SUPERSEDE) {
-        let waveSet = activeLangWaves.get(waveKey);
-        if (waveSet) {
-          for (const old of waveSet) {
-            if (old && old.mediaKey !== mediaKey) {
-              old.superseded = true;
-              try { old.ac.abort(new Error('aborted: superseded')); } catch {}
-            }
-          }
-        } else {
-          waveSet = new Set();
-          activeLangWaves.set(waveKey, waveSet);
-        }
-        waveEntry = { mediaKey, ac, superseded: false };
-        waveSet.add(waveEntry);
-      }
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(hardTimer);
-        ac.signal.removeEventListener('abort', onWaveAbort);
-        removeWaveEntry();
-        resolveAll(out);
-      };
-      const onWaveAbort = () => finish();
-      ac.signal.addEventListener('abort', onWaveAbort, { once: true });
-      const hardTimer = setTimeout(() => { try { ac.abort(new Error('aborted: timeout')); } catch {} finish(); }, baseTimeoutMs);
-      const scrapeDeadlineAt = Date.now() + baseTimeoutMs;
-      const workerConc = (IS_TERMUX && fastMode) ? Math.min(MAX_PROV_CONC, 12) : MAX_PROV_CONC;
-      let nextIdx = 0;
-      const runWorker = async () => {
-        while (!settled && !ac.signal.aborted) {
-          if (Date.now() >= scrapeDeadlineAt) {
-            try { ac.abort(new Error('aborted: timeout')); } catch {}
-            break;
-          }
-          const idx = nextIdx++;
-          if (idx >= activeProviders.length) break;
-          const p = activeProviders[idx];
-          const st = Array.isArray(p.meta?.supportedTypes) ? p.meta.supportedTypes.map(x => String(x).toLowerCase()) : null;
-          if (st && st.length) {
-            const okType = effectiveType === 'tv' ? (st.includes('tv') || st.includes('series') || st.includes('anime')) : st.includes('movie');
-            if (!okType) { out[idx] = { status: 'fulfilled', value: [] }; continue; }
-          }
-          const cbId = String(p.meta?.id || p.meta?.name || '').toLowerCase();
-          const provId = (p.meta?.id === 'trhub' && /^tt\d+$/i.test(String(tmdbId || ''))) ? tmdbId : effectiveTmdbId;
-          const t0 = Date.now();
-          // Kuyrukta bekleyen saglayicilar varken tek bir takilan/engelli site tum slotu kilitlemesin:
-          // bilinen bos saglayici -> EMPTY_PROV_CAP_MS, soguk/hic bulmamis -> COLD_PROV_CAP_MS, daha once bulmus -> HIT_PROV_CAP_MS.
-          const perf = providerPerf.get(cbId);
-          const hasQueued = nextIdx < activeProviders.length;
-          const remainingMs = scrapeDeadlineAt - Date.now();
-          let provCapMs = 0;
-          if (cbId !== 'trhub' && hasQueued) {
-            const isT1 = isColdTier1En(p);
-            if (isT1 && (!perf || perf.hits > 0 || perf.emptyStreak < 3)) provCapMs = TIER1_COLD_CAP_MS;
-            else if (perf && perf.runs >= 1 && !perf.hits) provCapMs = EMPTY_PROV_CAP_MS;
-            else if (!perf || !perf.hits) provCapMs = COLD_PROV_CAP_MS;
-            else provCapMs = HIT_PROV_CAP_MS;
-          }
-          let provAc = null, capTimer = null;
-          let provSignal = ac.signal, provDeadlineAt = scrapeDeadlineAt;
-          if (provCapMs > 0 && remainingMs > provCapMs + 500) {
-            provAc = new AbortController();
-            provSignal = combineAbortSignals([ac.signal, provAc.signal]);
-            provDeadlineAt = Date.now() + provCapMs;
-          }
-          startedN++;
-          const provDiag = { stage: "init", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" };
-          liveDiags[idx] = provDiag;
-          try {
-            const callP = scrapeCtx.run(
-              { signal: provSignal, deadlineAt: provDeadlineAt },
-              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: provCapMs > 0 && provAc ? provCapMs : baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: provSignal, diag: provDiag })
-            );
-            let val;
-            if (provAc) {
-              Promise.resolve(callP).catch(() => {});
-              val = await Promise.race([
-                callP,
-                new Promise((_, rej) => { capTimer = setTimeout(() => { const e = Object.assign(new Error('aborted: prov_cap'), { diag: { ...provDiag } }); try { provAc.abort(e); } catch {} rej(e); }, provCapMs); }),
-              ]);
-            } else {
-              val = await callP;
-            }
-            const arr = Array.isArray(val) ? val : [];
-            if (!ac.signal.aborted) {
-              recordProviderSuccess(cbId);
-              if (arr.length > 0) {
-                const has4k = arr.some(s => {
-                  const r = detectResolution(s?.name) || detectResolution(s?.title);
-                  return r === '2160p' || r === '4320p';
-                });
-                recordProviderPerf(cbId, arr.length, Date.now() - t0, { hits4k: has4k ? 1 : 0, timedOut: false });
-              }
-              else waveCleanEmpty.push({ cbId, ms: Date.now() - t0 });
-            }
-            if (!settled) out[idx] = { status: 'fulfilled', value: arr };
-          } catch (err) {
-            const elapsed = Date.now() - t0;
-            const wasSuperseded = !!(waveEntry && waveEntry.superseded);
-            if (err && typeof err === "object" && !err.diag) { try { err.diag = { ...provDiag }; } catch {} }
-            const isColdEvalStall = provDiag.fetches === 0 && (provDiag.stage === 'boot' || provDiag.stage === 'eval' || provDiag.stage === 'queue');
-            const isTimeoutErr = /aborted|timeout/i.test(String(err?.message || ""));
-            if (!ac.signal.aborted) {
-              if (!isColdEvalStall) {
-                recordProviderFailure(cbId, err);
-                recordProviderPerf(cbId, 0, elapsed, { timedOut: isTimeoutErr });
-              }
-              if (err && !isTimeoutErr) {
-                try { telemetry.recordProviderError(p.meta?.name || cbId, String(err.message || err)); } catch {}
-              }
-            } else if (!wasSuperseded && !isColdEvalStall && elapsed >= Math.min(5000, Math.floor(baseTimeoutMs * 0.5))) {
-              // Dalga timeout olduysa (kullanici degistirmediyse) uzun sure takilan saglayiciyi arkaya at
-              recordProviderPerf(cbId, 0, elapsed, { timedOut: true });
-            }
-            if (!settled) out[idx] = { status: 'rejected', reason: err };
-          } finally {
-            if (capTimer) clearTimeout(capTimer);
-          }
-        }
-      };
-      const workerCount = Math.min(Math.max(1, workerConc), activeProviders.length);
-      const workers = [];
-      for (let w = 0; w < workerCount; w++) workers.push(runWorker());
-      Promise.all(workers).then(() => finish(), () => finish());
-    });
-  } finally {
-    removeWaveEntry();
-  }
-
-  const streams = [];
-  let anyPartial = Boolean(langProviders._partial) || baseTimeoutMs < wantedTimeoutMs;
   const singleHub = (Array.isArray(langs) && langs.length === 1) ? String(langs[0]).toLowerCase() : null;
   const CODE_TO_EN = Object.assign({ tr: "Turkish" }, Object.fromEntries(LANGS.map(l => [l[2], l[0]])));
   const reqTitleNorm = requestedTitle ? String(requestedTitle).trim() : "";
-  for (let i = 0; i < results.length; i++) {
-    const r = results[i];
-    if (r.status === 'rejected') continue;
-    if (r.value && r.value._partial) anyPartial = true;
-    for (const s of (r.value || [])) {
+  // Raw provider results -> labelled streams, without wrong titles, episodes and languages.
+  const toStreams = (provObj, items) => {
+    const streams = [];
+    for (const s of (items || [])) {
       if (!s?.url || isTorrentStream(s)) continue;
-      const provObj = activeProviders[i];
       const providerName = provObj.meta.name;
       const rawName = s.name || providerName;
       if (effectiveType === 'tv' && (/^sinemacx$/i.test(providerName) || (s._fromTrHub && /\bsinemacx\b/i.test(rawName)))) continue;
@@ -9852,6 +10038,198 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
       }
       streams.push(stream);
     }
+    return streams;
+  };
+
+  let results;
+  let startedN = 0;
+  let targetMet = false;
+  const target = runOpts?.stopRule ? joinSourceTarget(type + '|' + id, runOpts.stopRule, effectiveType === 'tv', runOpts.stopCheck) : null;
+  if (target && runOpts.stopRule.auto && runOpts.stopRule.groups[0].qual === '2160p') {
+    has4kRelease(info.title, /^tt\d+$/.test(tmdbId) ? tmdbId : info.imdbId, effectiveType === 'tv', season, episode).then((has) => { if (has === false) target.skipBest(); });
+  }
+  const waveCleanEmpty = [];
+  const liveDiags = new Array(activeProviders.length).fill(null);
+  if (IS_LOW_MEM) {
+    try { MUXER.abortStaleMuxSessions?.({ idleMs: 12000 }); } catch {}
+  }
+  try {
+    results = await new Promise((resolveAll) => {
+      const out = new Array(activeProviders.length).fill(null).map(() => ({ status: 'rejected', reason: new Error('timeout') }));
+      if (!activeProviders.length) { resolveAll(out); return; }
+      let settled = false;
+      const ac = new AbortController();
+      if (ENABLE_SUPERSEDE) {
+        let waveSet = activeLangWaves.get(waveKey);
+        if (waveSet) {
+          for (const old of waveSet) {
+            if (old && old.mediaKey !== mediaKey) {
+              old.superseded = true;
+              try { old.ac.abort(new Error('aborted: superseded')); } catch {}
+            }
+          }
+        } else {
+          waveSet = new Set();
+          activeLangWaves.set(waveKey, waveSet);
+        }
+        waveEntry = { mediaKey, ac, superseded: false };
+        waveSet.add(waveEntry);
+      }
+      let hardTimer = null;
+      let graceTimer = null;
+      const sitesFound = new Set();
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hardTimer);
+        clearTimeout(graceTimer);
+        ac.signal.removeEventListener('abort', onWaveAbort);
+        removeWaveEntry();
+        resolveAll(out);
+      };
+      const onWaveAbort = () => finish();
+      ac.signal.addEventListener('abort', onWaveAbort, { once: true });
+      // Other scans may meet the condition before this one has much: give it a moment so its hub is not empty.
+      const stopForTarget = () => {
+        clearTimeout(graceTimer);
+        if (settled) return;
+        targetMet = true;
+        ac.abort(new Error('aborted: target'));
+      };
+      target?.onMet(() => {
+        if (sitesFound.size >= TARGET_MIN_SITES) stopForTarget();
+        else graceTimer = setTimeout(stopForTarget, TARGET_GRACE_MS);
+      });
+      const offerToTarget = (p, items) => {
+        const found = toStreams(p, items);
+        if (!found.length) return;
+        for (const s of found) sitesFound.add(s._provider);
+        if (graceTimer && sitesFound.size >= TARGET_MIN_SITES) stopForTarget(); else target.offer(found);
+      };
+      if (!settled) hardTimer = setTimeout(() => { try { ac.abort(new Error('aborted: timeout')); } catch {} finish(); }, baseTimeoutMs);
+      const scrapeDeadlineAt = Date.now() + baseTimeoutMs;
+      const workerConc = (IS_TERMUX && fastMode) ? Math.min(MAX_PROV_CONC, 12) : MAX_PROV_CONC;
+      let nextIdx = 0;
+      const runWorker = async () => {
+        while (!settled && !ac.signal.aborted) {
+          if (Date.now() >= scrapeDeadlineAt) {
+            try { ac.abort(new Error('aborted: timeout')); } catch {}
+            break;
+          }
+          const idx = nextIdx++;
+          if (idx >= activeProviders.length) break;
+          const p = activeProviders[idx];
+          const st = Array.isArray(p.meta?.supportedTypes) ? p.meta.supportedTypes.map(x => String(x).toLowerCase()) : null;
+          if (st && st.length) {
+            const okType = effectiveType === 'tv' ? (st.includes('tv') || st.includes('series') || st.includes('anime')) : st.includes('movie');
+            if (!okType) { out[idx] = { status: 'fulfilled', value: [] }; continue; }
+          }
+          const cbId = String(p.meta?.id || p.meta?.name || '').toLowerCase();
+          const provId = (p.meta?.id === 'trhub' && /^tt\d+$/i.test(String(tmdbId || ''))) ? tmdbId : effectiveTmdbId;
+          const t0 = Date.now();
+          // Kuyrukta bekleyen saglayicilar varken tek bir takilan/engelli site tum slotu kilitlemesin:
+          // bilinen bos saglayici -> EMPTY_PROV_CAP_MS, soguk/hic bulmamis -> COLD_PROV_CAP_MS, daha once bulmus -> HIT_PROV_CAP_MS.
+          const perf = providerPerf.get(cbId);
+          const hasQueued = nextIdx < activeProviders.length;
+          const remainingMs = scrapeDeadlineAt - Date.now();
+          let provCapMs = 0;
+          if (cbId !== 'trhub' && hasQueued) {
+            const isT1 = isColdTier1En(p);
+            if (isT1 && (!perf || perf.hits > 0 || perf.emptyStreak < 3)) provCapMs = TIER1_COLD_CAP_MS;
+            else if (perf && perf.runs >= 1 && !perf.hits) provCapMs = EMPTY_PROV_CAP_MS;
+            else if (!perf || !perf.hits) provCapMs = COLD_PROV_CAP_MS;
+            else provCapMs = HIT_PROV_CAP_MS;
+          }
+          let provAc = null, capTimer = null;
+          let provSignal = ac.signal, provDeadlineAt = scrapeDeadlineAt;
+          if (provCapMs > 0 && remainingMs > provCapMs + 500) {
+            provAc = new AbortController();
+            provSignal = combineAbortSignals([ac.signal, provAc.signal]);
+            provDeadlineAt = Date.now() + provCapMs;
+          }
+          startedN++;
+          const provDiag = { stage: "init", host: "", fetches: 0, nodeFails: 0, curlOk: 0, curlFails: 0, lastErr: "" };
+          liveDiags[idx] = provDiag;
+          let hasPartial = false;
+          // TR Hub answers once for all its sites, so it reports what it has so far.
+          const onPartial = target ? (items) => {
+            if (settled || !items.length) return;
+            hasPartial = true;
+            out[idx] = { status: 'fulfilled', value: items };
+            offerToTarget(p, items);
+          } : null;
+          try {
+            const callP = scrapeCtx.run(
+              { signal: provSignal, deadlineAt: provDeadlineAt },
+              () => p.getStreams(provId, effectiveType, effectiveType === 'tv' ? season : null, effectiveType === 'tv' ? episode : null, { timeoutMs: provCapMs > 0 && provAc ? provCapMs : baseTimeoutMs, rawTimeoutMs, isOnlyTrHub, imdbId: info.imdbId || null, signal: provSignal, diag: provDiag, onPartial })
+            );
+            let val;
+            if (provAc) {
+              Promise.resolve(callP).catch(() => {});
+              val = await Promise.race([
+                callP,
+                new Promise((_, rej) => { capTimer = setTimeout(() => { const e = Object.assign(new Error('aborted: prov_cap'), { diag: { ...provDiag } }); try { provAc.abort(e); } catch {} rej(e); }, provCapMs); }),
+              ]);
+            } else {
+              val = await callP;
+            }
+            const arr = Array.isArray(val) ? val : [];
+            if (!ac.signal.aborted) {
+              recordProviderSuccess(cbId);
+              if (arr.length > 0) {
+                const has4k = arr.some(s => {
+                  const r = detectResolution(s?.name) || detectResolution(s?.title);
+                  return r === '2160p' || r === '4320p';
+                });
+                recordProviderPerf(cbId, arr.length, Date.now() - t0, { hits4k: has4k ? 1 : 0, timedOut: false });
+              }
+              else waveCleanEmpty.push({ cbId, ms: Date.now() - t0 });
+            }
+            if (!settled && (arr.length || !hasPartial)) {
+              out[idx] = { status: 'fulfilled', value: arr };
+              if (target) offerToTarget(p, arr);
+            }
+          } catch (err) {
+            const elapsed = Date.now() - t0;
+            const wasSuperseded = !!(waveEntry && waveEntry.superseded);
+            if (err && typeof err === "object" && !err.diag) { try { err.diag = { ...provDiag }; } catch {} }
+            const isColdEvalStall = provDiag.fetches === 0 && (provDiag.stage === 'boot' || provDiag.stage === 'eval' || provDiag.stage === 'queue');
+            const isTimeoutErr = /aborted|timeout/i.test(String(err?.message || ""));
+            if (!ac.signal.aborted) {
+              if (!isColdEvalStall) {
+                recordProviderFailure(cbId, err);
+                recordProviderPerf(cbId, 0, elapsed, { timedOut: isTimeoutErr });
+              }
+              if (err && !isTimeoutErr) {
+                try { telemetry.recordProviderError(p.meta?.name || cbId, String(err.message || err)); } catch {}
+              }
+            } else if (!wasSuperseded && !targetMet && !isColdEvalStall && elapsed >= Math.min(5000, Math.floor(baseTimeoutMs * 0.5))) {
+              // Dalga timeout olduysa (kullanici degistirmediyse) uzun sure takilan saglayiciyi arkaya at
+              recordProviderPerf(cbId, 0, elapsed, { timedOut: true });
+            }
+            if (!settled && !hasPartial) out[idx] = { status: 'rejected', reason: err };
+          } finally {
+            if (capTimer) clearTimeout(capTimer);
+          }
+        }
+      };
+      const workerCount = Math.min(Math.max(1, workerConc), activeProviders.length);
+      const workers = [];
+      for (let w = 0; w < workerCount; w++) workers.push(runWorker());
+      Promise.all(workers).then(() => finish(), () => finish());
+    });
+  } finally {
+    removeWaveEntry();
+    target?.leave();
+  }
+
+  const streams = [];
+  let anyPartial = Boolean(langProviders._partial) || baseTimeoutMs < wantedTimeoutMs;
+  for (let i = 0; i < results.length; i++) {
+    const r = results[i];
+    if (r.status === 'rejected') continue;
+    if (r.value && r.value._partial && !targetMet) anyPartial = true;
+    streams.push(...toStreams(activeProviders[i], r.value));
   }
 
   // Stage-2 probing (probeOneStreamMetric / probeAll) resolves HLS resolution in a single fetch.
@@ -9914,18 +10292,35 @@ async function getStreams(type, id, langs = ["en", "tr"], timeoutSec = DEFAULT_T
   if (expectedDurSec > 60) unique._expectedDurationSec = expectedDurSec;
   if (info.originalLang) unique._origLang = info.originalLang;
   if (anyPartial) unique._partial = true;
+  if (targetMet) unique._targetMet = true;
   if (waveEntry && waveEntry.superseded) unique._aborted = true;
   return unique;
 }
 
 // ─── HTTP server ──────────────────────────────────────────────────────────────
+// Answers under /saved can contain the user's Debrid or RPDB key (it is part of the links those services return),
+// so an ordinary website open in the same browser must not be able to read them. Apps and Stremio Web still can.
+function isForeignWebsiteOrigin(rawOrigin) {
+  const o = String(rawOrigin || '').trim();
+  if (!o) return false;
+  if (o === 'null') return true;
+  let u;
+  try { u = new URL(o); } catch { return true; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false; // app shells such as tauri://
+  const h = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (isLoopbackHostName(h) || h.endsWith('.localhost') || (net.isIP(h) && isPrivateOrLoopbackIp(h))) return false;
+  return !/(?:^|\.)(?:strem\.io|stremio\.com)$/.test(h) && !getConfiguredPublicHosts().has(h);
+}
+function hasSecretsInConfig(cfg) {
+  return Boolean(cfg && (cfg.torDebridKey || cfg.rpdb || Object.values(cfg.torOv || {}).some(o => o && o.debridKey)));
+}
 function json(res, status, data, opts = {}) {
   const hdrs = {
     'Content-Type'                : 'application/json; charset=utf-8',
     'Cache-Control'               : 'no-store, no-cache, must-revalidate',
     'X-Content-Type-Options'      : 'nosniff',
   };
-  if (opts.cors !== false) {
+  if (opts.cors !== false && !res._noCors) {
     hdrs['Access-Control-Allow-Origin']  = '*';
     hdrs['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
     hdrs['Access-Control-Allow-Headers'] = 'Content-Type';
@@ -9963,7 +10358,7 @@ async function getStreamsCached(type, id, langs = ["en", "tr"], timeoutSec = DEF
   const offKey = [...new Set((disabledRepos || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const offPKey = [...new Set((disabledProvs || []).map(s => String(s || "").toLowerCase()))].sort().join(",");
   const csKey = runOpts && runOpts.includeCustomStremio ? "|cs=1" : (runOpts && runOpts.includeCustomStremio === false ? "|cs=0" : "");
-  const k = langKey(langs) + "|" + type + "|" + id + (offKey ? ("|off=" + offKey) : "") + (offPKey ? ("|offp=" + offPKey) : "") + csKey;
+  const k = langKey(langs) + "|" + type + "|" + id + (offKey ? ("|off=" + offKey) : "") + (offPKey ? ("|offp=" + offPKey) : "") + csKey + (runOpts?.stopRule ? ("|stop=" + runOpts.stopRule.key) : "");
   const hit = streamCache.get(k);
   const wantTo = parseInt(timeoutSec, 10) || DEFAULT_TIMEOUT_SEC;
   const fastMode = !!runOpts?.fast;
@@ -10374,7 +10769,7 @@ function markPlayCandidateFailed(spec, reason, timedOut) {
   }
   if (!isBlacklisted(plan.mediaKey, { url: candUrl, name: fb.p })) {
     console.log("[FAILOVER] Proxy blacklisted " + plan.mediaKey + " | " + (fb.p || "?") + " (" + reason + ")");
-    addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: fb.p || "", url: candUrl, reason: timedOut ? "auto_timeout" : "auto_error" });
+    addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: fb.p || "", url: candUrl, reason: timedOut ? "auto_timeout" : "auto_error", ttlMs: autoBlacklistTtl(reason, timedOut || reason === "proxy_error") });
   }
 }
 async function resolveMedia(url, headers) {
@@ -12029,10 +12424,11 @@ async function handleHttpRequest(req, res) {
   }
 
   const origin = safeOrigin(req);
+  if (url.startsWith('/saved/') && isForeignWebsiteOrigin(req.headers.origin)) res._noCors = hasSecretsInConfig(parseConfig(loadSavedConfigStr()));
   if (isAdminApiPath && !isAdminAuthenticated(req)) {
     res.writeHead(401, {
       "Content-Type": "application/json; charset=utf-8",
-      "WWW-Authenticate": 'Basic realm="Lanettirr Admin"',
+      ...ADMIN_CHALLENGE_HEADERS,
       "Cache-Control": "no-store",
     });
     res.end(JSON.stringify({ ok: false, error: "Admin authentication required" }));
@@ -12796,10 +13192,16 @@ async function handleHttpRequest(req, res) {
       const cached = (rec && Date.now() - rec.at < 180000) ? rec : null;
       if (rec && !cached) delete plan.resolved[slotIdx];
       const tryList = cached ? [cached.cand, ...list.filter(c => c !== cached.cand)] : list;
+      const manualOnly = onlyAutoBlockedLeft(plan.mediaKey, tryList.map(c => ({ url: c.url, name: c.provider })));
+      const unreachable = [];
+      const blockCandidate = (cand, chk) => addBlacklistEntry({
+        mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: cand.provider, url: cand.url,
+        reason: chk.timedOut ? "auto_timeout" : "auto_error", ttlMs: autoBlacklistTtl(chk.reason, chk.unreachable),
+      });
       for (let ci = 0; ci < tryList.length; ci++) {
         const cand = tryList[ci];
         const isCached = !!(cached && cand === cached.cand);
-        if (isBlacklisted(plan.mediaKey, { url: cand.url, name: cand.provider })) continue;
+        if (isBlacklisted(plan.mediaKey, { url: cand.url, name: cand.provider }, { manualOnly })) continue;
         if (!isAllowedProxyUrl(cand.url)) {
           console.log("[FAILOVER] Blacklisted " + plan.mediaKey + " | " + cand.provider + " (blocked_url) -> next candidate");
           addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: cand.provider, url: cand.url, reason: "auto_error" });
@@ -12809,13 +13211,16 @@ async function handleHttpRequest(req, res) {
         if (chk.ok) {
           plan.resolved[slotIdx] = { cand, isHls: chk.isHls, at: Date.now() };
           if (!isCached) console.log("[FAILOVER] OK " + plan.mediaKey + " | " + cand.provider + (ci > 0 ? (" (fallback #" + ci + ")") : ""));
+          for (const u of unreachable) blockCandidate(u.cand, u.chk);
           return { cand, isHls: chk.isHls };
         }
-        console.log("[FAILOVER] Blacklisted " + plan.mediaKey + " | " + cand.provider + " (" + chk.reason + ") -> next candidate");
+        console.log("[FAILOVER] Failed " + plan.mediaKey + " | " + cand.provider + " (" + chk.reason + ") -> next candidate");
         telemetry.recordFeatureRequest('failover');
         telemetry.recordDiagEvent({ kind: 'failover', slug: plan.lang || '', provider: cand.provider || '', media: plan.mediaKey || '', msg: String(chk.reason || 'failed') });
         if (cand.provider) telemetry.recordProviderError(cand.provider);
-        addBlacklistEntry({ mediaKey: plan.mediaKey, mediaLabel: plan.mediaLabel, provider: cand.provider, url: cand.url, reason: chk.timedOut ? "auto_timeout" : "auto_error" });
+        // Without any answer it may be this device that is offline: block it only once another source works.
+        if (chk.unreachable) unreachable.push({ cand, chk });
+        else blockCandidate(cand, chk);
       }
       return null;
     };
@@ -12910,36 +13315,37 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
+  if (routeUrl === "/tv-pair") {
+    if (req.method !== "POST") { res.writeHead(303, { "Location": "/configure", "Cache-Control": "no-store" }); res.end(); return; }
+    const site = String(req.headers["sec-fetch-site"] || "").toLowerCase();
+    if (!canPairWithTv(req) || !getTvPairCode() || (site && site !== "same-origin") || !isAllowedAdminHost(parseHostHeaderHostname(req.headers.host))) {
+      sendAdminLoginPage(req, res, 403);
+      return;
+    }
+    let form = "";
+    for await (const chunk of req) { form += chunk; if (form.length > 1024) break; }
+    const result = checkTvPairCode(new URLSearchParams(form.slice(0, 1024)).get("code"));
+    if (result !== "ok") { sendAdminLoginPage(req, res, result === "locked" ? 429 : 403, result); return; }
+    res.writeHead(303, { "Location": "/configure", "Set-Cookie": tvSessionCookieHeader(), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+    res.end();
+    return;
+  }
   if (routeUrl === "/" || routeUrl === "/configure") {
     let pairUrlObj = null;
     try { pairUrlObj = new URL(req.url, origin); } catch {}
     if (pairUrlObj && pairUrlObj.searchParams.has("pair")) {
       const providedPair = String(pairUrlObj.searchParams.get("pair") || "").trim();
       const expectedPair = getTvPairToken();
-      const canPair = req.method === "GET"
-        && isTvLanAdminEnabled()
-        && Boolean(expectedPair)
-        && (isPrivateLanRemoteAddr(req) || isLoopbackRemoteAddr(req))
-        && !isBehindReverseProxy(req);
-      if (!canPair || !safeSecretEqual(providedPair, expectedPair)) {
-        const msg = "Invalid TV pairing token.";
-        res.writeHead(403, {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Content-Length": Buffer.byteLength(msg),
-          "X-Content-Type-Options": "nosniff",
-          "Cache-Control": "no-store",
-        });
-        res.end(msg);
+      if (req.method !== "GET" || !canPairWithTv(req) || !safeSecretEqual(providedPair, expectedPair)) {
+        sendAdminLoginPage(req, res, 403, "qr");
         return;
       }
-      const sessVal = signTvSessionCookie(expectedPair);
       pairUrlObj.searchParams.delete("pair");
       const cleanQs = pairUrlObj.searchParams.toString();
       const redirectLoc = url + (cleanQs ? "?" + cleanQs : "");
-      const maxAgeSec = Math.floor(TV_PAIR_SESSION_TTL_MS / 1000);
       res.writeHead(302, {
         "Location": redirectLoc,
-        "Set-Cookie": TV_PAIR_COOKIE_NAME + "=" + sessVal + "; HttpOnly; SameSite=Lax; Path=/; Max-Age=" + maxAgeSec,
+        "Set-Cookie": tvSessionCookieHeader(),
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
@@ -12948,15 +13354,7 @@ async function handleHttpRequest(req, res) {
       return;
     }
     if (!isAdminAuthenticated(req)) {
-      const msg = "Admin authentication required.";
-      res.writeHead(401, {
-        "Content-Type": "text/plain; charset=utf-8",
-        "Content-Length": Buffer.byteLength(msg),
-        "WWW-Authenticate": 'Basic realm="Lanettirr Admin"',
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "no-store",
-      });
-      res.end(msg);
+      sendAdminLoginPage(req, res, 401);
       return;
     }
     telemetry.recordConfigureView();
@@ -13291,7 +13689,7 @@ async function handleHttpRequest(req, res) {
       const sid = stType === "series" ? (idBase + ":" + se + ":" + ep) : idBase;
       const mediaKey = stType + "|" + sid;
       recordWatchHistoryFromId(stType, tmdb || imdb);
-      const list = await getStreamsCached(stType, sid, orderedLangs, effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs);
+      const list = await getStreamsCached(stType, sid, orderedLangs, effCfg.timeoutSec, effCfg.disabledRepos, effCfg.disabledProvs, { stopRule: effCfg.stopRule });
       telemetry.recordClientRequest('cs3', stType);
       const enriched = await enrichAndApplyStreamControls(list, effCfg, stType === "series", {
         slug: orderedLangs.length === 1 ? orderedLangs[0] : "",
@@ -13627,14 +14025,17 @@ async function handleHttpRequest(req, res) {
           } catch {}
         });
         let mixBudgetTimer;
-        try {
-          await Promise.race([
-            poolProm,
-            new Promise(resolve => { mixBudgetTimer = setTimeout(() => { try { mixAc.abort(new Error('aborted: mix_budget')); } catch {} resolve(); }, mixCollectBudgetMs); }),
-          ]);
-        } finally {
-          if (mixBudgetTimer) clearTimeout(mixBudgetTimer);
+        const waitForHubs = (ms) => Promise.race([
+          poolProm.then(() => true),
+          new Promise(resolve => { mixBudgetTimer = setTimeout(() => resolve(false), Math.max(0, ms)); }),
+        ]).finally(() => clearTimeout(mixBudgetTimer));
+        const hubsDone = await waitForHubs(mixCollectBudgetMs);
+        if (!hubsDone && !manyLangs) {
+          // The scrape is shared with the language hubs, whose own deadline is about a second later than this budget.
+          const hasVideo = [...hubMap.values()].some(e => filterLiveStreams(e?.allVerified).length > 0);
+          await waitForHubs((hubBudgets.workDeadlineAt - (hasVideo ? 2000 : 800)) - Date.now());
         }
+        try { mixAc.abort(new Error('aborted: mix_budget')); } catch {}
         const hubEntries = orderedLangs.filter(lc => hubMap.has(lc)).map(lc => [lc, hubMap.get(lc)]);
         if (hubEntries.length > 0 && hubEntries.every(([, entry]) => entry?.aborted)) {
           hubScrapeAborted = true;
@@ -14100,7 +14501,7 @@ async function handleHttpRequest(req, res) {
           includeMeta: true,
         });
       })().catch(() => []) : Promise.resolve([]);
-      const list = await getStreamsCached(m[1], sid, cfg.langs, stremioScrapeSec, cfg.disabledRepos, cfg.disabledProvs, { includeCustomStremio: true });
+      const list = await getStreamsCached(m[1], sid, cfg.langs, stremioScrapeSec, cfg.disabledRepos, cfg.disabledProvs, { includeCustomStremio: true, stopRule: cfg.mode !== "mega" ? cfg.stopRule : null });
       if (cfg.mode !== "mega") {
         const mediaKey = m[1] + "|" + sid;
         const orderedLangs = orderHubLangs(cfg);
@@ -14461,6 +14862,13 @@ module.exports = {
   buildCustomStremioStreamUrl,
   getStreams,
   getStreamsCached,
+  parseConfig,
+  isForeignWebsiteOrigin,
+  parseStopRule,
+  matchesStopRule,
+  joinSourceTarget,
+  has4kRelease,
+  judge4kOffers,
   getProvidersForLangs,
   langProviderCache,
   REPOS,

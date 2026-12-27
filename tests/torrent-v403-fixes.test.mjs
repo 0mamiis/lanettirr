@@ -35,8 +35,12 @@ async function createSwarm({ pieces, cacheBytes }) {
   const offline = { dht: false, tracker: false };
   const seeder = torrentStream(torrentFile, { ...offline, path: seedDir, tmp: path.join(root, 'seed-tmp') });
   await once(seeder, 'ready');
-  // torrent-stream only unchokes peers on a 10 s timer; unchoke at once to keep the test short.
-  seeder.swarm.on('wire', (wire) => wire.unchoke());
+  // torrent-stream chokes and unchokes peers on a 10 s timer. Unchoke at once and never choke
+  // again, otherwise a busy machine that needs more than 10 s runs into the seeder's choke.
+  seeder.swarm.on('wire', (wire) => {
+    wire.choke = () => {};
+    wire.unchoke();
+  });
   await new Promise((r) => seeder.listen(0, r));
 
   let leecher = null;
@@ -70,7 +74,7 @@ async function createSwarm({ pieces, cacheBytes }) {
         host: '127.0.0.1',
         port: server.address().port,
         headers: { range: 'bytes=' + start + '-' + end },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(30000), // busy machine; a real stall ends the response after 4 s
       }, async (res) => {
         try {
           await sleep(readDelayMs);

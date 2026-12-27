@@ -10465,19 +10465,6 @@
       ]
     },
     {
-      "id": "ur_zainabiachannel",
-      "lang": "ur",
-      "name": "Zainabia Channel",
-      "category": "General",
-      "logo": "",
-      "streams": [
-        {
-          "url": "https://zainabia.livebox.co.in/ZainabiaChannelhls/channel.m3u8",
-          "label": "Zainabia Channel Official"
-        }
-      ]
-    },
-    {
       "id": "ur_4tvnews",
       "lang": "ur",
       "name": "4TV News",
@@ -10825,19 +10812,6 @@
         {
           "url": "https://server.playontv.in/ekhonkolkata/ekhonkolkata/index.m3u8",
           "label": "Akhon Kolkata Official"
-        }
-      ]
-    },
-    {
-      "id": "bn_bhichannel",
-      "lang": "bn",
-      "name": "BHI Channel",
-      "category": "News",
-      "logo": "https://jiotvimages.cdn.jio.com/dare_images/images/BHI.png",
-      "streams": [
-        {
-          "url": "https://server.livelegitpro.in/bhichannel/bhichannel/index.m3u8",
-          "label": "BHI Channel Official"
         }
       ]
     },
@@ -20119,19 +20093,6 @@
         {
           "url": "https://live.salamtelevisi.com/hls/0/stream.m3u8",
           "label": "Salam TV Official"
-        }
-      ]
-    },
-    {
-      "id": "id_bnchannel",
-      "lang": "id",
-      "name": "BN Channel",
-      "category": "News",
-      "logo": "https://upload.wikimedia.org/wikipedia/commons/thumb/5/54/BN_Channel.png/960px-BN_Channel.png",
-      "streams": [
-        {
-          "url": "https://flv.intechmedia.net/live/ch112.m3u8",
-          "label": "BN Channel Official"
         }
       ]
     },

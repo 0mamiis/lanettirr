@@ -10,6 +10,7 @@ public final class TvModePrefs {
     private static final String PREFS = "lanettirr_tv_prefs";
     private static final String KEY_TV_OVERRIDE = "tv_mode_override"; // auto | on | off
     private static final String KEY_LAN_ADMIN = "tv_lan_admin";
+    private static final String KEY_PAIR_TOKEN = "tv_pair_token";
 
     private TvModePrefs() {}
 
@@ -68,10 +69,27 @@ public final class TvModePrefs {
 
     public static void setTvLanAdminEnabled(Context ctx, boolean enabled) {
         if (ctx == null) return;
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        SharedPreferences.Editor ed = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_LAN_ADMIN, enabled)
-            .apply();
+            .putBoolean(KEY_LAN_ADMIN, enabled);
+        // Turning remote setup off signs every phone out.
+        if (!enabled) ed.remove(KEY_PAIR_TOKEN);
+        ed.apply();
+    }
+
+    /** Kept across restarts so a phone that scanned the QR once stays signed in. */
+    public static synchronized String getOrCreatePairToken(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String token = sp.getString(KEY_PAIR_TOKEN, "");
+        if (token == null || !token.matches("[0-9a-f]{32}")) {
+            byte[] raw = new byte[16];
+            new java.security.SecureRandom().nextBytes(raw);
+            StringBuilder sb = new StringBuilder(32);
+            for (byte b : raw) sb.append(String.format(java.util.Locale.ROOT, "%02x", b));
+            token = sb.toString();
+            sp.edit().putString(KEY_PAIR_TOKEN, token).apply();
+        }
+        return token;
     }
 }
 

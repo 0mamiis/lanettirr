@@ -60,13 +60,15 @@ public final class NodeProcessManager {
         "NODE_OPTIONS", "FFMPEG_PATH", "FFPROBE_PATH", "MEGA_FFPROBE", "CURL_BIN",
         "OPENSSL_CONF", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED",
         "PORT", "BB_PORT", "HUB_PORT", "BRIDGE_PORT", "EGRESS_PORT", "CS_HOST_TOKEN",
-        "LANETTIRR_TV_PAIR_TOKEN", "LANETTIRR_TV_LAN_ADMIN"
+        "LANETTIRR_TV_PAIR_TOKEN", "LANETTIRR_TV_PAIR_CODE", "LANETTIRR_TV_LAN_ADMIN"
     )));
     private static final String[] CODE_SUBDIRS = new String[]{
         "mega-bridge", "trhub", "kraptor-bridge", "egress", "cs-host", "unified"
     };
     private static volatile String tvPairToken = "";
     public static String getTvPairToken() { return tvPairToken; }
+    private static volatile String tvPairCode = "";
+    public static String getTvPairCode() { return tvPairCode; }
     private final String csHostToken = generateRandomHex(32);
     private static String generateRandomHex(int bytes) {
         byte[] b = new byte[bytes];
@@ -385,7 +387,9 @@ public final class NodeProcessManager {
             this.trhubReady = false;
             this.megaReady = false;
             this.restartCounts.clear();
-            tvPairToken = TvModePrefs.isTvLanAdminEnabled(appContext) ? generateRandomHex(16) : "";
+            boolean lanAdmin = TvModePrefs.isTvLanAdminEnabled(appContext);
+            tvPairToken = lanAdmin ? TvModePrefs.getOrCreatePairToken(appContext) : "";
+            tvPairCode = lanAdmin ? String.format(java.util.Locale.ROOT, "%06d", new java.security.SecureRandom().nextInt(1000000)) : "";
         }
         notifyState();
 
@@ -653,6 +657,10 @@ public final class NodeProcessManager {
             if (token != null && !token.isEmpty()) {
                 env.put("LANETTIRR_TV_PAIR_TOKEN", token);
             }
+            String code = tvPairCode;
+            if (code != null && !code.isEmpty()) {
+                env.put("LANETTIRR_TV_PAIR_CODE", code);
+            }
         } else if (TvModePrefs.isTvMode(appContext)) {
             env.put("LAN_ACCESS", "0");
         }
@@ -693,6 +701,7 @@ public final class NodeProcessManager {
             stopping = true;
             runGeneration.incrementAndGet();
             tvPairToken = "";
+            tvPairCode = "";
         }
     }
 
@@ -701,6 +710,7 @@ public final class NodeProcessManager {
             stopping = true;
             runGeneration.incrementAndGet();
             tvPairToken = "";
+            tvPairCode = "";
             for (Thread t : readerThreads.values()) {
                 if (t != null) t.interrupt();
             }

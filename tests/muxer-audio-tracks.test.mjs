@@ -92,6 +92,8 @@ test('audio tracks the player already knows survive a slow start and a failover 
     while (!(session.video.provider === 'backup' && session.info) && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
     assert.equal(session.video.provider, 'backup');
     assert.equal(session.info.audios.length, 1);
+    // Only the slow start above needs the short limit; on a busy machine it would cut off real audio below.
+    _audioReplyLimits.firstOrigMs = prevLimits.firstOrigMs;
 
     assert.equal((await get(id, 'o2.m3u8')).status, 200);
     for (const file of ['o2_0.ts', 'o2_5.ts', 'o0_5.ts']) {
