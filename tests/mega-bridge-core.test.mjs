@@ -1641,6 +1641,41 @@ test('Nuvio scraper respects Web Configure disabled 720p and ignores stale legac
   assert.deepEqual(effNarrow.quals, ['2160p', '1080p']);
 });
 
+test('Nuvio provider JS avoids ES2017+ async/await for older TV engines (webOS 3.9 / Chromium 53)', async () => {
+  const js = bridge.buildNuvioScraperJs('http://192.168.0.11:17410', '/saved', 'tr', bridge.parseConfig('langs=tr'));
+  assert.equal(/\b(?:async|await)\b/.test(js), false);
+
+  const liveTv = require('../mega-bridge/livetv.js').createLiveTvManager({ dataDir: process.cwd() });
+  const ltvJs = liveTv.buildNuvioLiveTvJs('http://192.168.0.11:17410', '/saved');
+  assert.equal(/\b(?:async|await)\b/.test(ltvJs), false);
+
+  const trCat = require('../mega-bridge/tr-catalog.js').createTrCatalogManager({ dataDir: process.cwd() });
+  const trCatJs = trCat.buildNuvioTrCatalogJs('http://192.168.0.11:17410', '/saved');
+  assert.equal(/\b(?:async|await)\b/.test(trCatJs), false);
+
+  // Works without globalThis (Chromium < 71) and resolves [] cleanly on fetch error
+  const runLegacy = new Function('fetch', 'globalThis', 'self', 'window', 'module', js + '\nreturn module.exports;');
+  const modOk = runLegacy(
+    () => Promise.resolve({ ok: true, json: () => Promise.resolve([{ name: 'TR', url: 'http://x/s.m3u8' }]) }),
+    undefined,
+    { SCRAPER_SETTINGS: {} },
+    undefined,
+    { exports: {} },
+  );
+  const streams = await modOk.getStreams('238', 'movie', '', '');
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].name, 'TR');
+
+  const modErr = runLegacy(
+    () => Promise.reject(new Error('network fail')),
+    undefined,
+    undefined,
+    undefined,
+    { exports: {} },
+  );
+  assert.deepEqual(await modErr.getStreams('238', 'movie', '', ''), []);
+});
+
 test("separate Torrent Hub (torm=hub) obeys Lanettirr qualities, per-quality/hub limits, sort rules, and dubOnly", () => {
   const torrentsMod = require("../mega-bridge/torrents.js");
   const hubCfg = bridge.parseConfig("langs=tr,en&quals=2160p,1080p&qlm=all&qlim=2&hublim=3&tor=1&torm=hub&ssort=qual:desc,bitrate:desc,dub:desc");

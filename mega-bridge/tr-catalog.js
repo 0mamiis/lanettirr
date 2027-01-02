@@ -788,18 +788,19 @@ function createTrCatalogManager(opts = {}) {
   function buildNuvioTrCatalogJs(origin, prefix) {
     const base = origin + prefix + "/nuvio-repo/trcat";
     return [
-      "async function getCatalog(type, id, extra) {",
-      "  try {",
+      "function getCatalog(type, id, extra) {",
+      "  return Promise.resolve().then(function() {",
       "    var q = '?type=' + encodeURIComponent(type || 'movie') + '&id=' + encodeURIComponent(id || '');",
       "    if (extra && extra.genre) q += '&genre=' + encodeURIComponent(extra.genre);",
       "    if (extra && extra.search) q += '&search=' + encodeURIComponent(extra.search);",
       "    if (extra && extra.skip) q += '&skip=' + encodeURIComponent(extra.skip);",
-      "    var r = await fetch(" + JSON.stringify(base + "/catalog") + " + q);",
-      "    if (!r.ok) return { metas: [] };",
-      "    return await r.json();",
-      "  } catch (e) { return { metas: [] }; }",
+      "    return fetch(" + JSON.stringify(base + "/catalog") + " + q);",
+      "  }).then(function(r) {",
+      "    if (!r || !r.ok) return { metas: [] };",
+      "    return r.json();",
+      "  }).catch(function() { return { metas: [] }; });",
       "}",
-      "async function getStreams() { return []; }",
+      "function getStreams() { return Promise.resolve([]); }",
       "if (typeof module !== 'undefined' && module.exports) module.exports = { getCatalog: getCatalog, getStreams: getStreams };",
       "if (typeof globalThis !== 'undefined') { globalThis.getCatalog = getCatalog; globalThis.getStreams = getStreams; }",
       ""
